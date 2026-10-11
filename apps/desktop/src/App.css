@@ -347,30 +347,54 @@ td > small { margin-top: 2px; color: #85878d; font-size: 9px; }
   :root { color: #e8e8ea; background: #1c1c1e; --text: #e8e8ea; --secondary: #a3a4aa; --muted: #9b9ca2; --hairline: rgba(235, 235, 240, .11); --sidebar: #252527; --canvas: #1c1c1e; --panel: #29292c; --panel-solid: #242426; --soft: #303034; }
   .app-window { border-color: #3a3a3d; }
   .sidebar { border-color: #3a3a3d; }
+  .sidebar-add { border-top-color: #39393d; }
   .sidebar-top, .sidebar-body, .sidebar-add { color: #e8e8ea; }
   .sidebar-section-label, .server-selector-copy strong, .main-nav button, .sidebar-add { color: #c4c5ca; }
   .server-selector-copy small, .server-load, .sidebar-no-server { color: #a4a5ab; }
+  .main-nav button small { color: #a4a5ab; }
   .main-nav button.active { background: #3c3c40; color: #f1f1f3; }
   .titlebar { background: #242426; }
+  .collapse-button, .toolbar-icon-button, .icon-button, .back-button { color: #b8b9bf; }
   .toolbar-title strong, .metric-panel-reading > strong, .empty-view h1, .docker-summary-reading strong, .container-counts strong, .detail-chart-head strong { color: #eeeeef; }
   .toolbar-title small, .metric-panel-label, .metric-panel-reading > small, .section-heading h2, .section-heading > span, .storage-foot, .docker-summary-title, .docker-summary-heading small, .docker-summary-foot, .ranking-name, .ranking-row > strong, .container-detail-title h2, .info-cell > strong { color: #b6b7bd; }
+  .metric-panel-reading .reading-unit, .storage-item-heading { color: #d5d5d9; }
+  .storage-item-heading small, .docker-summary-reading span, .ranking-column-heading, .ranking-column-heading span, .ranking-row > small, .setting-current, .threshold-input { color: #a4a5ab; }
   .range-control, .detail-range, .filter-pills, .toolbar-search, .storage-track, .summary-track, .ranking-track, .memory-cell > i { background: #353539; }
   .range-control button, .detail-range button, .filter-pills button { color: #d4d5d9; }
   .range-control button.selected, .detail-range button.selected, .filter-pills button.selected { background: #4a4a4f; box-shadow: none; }
   .metric-panel, .storage-section, .overview-docker-section, .docker-summary-strip, .docker-summary-block, .ranking-column-heading, .detail-chart, .container-info-grid { border-color: #39393d; }
   .container-open-button strong, .table-status, .overview-docker-table td, .docker-data-table td, .memory-cell > span { color: #d5d5d9; }
+  .table-status.is-running { color: #d5d5d9; }
+  .table-status.is-issue { color: #f0bd70; }
+  .table-empty strong, .cpu-cell strong, .detail-chart-head h3, .detail-chart-head strong small { color: #d0d1d5; }
   th, td { border-color: #38383c; }
   th { color: #a7a8ae; }
   .docker-row:hover { background: #262629; }
   .main-nav button:hover, .sidebar-add:hover { background: rgba(255,255,255,.06); }
   .empty-view p, .quiet-empty, .docker-error-card p, .info-cell > span, .container-detail-title p, .detail-chart-head > span, .chart-note, .container-history-error { color: #a4a5ab; }
   .button-primary { border-color: #1175dc; background: #0878ee; }
+  .button-secondary:hover, .popover-open:hover, .settings-nav button:hover { background: #37373b; }
   .button-secondary, .settings-panel, .server-dialog, .setting-row select, .threshold-input input, .server-dialog input, .toast, .popover-open { border-color: #45454a; background: #2d2d30; color: #e6e6e8; }
+  .server-dialog > label, .form-row label { color: #d0d1d5; }
   .settings-nav button, .setting-row strong, .settings-panel-heading h2, .dialog-heading h2, .server-setting-name strong { color: #e3e3e6; }
   .settings-nav button.selected { background: #303b49; color: #84bfff; }
   .settings-panel-heading p, .setting-row span, .server-setting-name small, .dialog-description { color: #aaabb1; }
   .security-note { background: #343438; color: #b8bec8; }
   .menu-preview, .popover-metrics > div { background: #2b2b2e; }
+  .menu-preview { color: #b6b7bd; }
   .menu-preview strong { color: #e1e1e4; }
+  .menu-preview-name { color: #a4a5ab; }
+  .status-badge { background: #37373b; color: #c2c3c9; }
+  .status-connected { background: #203629; color: #86cb98; }
+  .status-disconnected, .status-stale { background: #3a3020; color: #efbd70; }
+  .status-connecting, .status-idle { background: #37373b; color: #b8b9bf; }
+  .keychain-label { background: #203629; color: #86cb98 !important; }
+  .transport-warning { color: #e5bb73; }
+  .form-message { color: #e28c80; }
+  .form-message.success { color: #83c995; }
+  .status-popover { background: #242426; color: #e6e6e8; }
+  .popover-metrics span, .popover-host span, .popover-empty { color: #a4a5ab; }
+  .popover-host { color: #d0d1d5; }
+  .popover-open { border-color: #45454a; background: #2d2d30; color: #84bfff; }
   .docker-error-icon { background: #37373b; color: #aeb0b6; }
 }
