@@ -34,7 +34,7 @@ function Icon({ name, size = 17 }: { name: string; size?: number }) {
     pulse: <path d="M3 12h4l3-8 4 16 3-8h4"/>, drive: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18M7 17h.01M11 17h.01"/></>,
     network: <><circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="m11 7-5 9m7-9 5 9M7 18h10"/></>,
   };
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name] ?? paths.server}</svg>;
+  return <svg width={size + 1} height={size + 1} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name] ?? paths.server}</svg>;
 }
 
 function useAgent(profile: ServerProfile | null, refreshIntervalSeconds: number, retryNonce: number, historyRange: string, paused: boolean) {
@@ -480,7 +480,7 @@ function App() {
     </div>;
   }
   return <div className={`app-window ${sidebarCollapsed ? "sidebar-is-collapsed" : ""}`}>
-    <aside className="sidebar"><div className="sidebar-top"><div className="traffic-lights" aria-hidden="true"><i/><i/><i/></div><button className="collapse-button" aria-label={sidebarCollapsed ? "사이드바 펼치기" : "사이드바 접기"} onClick={() => setSidebarCollapsed((value) => !value)}><Icon name="collapse" size={15}/></button></div>
+    <aside className="sidebar"><div className="sidebar-top"><button className="collapse-button" aria-label={sidebarCollapsed ? "사이드바 펼치기" : "사이드바 접기"} onClick={() => setSidebarCollapsed((value) => !value)}><Icon name="collapse" size={15}/></button></div>
       <div className="sidebar-body"><div className="sidebar-section-label">서버</div>{config.servers.length ? <div className="server-list">{config.servers.map((server) => <div className={`server-entry ${activeProfile?.id === server.id ? "active" : ""}`} key={server.id}><button className="server-selector" aria-label={`${server.name} 선택`} onClick={() => updateConfig({ ...config, activeServerId: server.id })}><span className={`server-status-dot ${activeProfile?.id === server.id ? `dot-${monitor.state}` : "dot-idle"}`}/><span className="server-selector-copy"><strong>{server.name}</strong><small>{activeProfile?.id === server.id ? monitor.snapshot?.system.hostname ?? server.baseUrl.replace(/^https?:\/\//, "") : server.baseUrl.replace(/^https?:\/\//, "")}</small></span><span className="server-load">{activeProfile?.id === server.id ? formatPercent(monitor.snapshot?.system.cpu.usagePercent) : ""}</span></button>{activeProfile?.id === server.id && <nav className="main-nav" aria-label={`${server.name} 모니터링 메뉴`}><button className={page === "overview" ? "active" : ""} onClick={() => setPage("overview")}><Icon name="pulse" size={14}/><span>개요</span></button><button className={page === "docker" ? "active" : ""} onClick={() => setPage("docker")}><Icon name="docker" size={14}/><span>Docker</span>{monitor.snapshot?.docker.available && <small>{monitor.snapshot.docker.runningContainers}/{monitor.snapshot.docker.totalContainers}</small>}</button></nav>}</div>)}</div> : <div className="sidebar-no-server">등록된 서버 없음</div>}</div>
       <button className="sidebar-add" onClick={() => setShowAdd(true)}><Icon name="plus" size={14}/><span>서버 추가</span></button>
     </aside>
