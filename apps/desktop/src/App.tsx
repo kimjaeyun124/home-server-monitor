@@ -31,7 +31,7 @@ function Icon({ name, size = 17 }: { name: string; size?: number }) {
     terminal: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></>,
     pause: <><path d="M8 5v14m8-14v14"/></>, play: <path d="m8 5 11 7-11 7z"/>,
     search: <><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></>, close: <path d="m6 6 12 12M18 6 6 18"/>, check: <path d="m5 12 4 4L19 6"/>, chevron: <path d="m7 10 5 5 5-5"/>,
-    pulse: <path d="M3 12h4l3-8 4 16 3-8h4"/>, drive: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18M7 17h.01M11 17h.01"/></>,
+    pulse: <path d="M3 12h4l3-8 4 16 3-8h4"/>, gauge: <><path d="M4.5 18a8.5 8.5 0 1 1 15 0"/><path d="m12 13 4-4M7 18h10"/></>, drive: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18M7 17h.01M11 17h.01"/></>,
     network: <><circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="m11 7-5 9m7-9 5 9M7 18h10"/></>,
   };
   return <svg width={size + 2} height={size + 2} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name] ?? paths.server}</svg>;
@@ -398,7 +398,7 @@ function SettingsPage({ config, snapshot, connectionState, onChange, onRemoveSer
 function App() {
   const [config, setConfig] = useState<AppConfig>(defaultConfig);
   const [page, setPage] = useState<Page>("overview");
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
   const [paused, setPaused] = useState(false);
   const [dockerQuery, setDockerQuery] = useState("");
   const [selectedContainerId, setSelectedContainerId] = useState<string | null>(null);
@@ -411,6 +411,7 @@ function App() {
   const previousContainers = useRef(new Map<string, string>());
   const isStatusWindow = new URLSearchParams(window.location.search).get("window") === "status";
   const activeProfile = useMemo(() => config.servers.find((server) => server.id === config.activeServerId) ?? config.servers[0] ?? null, [config]);
+  const sidebarProfiles = activeProfile ? [activeProfile, ...config.servers.filter((server) => server.id !== activeProfile.id)] : config.servers;
   const monitor = useAgent(activeProfile, config.refreshIntervalSeconds, retryNonce, historyRange, paused);
   useEffect(() => { void loadConfig().then(setConfig).catch(() => setNotice("설정을 불러오지 못했습니다.")); }, []);
   useEffect(() => {
@@ -423,6 +424,7 @@ function App() {
   const retry = () => { setRetryNonce((value) => value + 1); };
   const removeServer = async (id: string) => { await deleteServerCredential(id).catch(() => undefined); updateConfig({ ...config, servers: config.servers.filter((server) => server.id !== id), activeServerId: config.activeServerId === id ? null : config.activeServerId }); };
   const activePageTitle = page === "overview" ? activeProfile?.name ?? "" : page === "docker" ? selectedContainerId ? monitor.snapshot?.docker.containers.find((item) => item.id === selectedContainerId)?.name ?? "Docker" : "Docker" : "설정";
+  const dockerIssueCount = Math.max(0, (monitor.snapshot?.docker.totalContainers ?? 0) - (monitor.snapshot?.docker.runningContainers ?? 0) - (monitor.snapshot?.docker.stoppedContainers ?? 0));
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     void invoke("set_tray_status", {
@@ -481,7 +483,7 @@ function App() {
   }
   return <div className={`app-window ${sidebarCollapsed ? "sidebar-is-collapsed" : ""}`}>
     <aside className="sidebar"><div className="sidebar-top"><button className="collapse-button" aria-label={sidebarCollapsed ? "사이드바 펼치기" : "사이드바 접기"} onClick={() => setSidebarCollapsed((value) => !value)}><Icon name="collapse" size={15}/></button></div>
-      <div className="sidebar-body"><div className="sidebar-section-label">서버</div>{config.servers.length ? <div className="server-list">{config.servers.map((server) => <div className={`server-entry ${activeProfile?.id === server.id ? "active" : ""}`} key={server.id}><button className="server-selector" aria-label={`${server.name} 선택`} onClick={() => updateConfig({ ...config, activeServerId: server.id })}><span className={`server-status-dot ${activeProfile?.id === server.id ? `dot-${monitor.state}` : "dot-idle"}`}/><span className="server-selector-copy"><strong>{server.name}</strong><small>{activeProfile?.id === server.id ? monitor.snapshot?.system.hostname ?? server.baseUrl.replace(/^https?:\/\//, "") : server.baseUrl.replace(/^https?:\/\//, "")}</small></span><span className="server-load">{activeProfile?.id === server.id ? formatPercent(monitor.snapshot?.system.cpu.usagePercent) : ""}</span></button>{activeProfile?.id === server.id && <nav className="main-nav" aria-label={`${server.name} 모니터링 메뉴`}><button className={page === "overview" ? "active" : ""} onClick={() => setPage("overview")}><Icon name="pulse" size={14}/><span>개요</span></button><button className={page === "docker" ? "active" : ""} onClick={() => setPage("docker")}><Icon name="docker" size={14}/><span>Docker</span>{monitor.snapshot?.docker.available && <small>{monitor.snapshot.docker.runningContainers}/{monitor.snapshot.docker.totalContainers}</small>}</button></nav>}</div>)}</div> : <div className="sidebar-no-server">등록된 서버 없음</div>}</div>
+      <div className="sidebar-body"><div className="sidebar-section-label">서버</div>{sidebarProfiles.length ? <div className="server-list">{sidebarProfiles.map((server) => <div className={`server-entry ${activeProfile?.id === server.id ? "active" : ""}`} key={server.id}><button className="server-selector" aria-label={`${server.name} 선택`} onClick={() => updateConfig({ ...config, activeServerId: server.id })}><span className={`server-status-dot ${activeProfile?.id === server.id ? `dot-${monitor.state}` : "dot-idle"}`}/><span className="server-selector-copy"><strong>{server.name}</strong><small>{activeProfile?.id === server.id ? monitor.snapshot?.system.hostname ?? server.baseUrl.replace(/^https?:\/\//, "") : server.baseUrl.replace(/^https?:\/\//, "")}</small></span><span className="server-load">{activeProfile?.id === server.id ? formatPercent(monitor.snapshot?.system.cpu.usagePercent) : ""}</span></button>{activeProfile?.id === server.id && <nav className="main-nav" aria-label={`${server.name} 모니터링 메뉴`}><button className={page === "overview" ? "active" : ""} onClick={() => setPage("overview")}><Icon name="gauge" size={16}/><span>개요</span></button><button className={page === "docker" ? "active" : ""} onClick={() => setPage("docker")} title={monitor.snapshot?.docker.available ? `Docker · ${monitor.snapshot.docker.runningContainers}/${monitor.snapshot.docker.totalContainers} 실행 중 · 문제 ${dockerIssueCount}` : "Docker"}><Icon name="docker" size={16}/><span>Docker</span>{monitor.snapshot?.docker.available && <small>{monitor.snapshot.docker.runningContainers}/{monitor.snapshot.docker.totalContainers}</small>}{monitor.snapshot?.docker.available && dockerIssueCount > 0 && <i className="sidebar-alert-dot"/>}</button></nav>}</div>)}</div> : <div className="sidebar-no-server">등록된 서버 없음</div>}</div>
       <button className="sidebar-add" onClick={() => setShowAdd(true)}><Icon name="plus" size={14}/><span>서버 추가</span></button>
     </aside>
     <main className="main-area">
