@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Desktop dashboard and status popover capabilities",
+  "windows": ["main", "status"],
+  "permissions": [
+    "core:default",
+    "notification:default"
+  ]
+}
