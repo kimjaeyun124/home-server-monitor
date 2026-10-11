@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { createAgentWebSocket, getContainerHistory, getHistory, getSnapshot, getWebSocketTicket, testAgentConnection } from "./api";
 import { deleteServerCredential, loadConfig, persistConfig, readServerCredential, saveServer } from "./native";
-import type { AgentSnapshot, AppConfig, ConnectionState, ContainerHistoryResponse, MetricHistoryPoint, ServerProfile } from "./types";
+import type { AgentSnapshot, AppConfig, ConnectionState, ContainerHistoryResponse, HistoryResponse, MetricHistoryPoint, ServerProfile } from "./types";
 import type { MetricChartSeries } from "./components/MetricChart";
 import { defaultConfig } from "./types";
 import "./App.css";
@@ -19,6 +19,9 @@ function Icon({ name, size = 17 }: { name: string; size?: number }) {
     server: <><rect x="3" y="3" width="18" height="8" rx="2"/><rect x="3" y="13" width="18" height="8" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></>,
     plus: <path d="M12 5v14m-7-7h14"/>, arrow: <path d="m9 18 6-6-6-6"/>,
     refresh: <><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 9A7 7 0 0 1 18 6l2 2M4 16l2 2a7 7 0 0 0 12.4-3"/></>,
+    collapse: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m5-11 3 3-3 3"/></>,
+    terminal: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></>,
+    pause: <><path d="M8 5v14m8-14v14"/></>, play: <path d="m8 5 11 7-11 7z"/>,
     search: <><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></>, close: <path d="m6 6 12 12M18 6 6 18"/>, check: <path d="m5 12 4 4L19 6"/>, chevron: <path d="m7 10 5 5 5-5"/>,
     pulse: <path d="M3 12h4l3-8 4 16 3-8h4"/>, drive: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18M7 17h.01M11 17h.01"/></>,
     network: <><circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="m11 7-5 9m7-9 5 9M7 18h10"/></>,
@@ -26,15 +29,26 @@ function Icon({ name, size = 17 }: { name: string; size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name] ?? paths.server}</svg>;
 }
 
-function useAgent(profile: ServerProfile | null, refreshIntervalSeconds: number, retryNonce: number, historyRange: string) {
+function useAgent(profile: ServerProfile | null, refreshIntervalSeconds: number, retryNonce: number, historyRange: string, paused: boolean) {
   const [state, setState] = useState<ConnectionState>("idle");
   const [snapshot, setSnapshot] = useState<AgentSnapshot | null>(null);
-  const [history, setHistory] = useState<MetricHistoryPoint[]>([]);
+  const [history, setHistory] = useState<HistoryResponse["points"]>([]);
+  const [temperatureHistory, setTemperatureHistory] = useState<MetricHistoryPoint[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const pausedRef = useRef(paused);
+  const temperatureHistoryRef = useRef<MetricHistoryPoint[]>([]);
+  const lastProfileIdRef = useRef<string | null>(null);
+  pausedRef.current = paused;
 
   useEffect(() => {
+    if (lastProfileIdRef.current !== (profile?.id ?? null)) {
+      temperatureHistoryRef.current = [];
+      setTemperatureHistory([]);
+      setHistory([]);
+      lastProfileIdRef.current = profile?.id ?? null;
+    }
     if (!profile) {
-      setState("idle"); setSnapshot(null); setHistory([]); setError(null);
+      setState("idle"); setSnapshot(null); setHistory([]); setTemperatureHistory([]); temperatureHistoryRef.current = []; setError(null);
       return;
     }
     let disposed = false;
@@ -47,17 +61,23 @@ function useAgent(profile: ServerProfile | null, refreshIntervalSeconds: number,
 
     const acceptSnapshot = (next: AgentSnapshot, force = false) => {
       if (disposed) return;
+      if (!force && pausedRef.current) return;
       const now = performance.now();
       if (!force && now - lastUiUpdate < refreshIntervalSeconds * 1000) return;
       lastUiUpdate = now;
       setSnapshot(next);
+      const temperature = next.system.cpu.temperatureCelsius;
+      if (temperature != null && Number.isFinite(temperature)) {
+        temperatureHistoryRef.current = [...temperatureHistoryRef.current, { timestamp: next.collectedAt, value: temperature }].slice(-1_000);
+        setTemperatureHistory(temperatureHistoryRef.current);
+      }
       setError(null); setState("connected");
     };
     const refreshHistory = async () => {
       if (!token || disposed) return;
       try {
         const response = await getHistory(profile, token, historyRange);
-        if (!disposed) setHistory(response.points.flatMap((point) => point.cpuPercent == null ? [] : [{ timestamp: point.timestamp, value: point.cpuPercent }]));
+        if (!disposed && !pausedRef.current) setHistory(response.points);
       } catch { /* Historical data can be unavailable while live snapshots continue. */ }
     };
     const scheduleReconnect = () => {
@@ -97,7 +117,7 @@ function useAgent(profile: ServerProfile | null, refreshIntervalSeconds: number,
     void connect();
     return () => { disposed = true; window.clearTimeout(retryTimer); window.clearInterval(historyTimer); socket?.close(); };
   }, [profile?.id, profile?.baseUrl, refreshIntervalSeconds, retryNonce, historyRange]);
-  return { state, snapshot, history, error };
+  return { state, snapshot, history, temperatureHistory, error };
 }
 
 function formatBytes(value: number | null | undefined): string {
@@ -118,10 +138,6 @@ function formatUptime(seconds: number | null | undefined): string {
 function StatusBadge({ state }: { state: ConnectionState }) {
   const label = { idle: "서버 없음", connecting: "연결 중", connected: "연결됨", stale: "응답 지연", disconnected: "연결 끊김" }[state];
   return <span className={`status-badge status-${state}`}><i />{label}</span>;
-}
-
-function MetricCard({ title, value, unit, detail, icon, color, points }: { title: string; value: string; unit?: string; detail: string; icon: string; color: string; points: MetricHistoryPoint[] }) {
-  return <section className="metric-card"><div className="metric-card-top"><span className="metric-title"><span className={`metric-icon ${color}`}><Icon name={icon}/></span>{title}</span><span className="metric-more">•••</span></div><div className="metric-value">{value}<span>{unit}</span></div><div className="metric-detail">{detail}</div><div className="metric-spark"><Suspense fallback={null}><MetricChart points={points} color={`var(--chart-${color})`} compact/></Suspense></div></section>;
 }
 
 function AddServerDialog({ onClose, onSaved, config }: { onClose: () => void; onSaved: (next: AppConfig) => void; config: AppConfig }) {
@@ -166,38 +182,107 @@ function AddServerDialog({ onClose, onSaved, config }: { onClose: () => void; on
   </form></div>;
 }
 
-function Overview({ snapshot, state, error, history, historyRange, onHistoryRangeChange, onAddServer, onRetry }: { snapshot: AgentSnapshot | null; state: ConnectionState; error: string | null; history: MetricHistoryPoint[]; historyRange: string; onHistoryRangeChange: (range: string) => void; onAddServer: () => void; onRetry: () => void }) {
+function Overview({ snapshot, state, history, temperatureHistory, onAddServer }: { snapshot: AgentSnapshot | null; state: ConnectionState; history: HistoryResponse["points"]; temperatureHistory: MetricHistoryPoint[]; onAddServer: () => void }) {
+  if (state === "idle") return <div className="empty-view"><div className="empty-server-icon"><Icon name="server" size={29}/></div><h1>서버 없음</h1><p>호스트 주소와 에이전트 토큰을 입력해 첫 번째 서버를 연결하세요.</p><button className="button-primary" onClick={onAddServer}>서버 추가…</button></div>;
+
   const system = snapshot?.system;
   const firstNetwork = system?.networks.find((network) => network.isUp) ?? system?.networks[0];
-  const cpu = system?.cpu.usagePercent, memory = system?.memory.usagePercent, temp = system?.cpu.temperatureCelsius;
-  return <div className="page-content">
-    <div className="page-title-row"><div><div className="eyebrow">시스템 모니터링</div><h1>개요</h1><p className="page-subtitle">서버 자원과 서비스 상태를 한눈에 확인합니다.</p></div><button className="button-secondary refresh-button" onClick={onRetry}><Icon name="refresh" size={15}/> 지금 새로고침</button></div>
-    {state === "idle" ? <section className="empty-hero"><div className="empty-art"><div className="empty-art-server"><Icon name="server" size={34}/></div><span className="empty-art-pulse"/></div><h2>등록된 서버가 없습니다</h2><p>호스트 주소와 에이전트 토큰을 입력해 첫 번째 서버를 연결하세요.<br/>접근 토큰은 Keychain에 안전하게 저장됩니다.</p><button className="button-primary" onClick={onAddServer}><Icon name="plus" size={15}/> 서버 추가</button></section> : <>
-      <div className={`connection-banner connection-${state}`}><span className="connection-indicator"><i/></span><div className="connection-copy"><strong>{state === "connected" ? `${system?.hostname ?? "서버"}에 연결됨` : state === "connecting" ? "서버에 연결하고 있습니다" : state === "stale" ? "서버 응답이 지연되고 있습니다" : "서버에 연결할 수 없습니다"}</strong><span>{state === "connected" ? `마지막 수신 ${snapshot?.collectedAt ? new Date(snapshot.collectedAt).toLocaleTimeString("ko-KR") : "—"}` : error ?? "이전 값은 보관되며 재연결을 시도합니다."}</span></div><StatusBadge state={state}/></div>
-      <div className="metric-grid">
-        <MetricCard title="CPU 사용률" value={formatPercent(cpu)} detail={system?.cpu.model ?? "데이터 대기 중"} icon="pulse" color="blue" points={history}/>
-        <MetricCard title="메모리" value={memory == null ? "—" : formatBytes(system?.memory.usedBytes)} unit={memory == null ? "" : ` · ${formatPercent(memory)}`} detail={system?.memory.totalBytes == null ? "전체 용량을 확인할 수 없음" : `전체 ${formatBytes(system.memory.totalBytes)} · 여유 ${formatBytes(system.memory.availableBytes)}`} icon="server" color="purple" points={[]}/>
-        <MetricCard title="CPU 온도" value={temp == null ? "사용할 수 없음" : temp.toFixed(1)} unit={temp == null ? "" : "°C"} detail={temp == null ? "센서 값을 제공하지 않습니다" : "실제 하드웨어 센서"} icon="pulse" color="orange" points={[]}/>
-        <MetricCard title="네트워크" value={formatRate(firstNetwork?.receiveBytesPerSecond)} detail={firstNetwork ? `${firstNetwork.name} · 송신 ${formatRate(firstNetwork.sendBytesPerSecond)} · 누적 ${formatBytes(firstNetwork.receivedBytes)} / ${formatBytes(firstNetwork.sentBytes)}` : "인터페이스 데이터를 기다리는 중"} icon="network" color="green" points={[]}/>
-      </div>
-      <div className="overview-grid"><section className="panel history-panel"><div className="panel-heading"><div><h2>시스템 사용량</h2><p>최근 수집 데이터</p></div><select aria-label="기록 범위" value={historyRange} onChange={(event) => onHistoryRangeChange(event.target.value)}><option value="5m">최근 5분</option><option value="15m">최근 15분</option><option value="1h">최근 1시간</option><option value="6h">최근 6시간</option><option value="24h">최근 24시간</option><option value="7d">최근 7일</option></select></div><Suspense fallback={<div className="chart-loading"/>}><MetricChart points={history} color="var(--accent)" height={225}/></Suspense>{history.length ? <div className="chart-legend"><span><i className="legend-blue"/>CPU</span></div> : <div className="chart-empty">데이터를 수집하면 그래프가 표시됩니다.</div>}</section>
-        <section className="panel system-panel"><div className="panel-heading"><div><h2>시스템 정보</h2><p>호스트 및 운영 환경</p></div><Icon name="server" size={18}/></div><InfoRow label="호스트 이름" value={system?.hostname}/><InfoRow label="운영체제" value={system?.operatingSystem}/><InfoRow label="커널" value={system?.kernelVersion}/><InfoRow label="가동 시간" value={formatUptime(system?.uptimeSeconds)}/><InfoRow label="Load Average" value={system?.loadAverage.oneMinute == null ? null : `${system.loadAverage.oneMinute.toFixed(2)} · ${system.loadAverage.fiveMinutes?.toFixed(2)} · ${system.loadAverage.fifteenMinutes?.toFixed(2)}`}/><InfoRow label="CPU 코어" value={system?.cpu.logicalCores == null ? null : `${system.cpu.logicalCores} 논리 · ${system.cpu.physicalCores ?? "—"} 물리`}/><InfoRow label="CPU 주파수" value={system?.cpu.frequencyMHz == null ? null : `${Math.round(system.cpu.frequencyMHz)} MHz`}/><InfoRow label="Swap 사용량" value={system?.memory.swapUsedBytes == null ? null : `${formatBytes(system.memory.swapUsedBytes)} / ${formatBytes(system.memory.swapTotalBytes)}`}/></section></div>
-      <div className="overview-grid lower-grid"><section className="panel storage-panel"><div className="panel-heading"><div><h2>저장 공간</h2><p>마운트된 파일 시스템</p></div><Icon name="drive" size={18}/></div>{system?.disks.length ? system.disks.map((disk) => <div className="disk-row" key={disk.mountpoint}><div className="disk-heading"><span>{disk.mountpoint}</span><strong>{formatPercent(disk.usagePercent)}</strong></div><div className="usage-track"><i style={{ width: `${Math.min(100, disk.usagePercent ?? 0)}%` }}/></div><div className="disk-detail">{disk.device} · {formatBytes(disk.freeBytes)} 여유 / {formatBytes(disk.totalBytes)} · 읽기 {formatRate(disk.readBytesPerSecond)} · 쓰기 {formatRate(disk.writeBytesPerSecond)}</div></div>) : <div className="panel-empty">디스크 데이터를 기다리는 중</div>}</section>
-        <section className="panel docker-preview"><div className="panel-heading"><div><h2>Docker</h2><p>컨테이너 리소스 사용량</p></div><button className="text-button" onClick={() => window.dispatchEvent(new CustomEvent("hsm:navigate", { detail: "docker" }))}>모두 보기 <Icon name="arrow" size={14}/></button></div>{snapshot?.docker.available ? <><div className="docker-count"><strong>{snapshot.docker.runningContainers}</strong><span>개 실행 중</span><small>총 {snapshot.docker.totalContainers}개</small></div>{snapshot.docker.containers.slice(0, 3).map((container) => <div className="container-preview-row" key={container.id}><span className={`container-state ${container.state === "running" ? "running" : "stopped"}`}/><span className="container-name">{container.name}</span><span>{formatPercent(container.cpuPercent)}</span><span>{formatBytes(container.memoryBytes)}</span></div>)}</> : <div className="docker-unavailable"><span className="docker-unavailable-icon"><Icon name="docker" size={20}/></span><div><strong>Docker 정보를 가져올 수 없음</strong><p>{snapshot?.docker.error ?? "Docker 연결 상태를 기다리는 중입니다. 다른 시스템 지표는 별도로 수집됩니다."}</p></div></div>}</section></div>
-    </>}
+  const historySeries = (pick: (point: HistoryResponse["points"][number]) => number | null) => history.flatMap((point) => {
+    const value = pick(point);
+    return value == null || !Number.isFinite(value) ? [] : [{ timestamp: point.timestamp, value }];
+  });
+  const cpuPoints = historySeries((point) => point.cpuPercent);
+  const memoryPoints = historySeries((point) => point.memoryPercent);
+  const temperature = system?.cpu.temperatureCelsius;
+  const networkSeries: MetricChartSeries[] = [
+    { name: "수신", color: "#1677ff", points: historySeries((point) => point.networkReceiveBytesPerSecond) },
+    { name: "송신", color: "#747b84", points: historySeries((point) => point.networkSendBytesPerSecond) },
+  ];
+  const cpuAverage = cpuPoints.length ? cpuPoints.reduce((sum, point) => sum + point.value, 0) / cpuPoints.length : null;
+  const cpuMaximum = cpuPoints.length ? Math.max(...cpuPoints.map((point) => point.value)) : null;
+  const memoryUsed = system?.memory.usedBytes;
+  const memoryTotal = system?.memory.totalBytes;
+  const diskList = system?.disks ?? [];
+  const topContainers = [...(snapshot?.docker.containers ?? [])].sort((a, b) => (b.cpuPercent ?? -1) - (a.cpuPercent ?? -1));
+  const uptime = (container: AgentSnapshot["docker"]["containers"][number]) => container.startedAt ? formatUptime(Math.max(0, Math.floor((Date.now() - Date.parse(container.startedAt)) / 1000))) : "—";
+  return <div className="overview-content">
+    <div className="metric-board">
+      <section className="metric-panel"><div className="metric-panel-label">CPU</div><div className="metric-panel-reading"><strong>{formatPercent(system?.cpu.usagePercent)}</strong><small>평균 {formatPercent(cpuAverage)} · 최대 {formatPercent(cpuMaximum)}</small></div><Suspense fallback={<div className="chart-loading"/>}><MetricChart points={cpuPoints} color="#1677ff" height={128}/></Suspense></section>
+      <section className="metric-panel"><div className="metric-panel-label">CPU 온도</div><div className="metric-panel-reading"><strong>{temperature == null ? "—" : temperature.toFixed(0)}<small className="reading-unit">°C</small></strong><small>{temperature == null ? "센서 데이터를 사용할 수 없음" : `현재 ${temperature.toFixed(1)}° · 실제 센서 값`}</small></div><Suspense fallback={<div className="chart-loading"/>}><MetricChart points={temperatureHistory} color="#1677ff" height={128}/></Suspense></section>
+      <section className="metric-panel"><div className="metric-panel-label">메모리</div><div className="metric-panel-reading"><strong>{memoryUsed == null ? "—" : formatBytes(memoryUsed)}<small className="reading-unit">{memoryTotal == null ? "" : ` / ${formatBytes(memoryTotal)}`}</small></strong><small>{system?.memory.usagePercent == null ? "메모리 데이터를 기다리는 중" : `사용률 ${formatPercent(system.memory.usagePercent)} · 캐시 ${formatBytes(system.memory.totalBytes != null && system.memory.usedBytes != null && system.memory.availableBytes != null ? Math.max(0, system.memory.totalBytes - system.memory.usedBytes - system.memory.availableBytes) : null)}`}</small></div><Suspense fallback={<div className="chart-loading"/>}><MetricChart points={memoryPoints} color="#1677ff" height={128}/></Suspense></section>
+      <section className="metric-panel"><div className="metric-panel-label">네트워크</div><div className="metric-panel-reading"><strong>↓ {formatRate(firstNetwork?.receiveBytesPerSecond)} <small className="reading-unit">↑ {formatRate(firstNetwork?.sendBytesPerSecond)}</small></strong><small>{firstNetwork?.name ?? "인터페이스 대기 중"}</small></div><Suspense fallback={<div className="chart-loading"/>}><MetricChart points={networkSeries[0].points} series={networkSeries} unit="rate" height={128}/></Suspense></section>
+    </div>
+    <section className="storage-section"><div className="section-heading"><h2>저장 공간</h2><span>{diskList.length ? `디스크 ${diskList.length}개` : "—"}</span></div>{diskList.length ? <div className="storage-grid">{diskList.map((disk) => <div className="storage-item" key={disk.mountpoint}><div className="storage-item-heading"><span><strong>{disk.mountpoint}</strong><small>{disk.device}</small></span><strong>{formatBytes(disk.usedBytes)} / {formatBytes(disk.totalBytes)}</strong></div><div className="storage-track"><i className={(disk.usagePercent ?? 0) >= 85 ? "warning" : ""} style={{ width: `${Math.min(100, disk.usagePercent ?? 0)}%` }}/></div><div className="storage-foot"><span>{formatPercent(disk.usagePercent)} 사용 · {formatBytes(disk.freeBytes)} 남음</span><span>읽기 {formatRate(disk.readBytesPerSecond)} · 쓰기 {formatRate(disk.writeBytesPerSecond)}</span></div></div>)}</div> : <div className="quiet-empty">디스크 데이터를 기다리는 중</div>}</section>
+    <section className="overview-docker-section"><div className="section-heading"><h2>Docker</h2><span>{snapshot?.docker.available ? `${snapshot.docker.totalContainers}개 중 ${snapshot.docker.runningContainers}개 실행 중` : "Docker 정보를 사용할 수 없음"}<button className="text-button" onClick={() => window.dispatchEvent(new CustomEvent("hsm:navigate", { detail: "docker" }))}>모두 보기 <Icon name="arrow" size={13}/></button></span></div>{snapshot?.docker.available ? <div className="table-scroll"><table className="overview-docker-table"><thead><tr><th>이름</th><th>상태</th><th>CPU</th><th>메모리</th><th>가동 시간</th></tr></thead><tbody>{topContainers.map((container) => <tr key={container.id}><td><button className="container-open-button" onClick={() => window.dispatchEvent(new CustomEvent("hsm:container", { detail: container.id }))}><strong>{container.name}</strong><small>{container.image}</small></button></td><td><span className={`table-status ${container.state === "running" ? "is-running" : "is-stopped"}`}><i/>{container.status || container.state}</span></td><td>{container.state === "running" ? formatPercent(container.cpuPercent) : "—"}</td><td>{container.state === "running" ? formatBytes(container.memoryBytes) : "—"}</td><td>{uptime(container)}</td></tr>)}</tbody></table></div> : <div className="quiet-empty">{snapshot?.docker.error ?? "Docker 엔진 연결을 기다리는 중"}</div>}</section>
   </div>;
 }
 
-function InfoRow({ label, value }: { label: string; value: string | number | null | undefined }) { return <div className="info-row"><span>{label}</span><strong>{value ?? "사용할 수 없음"}</strong></div>; }
+type ContainerLiveData = { points: MetricHistoryPoint[]; networkReceiveRate: number | null; networkSendRate: number | null; blockReadRate: number | null; blockWriteRate: number | null };
+type ContainerLiveState = { time: number; cpuPercent: number | null; networkReceivedBytes: number | null; networkSentBytes: number | null; blockReadBytes: number | null; blockWriteBytes: number | null; data: ContainerLiveData };
 
-function DockerPage({ snapshot, state, profile, onRetry }: { snapshot: AgentSnapshot | null; state: ConnectionState; profile: ServerProfile | null; onRetry: () => void }) {
-  const [query, setQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+function Sparkline({ points }: { points: MetricHistoryPoint[] }) {
+  if (points.length < 2) return <span className="sparkline-empty"/>;
+  const values = points.map((point) => point.value);
+  const min = Math.min(...values), max = Math.max(...values), span = max - min || 1;
+  const path = values.map((value, index) => `${index ? "L" : "M"}${(index / (values.length - 1) * 100).toFixed(1)},${(22 - (value - min) / span * 20).toFixed(1)}`).join(" ");
+  return <svg className="table-sparkline" viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true"><path d={path}/></svg>;
+}
+
+function DockerPage({ snapshot, state, profile, query, selectedId, onSelectContainer }: { snapshot: AgentSnapshot | null; state: ConnectionState; profile: ServerProfile | null; query: string; selectedId: string | null; onSelectContainer: (id: string | null) => void }) {
   const [historyRange, setHistoryRange] = useState("1h");
+  const [filter, setFilter] = useState<"all" | "running" | "stopped" | "issues">("all");
   const [detailHistory, setDetailHistory] = useState<ContainerHistoryResponse["points"]>([]);
   const [detailError, setDetailError] = useState("");
-  const containers = snapshot?.docker.containers.filter((item) => `${item.name} ${item.image} ${item.id}`.toLowerCase().includes(query.toLowerCase())) ?? [];
+  const [liveData, setLiveData] = useState<Record<string, ContainerLiveData>>({});
+  const liveRef = useRef(new Map<string, ContainerLiveState>());
+  useEffect(() => { liveRef.current.clear(); setLiveData({}); }, [profile?.id]);
+  useEffect(() => {
+    const currentSnapshot = snapshot;
+    if (!currentSnapshot?.docker.available) return;
+    const time = Date.parse(currentSnapshot.collectedAt);
+    if (!Number.isFinite(time)) return;
+    const next = new Map(liveRef.current);
+    const rate = (current: number | null, previous: number | null, elapsed: number) => current == null || previous == null || current < previous || elapsed <= 0 ? null : (current - previous) / elapsed;
+    for (const container of currentSnapshot.docker.containers) {
+      const previous = next.get(container.id);
+      const elapsed = previous ? (time - previous.time) / 1000 : 0;
+      const points = container.cpuPercent == null ? previous?.data.points ?? [] : [...(previous?.data.points ?? []), { timestamp: currentSnapshot.collectedAt, value: container.cpuPercent }].slice(-36);
+      const data: ContainerLiveData = {
+        points,
+        networkReceiveRate: previous ? rate(container.networkReceivedBytes, previous.networkReceivedBytes, elapsed) : null,
+        networkSendRate: previous ? rate(container.networkSentBytes, previous.networkSentBytes, elapsed) : null,
+        blockReadRate: previous ? rate(container.blockReadBytes, previous.blockReadBytes, elapsed) : null,
+        blockWriteRate: previous ? rate(container.blockWriteBytes, previous.blockWriteBytes, elapsed) : null,
+      };
+      next.set(container.id, { time, cpuPercent: container.cpuPercent, networkReceivedBytes: container.networkReceivedBytes, networkSentBytes: container.networkSentBytes, blockReadBytes: container.blockReadBytes, blockWriteBytes: container.blockWriteBytes, data });
+    }
+    liveRef.current = next;
+    setLiveData(Object.fromEntries([...next.entries()].map(([id, item]) => [id, item.data])));
+  }, [snapshot?.collectedAt, snapshot?.docker.available]);
+  const allContainers = snapshot?.docker.containers ?? [];
+  const issueCount = Math.max(0, (snapshot?.docker.totalContainers ?? 0) - (snapshot?.docker.runningContainers ?? 0) - (snapshot?.docker.stoppedContainers ?? 0));
+  const filterCounts = { all: snapshot?.docker.totalContainers ?? 0, running: snapshot?.docker.runningContainers ?? 0, stopped: snapshot?.docker.stoppedContainers ?? 0, issues: issueCount };
+  const containers = allContainers.filter((item) => {
+    const matchesQuery = `${item.name} ${item.image} ${item.id}`.toLowerCase().includes(query.toLowerCase());
+    const isRunning = item.state === "running", isStopped = item.state === "exited" || item.state === "stopped";
+    const matchesFilter = filter === "all" || filter === "running" && isRunning || filter === "stopped" && isStopped || filter === "issues" && !isRunning && !isStopped;
+    return matchesQuery && matchesFilter;
+  }).sort((a, b) => {
+    const priority = (item: typeof a) => item.state === "running" ? 1 : item.state === "exited" || item.state === "stopped" ? 2 : 0;
+    return priority(a) - priority(b) || (b.cpuPercent ?? -1) - (a.cpuPercent ?? -1);
+  });
   const selectedContainer = snapshot?.docker.containers.find((item) => item.id === selectedId) ?? null;
+  const running = allContainers.filter((item) => item.state === "running");
+  const cpuSorted = [...running].sort((a, b) => (b.cpuPercent ?? -1) - (a.cpuPercent ?? -1));
+  const memorySorted = [...running].sort((a, b) => (b.memoryBytes ?? -1) - (a.memoryBytes ?? -1));
+  const topCpu = cpuSorted.slice(0, 5), topMemory = memorySorted.slice(0, 5);
+  const cpuTotal = snapshot?.docker.cpuPercent ?? null, hostCpu = snapshot?.system.cpu.usagePercent ?? null;
+  const memoryTotal = snapshot?.docker.memoryBytes ?? null, hostMemory = snapshot?.system.memory.totalBytes ?? null;
+  const hostCpuCores = snapshot?.system.cpu.logicalCores ?? null;
+  const dockerMemoryShare = memoryTotal != null && hostMemory ? memoryTotal / hostMemory * 100 : null;
+  const dockerCpuShare = cpuTotal != null && hostCpuCores ? cpuTotal / hostCpuCores : null;
+  const containerUptime = (item: AgentSnapshot["docker"]["containers"][number]) => item.startedAt ? formatUptime(Math.max(0, Math.floor((Date.now() - Date.parse(item.startedAt)) / 1000))) : "—";
+  const rateLabel = (value: number | null | undefined) => value == null ? "—" : formatRate(value);
   useEffect(() => {
     if (!profile || !selectedContainer) { setDetailHistory([]); setDetailError(""); return; }
     let disposed = false;
@@ -219,11 +304,29 @@ function DockerPage({ snapshot, state, profile, onRetry }: { snapshot: AgentSnap
     const timer = window.setInterval(() => { void refreshHistory(); }, 10_000);
     return () => { disposed = true; window.clearInterval(timer); controller.abort(); };
   }, [profile?.id, profile?.baseUrl, selectedContainer?.id, historyRange]);
-  return <div className="page-content"><div className="page-title-row"><div><div className="eyebrow">컨테이너 리소스 모니터링</div><h1>Docker</h1><p className="page-subtitle">컨테이너별 CPU, 메모리, 네트워크 및 디스크 사용량</p></div><button className="button-secondary refresh-button" onClick={onRetry}><Icon name="refresh" size={15}/> 새로고침</button></div>
-    {state !== "connected" && <div className="connection-banner connection-disconnected"><span className="connection-indicator"><i/></span><div className="connection-copy"><strong>서버에 연결할 수 없습니다</strong><span>에이전트 연결 상태를 확인해 주세요.</span></div><StatusBadge state={state}/></div>}
-    {snapshot?.docker.available ? <><div className="docker-summary-grid"><SummaryCard label="전체 컨테이너" value={String(snapshot.docker.totalContainers)} detail="Docker 엔진"/><SummaryCard label="실행 중" value={String(snapshot.docker.runningContainers)} detail="정상 실행" tone="green"/><SummaryCard label="중지됨" value={String(snapshot.docker.stoppedContainers)} detail="현재 중지 상태" tone="muted"/><SummaryCard label="Docker 메모리" value={formatBytes(snapshot.docker.memoryBytes)} detail={`CPU ${formatPercent(snapshot.docker.cpuPercent)}`}/></div>
-      {selectedContainer ? <ContainerDetail container={selectedContainer} points={detailHistory} range={historyRange} onRangeChange={setHistoryRange} onBack={() => setSelectedId(null)} error={detailError}/> : <section className="panel docker-table-panel"><div className="table-heading"><div><h2>컨테이너</h2><p>상태는 5초마다, 리소스는 2초마다 갱신합니다.</p></div><label className="search-box"><Icon name="search" size={15}/><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="컨테이너 검색" aria-label="컨테이너 검색"/></label></div>{containers.length ? <div className="table-scroll"><table><thead><tr><th>이름</th><th>상태</th><th>CPU</th><th>메모리</th><th>네트워크 RX / TX</th><th>블록 읽기 / 쓰기</th></tr></thead><tbody>{containers.map((item) => <tr key={item.id}><td><button className="container-open-button" onClick={() => setSelectedId(item.id)}><strong>{item.name}</strong><small>{item.image}</small></button></td><td><span className={`table-status ${item.state === "running" ? "is-running" : "is-stopped"}`}><i/>{item.status || item.state}</span></td><td>{item.state === "running" ? formatPercent(item.cpuPercent) : "—"}</td><td>{item.state === "running" ? formatBytes(item.memoryBytes) : "—"}<small>{item.memoryLimitBytes ? `/ ${formatBytes(item.memoryLimitBytes)}` : ""}</small></td><td>{formatBytes(item.networkReceivedBytes)} / {formatBytes(item.networkSentBytes)}</td><td>{formatBytes(item.blockReadBytes)} / {formatBytes(item.blockWriteBytes)}</td></tr>)}</tbody></table></div> : <div className="table-empty"><div className="empty-art-server"><Icon name="docker" size={30}/></div><strong>{query ? "조건과 일치하는 컨테이너가 없습니다" : "컨테이너가 없습니다"}</strong><p>{query ? "검색어를 바꾸거나 지워 보세요." : "Docker 엔진에 연결되면 컨테이너가 여기에 표시됩니다."}</p></div>}</section>}</> : <section className="panel docker-error-card"><div className="docker-error-icon"><Icon name="docker" size={24}/></div><div><h2>{snapshot?.docker.error ? "Docker 엔진에 연결할 수 없음" : "Docker 정보를 기다리는 중"}</h2><p>{snapshot?.docker.error ?? "에이전트가 Docker 엔진 정보를 수집하면 이 화면에 표시됩니다."}</p><button className="text-button" onClick={onRetry}>지금 다시 시도 <Icon name="arrow" size={14}/></button></div></section>}
+  return <div className="docker-page-content">
+    {state !== "connected" && <div className="docker-inline-status"><StatusBadge state={state}/>{snapshot?.docker.error ?? "서버 연결 상태를 확인하고 있습니다."}</div>}
+    {snapshot?.docker.available ? selectedContainer ? <ContainerDetail container={selectedContainer} points={detailHistory} range={historyRange} onRangeChange={setHistoryRange} onBack={() => onSelectContainer(null)} error={detailError}/> : <>
+      <section className="docker-summary-strip">
+        <div className="docker-summary-block container-count-block"><div className="docker-summary-title">컨테이너</div><div className="container-counts"><div><strong>{snapshot.docker.totalContainers}</strong><small>전체</small></div><div><strong className="count-running">{snapshot.docker.runningContainers}</strong><small>실행 중</small></div><div><strong className="count-issue">{issueCount}</strong><small>문제</small></div><div><strong className="count-stopped">{snapshot.docker.stoppedContainers}</strong><small>중지</small></div></div><div className="container-state-bar"><i style={{ width: `${snapshot.docker.totalContainers ? snapshot.docker.runningContainers / snapshot.docker.totalContainers * 100 : 0}%` }}/><i style={{ width: `${snapshot.docker.totalContainers ? issueCount / snapshot.docker.totalContainers * 100 : 0}%` }}/><i style={{ width: `${snapshot.docker.totalContainers ? snapshot.docker.stoppedContainers / snapshot.docker.totalContainers * 100 : 0}%` }}/></div></div>
+        <div className="docker-summary-block"><div className="docker-summary-heading"><span className="docker-summary-title">Docker CPU</span><small>호스트 {hostCpuCores == null ? "—" : `${hostCpuCores} 코어 = 100%`}</small></div><div className="docker-summary-reading"><strong>{formatPercent(dockerCpuShare)}</strong><span>{cpuTotal == null ? "—" : `${(cpuTotal / 100).toFixed(2)} 코어`}</span></div><div className="summary-track"><i style={{ width: `${Math.min(100, dockerCpuShare ?? 0)}%` }}/></div><div className="docker-summary-foot"><span><i className="legend-dot blue"/>Docker {formatPercent(dockerCpuShare)}</span><span><i className="legend-dot gray"/>기타 프로세스 {hostCpu == null || dockerCpuShare == null ? "—" : formatPercent(Math.max(0, hostCpu - dockerCpuShare))}</span></div></div>
+        <div className="docker-summary-block"><div className="docker-summary-heading"><span className="docker-summary-title">Docker 메모리</span><small>호스트 {hostMemory == null ? "—" : `${formatBytes(hostMemory)} 기준`}</small></div><div className="docker-summary-reading"><strong>{formatBytes(memoryTotal)}</strong><span>{hostMemory == null ? "—" : ` / ${formatBytes(hostMemory)}`}</span></div><div className="summary-track"><i style={{ width: `${Math.min(100, dockerMemoryShare ?? 0)}%` }}/></div><div className="docker-summary-foot"><span><i className="legend-dot blue"/>Docker {formatBytes(memoryTotal)}</span><span><i className="legend-dot gray"/>기타 프로세스 {formatBytes(hostMemory != null && snapshot.system.memory.usedBytes != null ? Math.max(0, snapshot.system.memory.usedBytes - (memoryTotal ?? 0)) : null)}</span></div></div>
+      </section>
+      <section className="resource-ranking"><div className="section-heading"><h2>리소스 사용 상위</h2><span>실행 중인 컨테이너 · 막대는 가장 많이 쓰는 컨테이너 대비</span></div><div className="ranking-grid"><ResourceRanking title="CPU" items={topCpu.map((item) => ({ name: item.name, value: item.cpuPercent, display: formatPercent(item.cpuPercent), share: item.cpuPercent != null && cpuTotal ? `${(item.cpuPercent / cpuTotal * 100).toFixed(0)}%` : "—" }))} total={running.length} formatEmpty="CPU 기록 없음"/><ResourceRanking title="메모리" items={topMemory.map((item) => ({ name: item.name, value: item.memoryBytes, display: formatBytes(item.memoryBytes), share: item.memoryBytes != null && memoryTotal ? `${(item.memoryBytes / memoryTotal * 100).toFixed(0)}%` : "—" }))} total={running.length} formatEmpty="메모리 기록 없음"/></div></section>
+      <section className="docker-table-section"><div className="docker-table-toolbar"><div className="section-heading"><h2>컨테이너</h2><div className="filter-pills" role="group" aria-label="컨테이너 상태 필터">{([ ["all", "전체"], ["running", "실행 중"], ["stopped", "중지"], ["issues", "문제"] ] as const).map(([value, label]) => <button key={value} className={filter === value ? "selected" : ""} onClick={() => setFilter(value)}>{label} <span>{filterCounts[value]}</span></button>)}</div></div><small>정렬: 상태 우선 · 내림차순</small></div>
+        {containers.length ? <div className="table-scroll"><table className="docker-data-table"><thead><tr><th>이름</th><th>상태</th><th>CPU</th><th>메모리</th><th>네트워크 MB/s</th><th>디스크 I/O MB/s</th><th>가동 시간</th><th/></tr></thead><tbody>{containers.map((item) => {
+          const live = liveData[item.id];
+          const memoryPercent = item.memoryLimitBytes && item.memoryBytes != null ? Math.min(100, item.memoryBytes / item.memoryLimitBytes * 100) : 0;
+          return <tr key={item.id} className="docker-row" onClick={() => onSelectContainer(item.id)}><td><button className="container-open-button"><strong>{item.name}</strong><small>{item.image}</small></button></td><td><span className={`table-status ${item.state === "running" ? "is-running" : item.state === "exited" || item.state === "stopped" ? "is-stopped" : "is-issue"}`}><i/>{item.status || item.state}</span></td><td><span className="cpu-cell"><Sparkline points={live?.points ?? []}/><strong>{item.state === "running" ? formatPercent(item.cpuPercent) : "—"}</strong></span></td><td><span className="memory-cell"><i><b style={{ width: `${memoryPercent}%` }}/></i><span>{item.state === "running" ? formatBytes(item.memoryBytes) : "—"}<small>{item.memoryLimitBytes ? ` / ${formatBytes(item.memoryLimitBytes)}` : ""}</small></span></span></td><td>↓ {rateLabel(live?.networkReceiveRate)} ↑ {rateLabel(live?.networkSendRate)}</td><td>R {rateLabel(live?.blockReadRate)} · W {rateLabel(live?.blockWriteRate)}</td><td>{containerUptime(item)}</td><td className="row-chevron">›</td></tr>;
+        })}</tbody></table></div> : <div className="table-empty"><Icon name="docker" size={26}/><strong>{query || filter !== "all" ? "조건과 일치하는 컨테이너가 없습니다" : "컨테이너가 없습니다"}</strong><p>{query ? "검색어를 바꾸거나 지워 보세요." : "선택한 상태의 컨테이너가 없습니다."}</p></div>}
+      </section>
+    </> : <section className="docker-error-card"><div className="docker-error-icon"><Icon name="docker" size={24}/></div><div><h2>{snapshot?.docker.error ? "Docker 엔진에 연결할 수 없음" : "Docker 정보를 기다리는 중"}</h2><p>{snapshot?.docker.error ?? "에이전트가 Docker 엔진 정보를 수집하면 이 화면에 표시됩니다."}</p></div></section>}
   </div>;
+}
+
+function ResourceRanking({ title, items, total, formatEmpty }: { title: string; items: Array<{ name: string; value: number | null; display: string; share: string }>; total: number; formatEmpty: string }) {
+  const max = Math.max(0, ...items.map((item) => item.value ?? 0));
+  return <div className="ranking-column"><div className="ranking-column-heading"><strong>{title}</strong><span>{title === "CPU" ? "호스트 대비 %" : "사용량"}</span></div>{items.length ? items.map((item) => <div className="ranking-row" key={item.name}><span className="ranking-name">{item.name}</span><i className="ranking-track"><b className={item.value === max && max > 0 ? "highlight" : ""} style={{ width: `${max ? Math.max(2, (item.value ?? 0) / max * 100) : 0}%` }}/></i><strong>{item.display}</strong><small>{item.share}</small></div>) : <div className="ranking-empty">{formatEmpty}</div>}{total > items.length && <div className="ranking-other">기타 {total - items.length}개</div>}</div>;
 }
 
 function ContainerDetail({ container, points, range, onRangeChange, onBack, error }: { container: AgentSnapshot["docker"]["containers"][number]; points: ContainerHistoryResponse["points"]; range: string; onRangeChange: (range: string) => void; onBack: () => void; error: string }) {
@@ -247,14 +350,30 @@ function ContainerDetail({ container, points, range, onRangeChange, onBack, erro
     { name: "읽기", color: "#9a78ec", points: ratePoints("blockReadBytes") },
     { name: "쓰기", color: "#ed9b55", points: ratePoints("blockWriteBytes") },
   ];
-  return <div className="container-detail"><div className="container-detail-heading"><button className="button-secondary" onClick={onBack}>← 컨테이너 목록</button><div className="container-detail-title"><span className={`table-status ${container.state === "running" ? "is-running" : "is-stopped"}`}><i/>{container.status || container.state}</span><h2>{container.name}</h2><p>{container.image} · {container.id.slice(0, 12)}</p></div><select aria-label="컨테이너 기록 범위" value={range} onChange={(event) => onRangeChange(event.target.value)}><option value="5m">최근 5분</option><option value="15m">최근 15분</option><option value="1h">최근 1시간</option><option value="6h">최근 6시간</option><option value="24h">최근 24시간</option><option value="7d">최근 7일</option></select></div>
-    <div className="container-detail-metrics"><SummaryCard label="CPU" value={formatPercent(container.cpuPercent)} detail="실시간 사용률"/><SummaryCard label="메모리" value={formatBytes(container.memoryBytes)} detail={container.memoryLimitBytes ? `제한 ${formatBytes(container.memoryLimitBytes)}` : "메모리 제한 없음"} tone="purple"/><SummaryCard label="네트워크 RX / TX" value={`${formatBytes(container.networkReceivedBytes)} / ${formatBytes(container.networkSentBytes)}`} detail="누적 전송량" tone="green"/><SummaryCard label="블록 읽기 / 쓰기" value={`${formatBytes(container.blockReadBytes)} / ${formatBytes(container.blockWriteBytes)}`} detail="누적 디스크 I/O" tone="orange"/></div>
-    <div className="container-detail-grid"><section className="panel container-chart-panel"><div className="panel-heading"><div><h3>CPU 사용률</h3><p>컨테이너 CPU 기록</p></div></div><Suspense fallback={<div className="chart-loading"/>}><MetricChart points={chartPoints((point) => point.cpuPercent)} height={200}/></Suspense></section><section className="panel container-chart-panel"><div className="panel-heading"><div><h3>메모리 사용률</h3><p>{container.memoryLimitBytes ? "제한 메모리 대비 비율" : "메모리 제한 정보 없음"}</p></div></div>{container.memoryLimitBytes ? <Suspense fallback={<div className="chart-loading"/>}><MetricChart points={chartPoints(memoryPercent)} color="#9270e2" height={200}/></Suspense> : <div className="chart-empty">Docker가 메모리 제한을 제공하지 않아 비율 그래프를 표시할 수 없습니다.</div>}</section><section className="panel container-chart-panel"><div className="panel-heading"><div><h3>네트워크 활동</h3><p>수신 / 송신 속도</p></div></div><Suspense fallback={<div className="chart-loading"/>}><MetricChart points={[]} series={networkSeries} unit="rate" height={200}/></Suspense></section><section className="panel container-chart-panel"><div className="panel-heading"><div><h3>블록 I/O</h3><p>읽기 / 쓰기 속도</p></div></div><Suspense fallback={<div className="chart-loading"/>}><MetricChart points={[]} series={diskSeries} unit="rate" height={200}/></Suspense></section></div>
-    <section className="panel container-info"><div className="panel-heading"><div><h3>컨테이너 정보</h3><p>Docker Engine에서 읽은 항목</p></div></div><InfoRow label="컨테이너 ID" value={container.id}/><InfoRow label="이미지" value={container.image}/><InfoRow label="상태" value={container.status || container.state}/><InfoRow label="시작 시각" value={container.startedAt ? new Date(container.startedAt).toLocaleString("ko-KR") : null}/>{error && <p className="container-history-error">과거 기록을 불러오지 못했습니다: {error}</p>}{!points.length && !error && <p className="container-history-error">수집된 기록이 없습니다. 에이전트가 10초 간격으로 기록을 저장합니다.</p>}</section>
+  const currentRates = (key: "networkReceivedBytes" | "networkSentBytes" | "blockReadBytes" | "blockWriteBytes") => {
+    const values = ratePoints(key);
+    return values.length ? values[values.length - 1].value : null;
+  };
+  const rateLabel = (value: number | null) => value == null ? "—" : formatRate(value);
+  const cpuValues = chartPoints((point) => point.cpuPercent).map((point) => point.value);
+  const cpuAverage = cpuValues.length ? cpuValues.reduce((sum, value) => sum + value, 0) / cpuValues.length : null;
+  const cpuMaximum = cpuValues.length ? Math.max(...cpuValues) : null;
+  const startedAt = container.startedAt ? new Date(container.startedAt) : null;
+  const uptime = startedAt && Number.isFinite(startedAt.getTime()) ? formatUptime(Math.max(0, Math.floor((Date.now() - startedAt.getTime()) / 1000))) : "—";
+  return <div className="container-detail">
+    <div className="container-detail-heading"><button className="back-button" onClick={onBack} aria-label="컨테이너 목록으로 돌아가기">‹</button><div className="container-detail-title"><h2>{container.name}</h2><p>{container.image} · {container.status || container.state}</p></div><div className="detail-range">{(["5m", "15m", "1h", "6h", "24h"] as const).map((value) => <button key={value} className={range === value ? "selected" : ""} onClick={() => onRangeChange(value)}>{value === "5m" ? "5분" : value === "15m" ? "15분" : value === "1h" ? "1시간" : value === "6h" ? "6시간" : "24시간"}</button>)}</div></div>
+    <section className="container-info-grid"><InfoCell label="상태" value={<span className={`table-status ${container.state === "running" ? "is-running" : "is-stopped"}`}><i/>{container.status || container.state}</span>}/><InfoCell label="가동 시간" value={uptime}/><InfoCell label="재시작 횟수" value="—"/><InfoCell label="이미지" value={container.image}/><InfoCell label="컨테이너 ID" value={container.id.slice(0, 12)}/><InfoCell label="생성 시각" value="사용할 수 없음"/><InfoCell label="시작 시각" value={startedAt && Number.isFinite(startedAt.getTime()) ? startedAt.toLocaleString("ko-KR") : "사용할 수 없음"}/><InfoCell label="메모리 제한" value={container.memoryLimitBytes ? formatBytes(container.memoryLimitBytes) : "제한 없음"}/></section>
+    <div className="detail-chart-grid">
+      <section className="detail-chart"><div className="detail-chart-head"><div><h3>CPU</h3><strong>{formatPercent(container.cpuPercent)} <small>{container.cpuPercent == null ? "" : `${(container.cpuPercent / 100).toFixed(2)} 코어`}</small></strong></div><span>평균 {formatPercent(cpuAverage)} · 최대 {formatPercent(cpuMaximum)}</span></div><Suspense fallback={<div className="chart-loading"/>}><MetricChart points={chartPoints((point) => point.cpuPercent)} height={128}/></Suspense></section>
+      <section className="detail-chart"><div className="detail-chart-head"><div><h3>메모리</h3><strong>{formatBytes(container.memoryBytes)} <small>{container.memoryLimitBytes ? `/ ${formatBytes(container.memoryLimitBytes)} 제한` : ""}</small></strong></div><span>{container.memoryLimitBytes && container.memoryBytes != null ? `제한 대비 ${(container.memoryBytes / container.memoryLimitBytes * 100).toFixed(0)}%` : "제한 없음"}</span></div>{container.memoryLimitBytes ? <Suspense fallback={<div className="chart-loading"/>}><MetricChart points={chartPoints(memoryPercent)} color="#1677ff" height={128}/></Suspense> : <div className="chart-note">메모리 제한이 없어 사용률 그래프를 표시할 수 없습니다.</div>}</section>
+      <section className="detail-chart"><div className="detail-chart-head"><div><h3>네트워크</h3><strong>↓ {rateLabel(currentRates("networkReceivedBytes"))} <small>↑ {rateLabel(currentRates("networkSentBytes"))}</small></strong></div><span>수신 · 송신</span></div><Suspense fallback={<div className="chart-loading"/>}><MetricChart points={networkSeries[0].points} series={networkSeries} unit="rate" height={128}/></Suspense></section>
+      <section className="detail-chart"><div className="detail-chart-head"><div><h3>디스크 I/O</h3><strong>읽기 {rateLabel(currentRates("blockReadBytes"))} <small>쓰기 {rateLabel(currentRates("blockWriteBytes"))}</small></strong></div><span>읽기 · 쓰기</span></div><Suspense fallback={<div className="chart-loading"/>}><MetricChart points={diskSeries[0].points} series={diskSeries} unit="rate" height={128}/></Suspense></section>
+    </div>
+    {error && <p className="container-history-error">기록을 불러오지 못했습니다: {error}</p>}{!points.length && !error && <p className="container-history-error">수집된 기록을 기다리는 중입니다.</p>}
   </div>;
 }
 
-function SummaryCard({ label, value, detail, tone = "blue" }: { label: string; value: string; detail: string; tone?: string }) { return <section className="summary-card"><span className={`summary-accent ${tone}`}/><span className="summary-label">{label}</span><strong>{value}</strong><small>{detail}</small></section>; }
+function InfoCell({ label, value }: { label: string; value: ReactNode }) { return <div className="info-cell"><span>{label}</span><strong>{value}</strong></div>; }
 
 function SettingsPage({ config, snapshot, connectionState, onChange, onRemoveServer }: { config: AppConfig; snapshot: AgentSnapshot | null; connectionState: ConnectionState; onChange: (config: AppConfig) => void; onRemoveServer: (id: string) => void }) {
   const [section, setSection] = useState("일반");
@@ -271,6 +390,10 @@ function SettingsPage({ config, snapshot, connectionState, onChange, onRemoveSer
 function App() {
   const [config, setConfig] = useState<AppConfig>(defaultConfig);
   const [page, setPage] = useState<Page>("overview");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [dockerQuery, setDockerQuery] = useState("");
+  const [selectedContainerId, setSelectedContainerId] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [notice, setNotice] = useState("");
   const [retryNonce, setRetryNonce] = useState(0);
@@ -280,13 +403,18 @@ function App() {
   const previousContainers = useRef(new Map<string, string>());
   const isStatusWindow = new URLSearchParams(window.location.search).get("window") === "status";
   const activeProfile = useMemo(() => config.servers.find((server) => server.id === config.activeServerId) ?? config.servers[0] ?? null, [config]);
-  const monitor = useAgent(activeProfile, config.refreshIntervalSeconds, retryNonce, historyRange);
+  const monitor = useAgent(activeProfile, config.refreshIntervalSeconds, retryNonce, historyRange, paused);
   useEffect(() => { void loadConfig().then(setConfig).catch(() => setNotice("설정을 불러오지 못했습니다.")); }, []);
-  useEffect(() => { const navigate = (event: Event) => setPage((event as CustomEvent<Page>).detail); window.addEventListener("hsm:navigate", navigate); return () => window.removeEventListener("hsm:navigate", navigate); }, []);
+  useEffect(() => {
+    const navigate = (event: Event) => { setPage((event as CustomEvent<Page>).detail); setSelectedContainerId(null); };
+    const openContainer = (event: Event) => { setPage("docker"); setSelectedContainerId((event as CustomEvent<string>).detail); };
+    window.addEventListener("hsm:navigate", navigate); window.addEventListener("hsm:container", openContainer);
+    return () => { window.removeEventListener("hsm:navigate", navigate); window.removeEventListener("hsm:container", openContainer); };
+  }, []);
   const updateConfig = useCallback((next: AppConfig) => { setConfig(next); void persistConfig(next).catch((error) => setNotice(error instanceof Error ? error.message : "설정을 저장하지 못했습니다.")); }, []);
-  const retry = useCallback(() => { if (activeProfile) { setRetryNonce((value) => value + 1); setNotice("연결을 다시 시도합니다."); window.setTimeout(() => setNotice(""), 2200); } else setShowAdd(true); }, [activeProfile]);
+  const retry = () => { setRetryNonce((value) => value + 1); };
   const removeServer = async (id: string) => { await deleteServerCredential(id).catch(() => undefined); updateConfig({ ...config, servers: config.servers.filter((server) => server.id !== id), activeServerId: config.activeServerId === id ? null : config.activeServerId }); };
-  const activePageTitle = page === "overview" ? "개요" : page === "docker" ? "Docker" : "설정";
+  const activePageTitle = page === "overview" ? activeProfile?.name ?? "" : page === "docker" ? selectedContainerId ? monitor.snapshot?.docker.containers.find((item) => item.id === selectedContainerId)?.name ?? "Docker" : "Docker" : "설정";
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     void invoke("set_tray_status", {
@@ -343,16 +471,13 @@ function App() {
       <button className="popover-open" onClick={() => void invoke("show_main_window")}>대시보드 열기 <Icon name="arrow" size={14}/></button>
     </div>;
   }
-  return <div className="app-window">
-    <aside className="sidebar"><div className="sidebar-brand"><span className="brand-mark"><Icon name="server" size={18}/></span><span><strong>Home Server Monitor</strong><small>서버 모니터링</small></span></div>
-      <div className="sidebar-section-label">서버</div>{config.servers.length ? <div className="server-list">{config.servers.map((server) => <button key={server.id} className={`server-selector ${activeProfile?.id === server.id ? "active" : ""}`} onClick={() => updateConfig({ ...config, activeServerId: server.id })}><span className={`server-status-dot ${activeProfile?.id === server.id ? `dot-${monitor.state}` : "dot-idle"}`}/><span><strong>{server.name}</strong><small>{server.baseUrl.replace(/^https?:\/\//, "")}</small></span><Icon name="chevron" size={13}/></button>)}</div> : <div className="sidebar-no-server"><span className="server-status-dot dot-idle"/><span>등록된 서버 없음</span></div>}
-      <button className="sidebar-add" onClick={() => setShowAdd(true)}><Icon name="plus" size={15}/> 서버 추가</button><div className="sidebar-section-label nav-label">모니터링</div>
-      <nav className="main-nav" aria-label="주 메뉴"><button className={page === "overview" ? "active" : ""} onClick={() => setPage("overview")}><Icon name="overview"/><span>개요</span></button><button className={page === "docker" ? "active" : ""} onClick={() => setPage("docker")}><Icon name="docker"/><span>Docker</span>{monitor.snapshot?.docker.available && <small>{monitor.snapshot.docker.runningContainers}</small>}</button></nav>
-      <div className="sidebar-spacer"/><div className="sidebar-footer"><button className={page === "settings" ? "active" : ""} onClick={() => setPage("settings")}><Icon name="settings"/><span>설정</span></button><div className="app-version"><span className="version-dot"/> Home Server Monitor <span>1.0</span></div></div>
+  return <div className={`app-window ${sidebarCollapsed ? "sidebar-is-collapsed" : ""}`}>
+    <aside className="sidebar"><div className="sidebar-top"><div className="traffic-lights" aria-hidden="true"><i/><i/><i/></div><button className="collapse-button" aria-label={sidebarCollapsed ? "사이드바 펼치기" : "사이드바 접기"} onClick={() => setSidebarCollapsed((value) => !value)}><Icon name="collapse" size={15}/></button></div>
+      <div className="sidebar-body"><div className="sidebar-section-label">서버</div>{config.servers.length ? <div className="server-list">{config.servers.map((server) => <div className={`server-entry ${activeProfile?.id === server.id ? "active" : ""}`} key={server.id}><button className="server-selector" aria-label={`${server.name} 선택`} onClick={() => updateConfig({ ...config, activeServerId: server.id })}><span className={`server-status-dot ${activeProfile?.id === server.id ? `dot-${monitor.state}` : "dot-idle"}`}/><span className="server-selector-copy"><strong>{server.name}</strong><small>{activeProfile?.id === server.id ? monitor.snapshot?.system.hostname ?? server.baseUrl.replace(/^https?:\/\//, "") : server.baseUrl.replace(/^https?:\/\//, "")}</small></span><span className="server-load">{activeProfile?.id === server.id ? formatPercent(monitor.snapshot?.system.cpu.usagePercent) : ""}</span></button>{activeProfile?.id === server.id && <nav className="main-nav" aria-label={`${server.name} 모니터링 메뉴`}><button className={page === "overview" ? "active" : ""} onClick={() => setPage("overview")}><Icon name="pulse" size={14}/><span>개요</span></button><button className={page === "docker" ? "active" : ""} onClick={() => setPage("docker")}><Icon name="docker" size={14}/><span>Docker</span>{monitor.snapshot?.docker.available && <small>{monitor.snapshot.docker.runningContainers}/{monitor.snapshot.docker.totalContainers}</small>}</button></nav>}</div>)}</div> : <div className="sidebar-no-server">등록된 서버 없음</div>}</div>
+      <button className="sidebar-add" onClick={() => setShowAdd(true)}><Icon name="plus" size={14}/><span>서버 추가</span></button>
     </aside>
-    <main className="main-area"><header className="titlebar"><div className="traffic-lights" aria-hidden="true"><i/><i/><i/></div><div className="titlebar-breadcrumb"><span>{activeProfile?.name ?? "Home Server Monitor"}</span><Icon name="arrow" size={13}/><strong>{activePageTitle}</strong></div><div className="titlebar-actions"><span className="connection-label"><i className={`tiny-dot dot-${monitor.state}`}/>{monitor.state === "connected" ? "실시간" : monitor.state === "connecting" ? "연결 중" : "오프라인"}</span><button className="icon-button" aria-label="서버 추가" onClick={() => setShowAdd(true)}><Icon name="plus" size={16}/></button><button className="avatar-button" title="현재 서버">{activeProfile?.name.slice(0, 1) ?? "H"}</button></div></header>
-      <div className="main-scroll">{page === "overview" ? <Overview snapshot={monitor.snapshot} state={monitor.state} error={monitor.error} history={monitor.history} historyRange={historyRange} onHistoryRangeChange={setHistoryRange} onAddServer={() => setShowAdd(true)} onRetry={retry}/> : page === "docker" ? <DockerPage snapshot={monitor.snapshot} state={monitor.state} profile={activeProfile} onRetry={retry}/> : <SettingsPage config={config} snapshot={monitor.snapshot} connectionState={monitor.state} onChange={updateConfig} onRemoveServer={(id) => void removeServer(id)}/>}</div>
-      <footer className="statusbar"><span><i className={`tiny-dot dot-${monitor.state}`}/>{activeProfile ? activeProfile.name : "서버를 추가해 모니터링을 시작하세요"}</span><span>{monitor.snapshot?.collectedAt ? `마지막 수신 ${new Date(monitor.snapshot.collectedAt).toLocaleTimeString("ko-KR")}` : "아직 수신된 데이터 없음"}</span></footer>
+    <main className="main-area"><header className="titlebar"><div className="toolbar-title">{activePageTitle && <><strong>{activePageTitle}</strong><small>{page === "overview" ? `${monitor.state === "connected" ? "연결됨" : monitor.state === "connecting" ? "연결 중" : monitor.state === "stale" ? "응답 지연" : "오프라인"} · ${config.refreshIntervalSeconds}초마다 갱신` : page === "docker" ? `${activeProfile?.name ?? "서버"} · ${monitor.snapshot?.docker.available ? "Docker 엔진 연결됨" : "Docker 연결 확인 중"} · ${config.refreshIntervalSeconds}초마다 갱신` : "서버와 알림 설정"}</small></>}</div><div className="titlebar-actions">{page === "docker" && <label className="toolbar-search"><Icon name="search" size={14}/><input value={dockerQuery} onChange={(event) => setDockerQuery(event.target.value)} placeholder="컨테이너 검색" aria-label="컨테이너 검색"/></label>}{page !== "settings" && activeProfile && <div className="range-control" role="group" aria-label="기록 범위">{(["5m", "1h", "24h"] as const).map((value) => <button key={value} className={historyRange === value ? "selected" : ""} onClick={() => setHistoryRange(value)}>{value === "5m" ? "5분" : value === "1h" ? "1시간" : "24시간"}</button>)}</div>}{page !== "settings" && activeProfile && monitor.state !== "connected" && <button className="toolbar-icon-button" aria-label="다시 연결" onClick={retry}><Icon name="refresh" size={15}/></button>}{page !== "settings" && activeProfile && <button className="toolbar-icon-button" aria-label={paused ? "실시간 갱신 재개" : "실시간 갱신 일시 정지"} aria-pressed={paused} onClick={() => setPaused((value) => !value)}><Icon name={paused ? "play" : "pause"} size={15}/></button>}<button className={`toolbar-icon-button ${page === "settings" ? "selected" : ""}`} aria-label="설정" onClick={() => { setPage(page === "settings" ? "overview" : "settings"); setSelectedContainerId(null); }}><Icon name="settings" size={15}/></button></div></header>
+      <div className="main-scroll">{page === "overview" ? <Overview snapshot={monitor.snapshot} state={monitor.state} history={monitor.history} temperatureHistory={monitor.temperatureHistory} onAddServer={() => setShowAdd(true)}/> : page === "docker" ? <DockerPage snapshot={monitor.snapshot} state={monitor.state} profile={activeProfile} query={dockerQuery} selectedId={selectedContainerId} onSelectContainer={setSelectedContainerId}/> : <SettingsPage config={config} snapshot={monitor.snapshot} connectionState={monitor.state} onChange={updateConfig} onRemoveServer={(id) => void removeServer(id)}/>}</div>
     </main>
     {showAdd && <AddServerDialog config={config} onClose={() => setShowAdd(false)} onSaved={(next) => { setConfig(next); void persistConfig(next).catch(() => setNotice("설정 파일을 저장하지 못했습니다.")); setNotice("서버를 추가했습니다."); window.setTimeout(() => setNotice(""), 2400); }}/>}
     {notice && <div className="toast" role="status">{notice}</div>}
