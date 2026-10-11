@@ -1,0 +1,29 @@
+[Unit]
+Description=Home Server Monitor agent
+After=network-online.target home-server-monitor-docker-proxy.service
+Wants=network-online.target home-server-monitor-docker-proxy.service
+
+[Service]
+Type=simple
+User=home-server-monitor
+Group=home-server-monitor
+EnvironmentFile=/etc/home-server-monitor/agent.env
+StateDirectory=home-server-monitor
+StateDirectoryMode=0750
+ExecStart=/usr/local/bin/home-server-monitor-agent
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/home-server-monitor
+
+[Install]
+WantedBy=multi-user.target

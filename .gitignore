@@ -1,0 +1,20 @@
+# Frontend / Tauri build outputs
+apps/desktop/node_modules/
+apps/desktop/dist/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+
+# Go build outputs and local state
+agent/build/
+agent/bin/
+releases/
+agent/*.sqlite3
+agent/*.sqlite3-shm
+agent/*.sqlite3-wal
+
+# Local environment files and editor noise
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log
