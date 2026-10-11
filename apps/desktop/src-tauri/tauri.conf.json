@@ -15,8 +15,8 @@
         "title": "Home Server Monitor",
         "width": 1260,
         "height": 820,
-        "minWidth": 740,
-        "minHeight": 640,
+        "minWidth": 640,
+        "minHeight": 480,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true
       }

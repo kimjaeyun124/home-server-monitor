@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as echarts from "echarts/core";
 import { LineChart } from "echarts/charts";
 import { GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
@@ -16,6 +16,15 @@ export interface MetricChartSeries {
 export function MetricChart({ points, color = "var(--accent)", compact = false, height = 78, series, unit = "percent" }: { points: MetricHistoryPoint[]; color?: string; compact?: boolean; height?: number; series?: MetricChartSeries[]; unit?: "percent" | "bytes" | "rate" }) {
   const elementRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
+  const [responsiveHeight, setResponsiveHeight] = useState(height);
+
+  useEffect(() => {
+    const compactViewport = window.matchMedia("(max-width: 820px)");
+    const updateHeight = () => setResponsiveHeight(!compact && compactViewport.matches ? Math.min(height, 96) : height);
+    updateHeight();
+    compactViewport.addEventListener("change", updateHeight);
+    return () => compactViewport.removeEventListener("change", updateHeight);
+  }, [compact, height]);
 
   useEffect(() => {
     if (!elementRef.current) return;
@@ -78,5 +87,5 @@ export function MetricChart({ points, color = "var(--accent)", compact = false, 
     }, true);
   }, [points, color, compact, series, unit]);
 
-  return <div ref={elementRef} className={compact ? "metric-chart-compact" : "metric-chart"} style={{ height }} aria-label="CPU 사용률 기록" role="img"/>;
+  return <div ref={elementRef} className={compact ? "metric-chart-compact" : "metric-chart"} style={{ height: responsiveHeight }} aria-label="CPU 사용률 기록" role="img"/>;
 }
