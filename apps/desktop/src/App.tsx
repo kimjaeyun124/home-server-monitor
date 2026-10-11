@@ -149,7 +149,7 @@ function StatusBadge({ state }: { state: ConnectionState }) {
 }
 
 function AddServerDialog({ onClose, onSaved, config }: { onClose: () => void; onSaved: (next: AppConfig) => void; config: AppConfig }) {
-  const [name, setName] = useState("G10"), [address, setAddress] = useState(""), [port, setPort] = useState("8787"), [token, setToken] = useState("");
+  const [name, setName] = useState(""), [address, setAddress] = useState(""), [port, setPort] = useState("8787"), [token, setToken] = useState("");
   const [message, setMessage] = useState(""), [busy, setBusy] = useState(false), [tested, setTested] = useState(false);
   const buildProfile = (): ServerProfile => {
     const raw = address.trim();
