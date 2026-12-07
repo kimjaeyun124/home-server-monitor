@@ -11,6 +11,8 @@ Ubuntu 홈서버의 시스템 및 Docker 상태를 macOS에서 확인하는 모�
 
 ## 빠른 시작
 
+Ubuntu Server·Desktop 및 Proxmox VE 노드에 에이전트를 설치하고 맥북 앱의 **서버 추가**에서 연결할 수 있습니다. 같은 LAN에서는 에이전트의 HTTPS 주소를 사용합니다. [Linux 서버 설치와 맥 앱 연결](docs/deployment.md)
+
 ### macOS 앱
 
 ```sh

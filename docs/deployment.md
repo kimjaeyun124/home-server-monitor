@@ -1,8 +1,18 @@
-# Ubuntu / macOS 배포
+# Linux 서버 설치와 macOS 앱 연결
 
 ## 1. Go 실행 파일 빌드
 
-Ubuntu 서버에서 직접 빌드하거나 Go 1.26 이상 환경에서 Linux용 파일을 교차 빌드합니다. G10은 x86-64 CPU이므로 `amd64`를 사용합니다.
+Ubuntu Server·Desktop이나 Proxmox VE 노드에 에이전트를 설치하면 해당 호스트의 CPU·RAM·디스크·네트워크를 수집합니다. VM 안에 설치하면 그 게스트의 지표를 수집합니다. Proxmox 클러스터의 VM·LXC 목록 및 제어는 별도의 관리 기능입니다.
+
+배포 압축 파일을 받았다면 `uname -m`에 맞게 `x86_64`는 `linux-amd64`, `aarch64`는 `linux-arm64`를 선택합니다. 압축을 푼 디렉터리에서 실행 파일을 설치하고 2절로 이동합니다.
+
+```sh
+sudo install -m 0755 bin/home-server-monitor-agent /usr/local/bin/
+# 이 호스트의 Docker도 모니터링할 경우
+sudo install -m 0755 bin/home-server-monitor-docker-proxy /usr/local/bin/
+```
+
+소스에서 빌드하려면 Go 1.26 이상 환경에서 다음 명령을 실행합니다. 예시는 x86-64입니다.
 
 ```sh
 cd agent
@@ -19,6 +29,7 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o build/home-server-mo
 ```sh
 sudo groupadd --system home-server-monitor
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin --gid home-server-monitor home-server-monitor
+# Docker를 사용하는 호스트에서만 아래 두 줄을 실행합니다.
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin --gid home-server-monitor home-server-monitor-proxy
 sudo usermod -aG docker home-server-monitor-proxy
 ```
@@ -46,7 +57,7 @@ sudoedit /etc/home-server-monitor/agent.env
 - [home-server-monitor-docker-proxy.service](../deploy/home-server-monitor-docker-proxy.service)
 - [home-server-monitor-agent.service](../deploy/home-server-monitor-agent.service)
 
-설치 후 서비스를 시작합니다.
+설치 후 서비스를 시작합니다. Docker가 없는 호스트에서는 에이전트 서비스만 설치하고 시작하면 됩니다.
 
 ```sh
 sudo install -m 0644 deploy/home-server-monitor-agent.service /etc/systemd/system/
@@ -62,7 +73,29 @@ sudo systemctl status home-server-monitor-docker-proxy.service home-server-monit
 curl -H 'Authorization: Bearer <HSM_AUTH_TOKEN>' http://127.0.0.1:8787/api/v1/health
 ```
 
-## 4. Tailscale Serve HTTPS
+## 4. 맥 앱에서 접속할 HTTPS 주소 설정
+
+### 같은 네트워크에서 직접 연결
+
+Mac에서 해석할 수 있는 서버 이름과 그 이름이 SAN에 포함된 인증서, 일치하는 개인 키를 준비합니다. IP로 접속할 경우 인증서의 IP SAN에 해당 주소가 있어야 합니다. 사설 CA를 쓴다면 Mac이 해당 CA를 신뢰해야 합니다.
+
+```sh
+sudo install -d -o root -g home-server-monitor -m 0750 /etc/home-server-monitor /etc/home-server-monitor/tls
+sudo install -o root -g home-server-monitor -m 0640 fullchain.pem /etc/home-server-monitor/tls/fullchain.pem
+sudo install -o root -g home-server-monitor -m 0640 privkey.pem /etc/home-server-monitor/tls/privkey.pem
+```
+
+`/etc/home-server-monitor/agent.env`에서 아래 예시의 IP를 서버의 LAN 주소로 바꿉니다. 방화벽은 접속할 Mac이나 관리용 LAN에서 이 포트로 들어오는 연결을 허용해야 합니다.
+
+```ini
+HSM_LISTEN_ADDRESS=192.168.1.10:8787
+HSM_TLS_CERT_FILE=/etc/home-server-monitor/tls/fullchain.pem
+HSM_TLS_KEY_FILE=/etc/home-server-monitor/tls/privkey.pem
+```
+
+`sudo systemctl restart home-server-monitor-agent`를 실행합니다. 맥 앱에서 **서버 추가 → 서버 주소**에 포트를 포함한 주소(예: `https://server.home.arpa:8787`)와 접근 토큰을 입력하고 **연결 테스트**를 누릅니다. 인증서 갱신 후에는 파일을 교체하고 서비스를 재시작합니다.
+
+### Tailscale Serve로 연결
 
 Ubuntu 서버에 Tailscale을 연결한 뒤 loopback 에이전트를 tailnet 전용 HTTPS 이름으로 제공하도록 설정합니다.
 
@@ -86,7 +119,7 @@ npm run tauri build
 생성된 `.app`/`.dmg`를 실행하고 서버 추가 창에서 다음 정보를 입력합니다.
 
 - 이름: `G10` 등 식별하기 쉬운 이름
-- 주소: `https://`로 시작하는 Tailscale Serve MagicDNS 주소
+- 주소: LAN의 직접 HTTPS 주소(예: `https://server.home.arpa:8787`) 또는 Tailscale Serve HTTPS 주소
 - 포트: HTTP 직결 연결에만 사용. HTTPS 기본 포트는 443
 - 토큰: `/etc/home-server-monitor/agent.env`에 저장한 값
 - 터미널 (SSH) 사용자 · 포트: 서버 터미널과 재시동을 쓸 때만 입력합니다(비워 두면 터미널 · 재시동 기능만 꺼짐). 자세한 준비는 [7. 터미널과 서버 전원](#7-터미널과-서버-전원-ssh)을 참고하세요.
@@ -160,6 +193,8 @@ kim ALL=(root) NOPASSWD: /usr/bin/docker ps *, /usr/bin/docker images *, /usr/bi
 | --- | --- | --- |
 | `HSM_AUTH_TOKEN` | 필수 | REST API 인증 토큰 |
 | `HSM_LISTEN_ADDRESS` | `127.0.0.1:8787` | Gin API 대기 주소 |
+| `HSM_TLS_CERT_FILE` | 비어 있음 | 직접 HTTPS를 위한 PEM 인증서 체인 파일 |
+| `HSM_TLS_KEY_FILE` | 비어 있음 | 해당 인증서의 PEM 개인 키 파일 |
 | `HSM_DATA_DIR` | `~/.local/share/home-server-monitor` | SQLite 데이터 디렉터리 |
 | `HSM_DOCKER_HOST` | `unix:///run/home-server-monitor-docker-proxy/docker.sock` | 제한형 Docker 프록시 주소 |
 | `HSM_SYSTEM_INTERVAL` | `1s` | 시스템 수집 간격 (`500ms`~`30s`) |

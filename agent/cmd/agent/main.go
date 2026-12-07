@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"flag"
@@ -66,8 +67,8 @@ func run() error {
 	collector.Start(ctx)
 
 	host, _, _ := net.SplitHostPort(cfg.ListenAddress)
-	if host != "localhost" && !strings.EqualFold(host, "127.0.0.1") && !strings.EqualFold(host, "::1") {
-		slog.Warn("agent is listening beyond loopback; restrict access with the host firewall and Tailscale", "address", cfg.ListenAddress)
+	if cfg.TLSCertFile == "" && host != "localhost" && !strings.EqualFold(host, "127.0.0.1") && !strings.EqualFold(host, "::1") {
+		slog.Warn("agent is serving plain HTTP beyond loopback; configure HTTPS or restrict access to a trusted reverse proxy", "address", cfg.ListenAddress)
 	}
 	apiServer := api.NewServer(cfg.Token, cfg.AllowedOrigins, state, store, hub)
 	switch {
@@ -96,8 +97,13 @@ func run() error {
 		}
 	}()
 
-	slog.Info("Home Server Monitor agent started", "address", cfg.ListenAddress, "systemInterval", cfg.SystemInterval, "dockerInterval", cfg.DockerInterval, "historyInterval", cfg.HistoryInterval, "retention", cfg.Retention, "dockerControl", cfg.DockerControl && docker != nil)
-	err = server.ListenAndServe()
+	slog.Info("starting Home Server Monitor agent", "address", cfg.ListenAddress, "https", cfg.TLSCertFile != "", "systemInterval", cfg.SystemInterval, "dockerInterval", cfg.DockerInterval, "historyInterval", cfg.HistoryInterval, "retention", cfg.Retention, "dockerControl", cfg.DockerControl && docker != nil)
+	if cfg.TLSCertFile != "" {
+		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		err = server.ListenAndServeTLS(cfg.TLSCertFile, cfg.TLSKeyFile)
+	} else {
+		err = server.ListenAndServe()
+	}
 	stop()
 	<-shutdownDone
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {

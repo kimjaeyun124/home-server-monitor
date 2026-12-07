@@ -12,6 +12,8 @@ import (
 
 type Config struct {
 	ListenAddress string
+	TLSCertFile   string
+	TLSKeyFile    string
 	Token         string
 	DatabasePath  string
 	DockerHost    string
@@ -44,6 +46,8 @@ func Load() (Config, error) {
 
 	config := Config{
 		ListenAddress:   envOr("HSM_LISTEN_ADDRESS", "127.0.0.1:8787"),
+		TLSCertFile:     strings.TrimSpace(os.Getenv("HSM_TLS_CERT_FILE")),
+		TLSKeyFile:      strings.TrimSpace(os.Getenv("HSM_TLS_KEY_FILE")),
 		Token:           token,
 		DatabasePath:    filepath.Join(baseDir, "metrics.sqlite3"),
 		DockerHost:      envOr("HSM_DOCKER_HOST", "unix:///run/home-server-monitor-docker-proxy/docker.sock"),
@@ -54,6 +58,9 @@ func Load() (Config, error) {
 		AllowedOrigins:  defaultAllowedOrigins(),
 	}
 	var err error
+	if (config.TLSCertFile == "") != (config.TLSKeyFile == "") {
+		return Config{}, fmt.Errorf("HTTPS를 사용하려면 HSM_TLS_CERT_FILE과 HSM_TLS_KEY_FILE을 함께 설정하세요")
+	}
 	if raw := strings.TrimSpace(os.Getenv("HSM_DOCKER_CONTROL")); raw != "" {
 		if config.DockerControl, err = strconv.ParseBool(raw); err != nil {
 			return Config{}, fmt.Errorf("HSM_DOCKER_CONTROL은 true 또는 false여야 합니다")

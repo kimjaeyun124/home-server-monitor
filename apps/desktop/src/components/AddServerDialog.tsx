@@ -85,8 +85,8 @@ export function AddServerDialog({ config, onClose, onSaved }: AddServerDialogPro
 
       <Group>
         <Row label="이름" htmlFor="f-name" align="field"><input id="f-name" value={name} onChange={(event) => setName(event.target.value)} autoComplete="off"/></Row>
-        <Row label="호스트" htmlFor="f-host" align="field"><input id="f-host" ref={hostRef} value={address} placeholder="192.168.0.10 또는 https://g10.tailnet.ts.net" onChange={(event) => { setAddress(event.target.value); setTested(null); }} autoComplete="off" spellCheck={false} required/></Row>
-        <Row label="포트" htmlFor="f-port" align="field"><input id="f-port" value={port} placeholder="[에이전트 포트]" inputMode="numeric" pattern="[0-9]{1,5}" onChange={(event) => setPort(event.target.value)}/></Row>
+        <Row label="서버 주소" htmlFor="f-host" align="field"><input id="f-host" ref={hostRef} value={address} placeholder="https://server.home.arpa:8787" onChange={(event) => { setAddress(event.target.value); setTested(null); }} autoComplete="off" spellCheck={false} required/></Row>
+        {insecure && <Row label="HTTP 기본 포트" htmlFor="f-port" align="field"><input id="f-port" value={port} placeholder="8787" inputMode="numeric" pattern="[0-9]{1,5}" onChange={(event) => { setPort(event.target.value); setTested(null); }}/></Row>}
         <Row label="접근 토큰" htmlFor="f-token" align="field"><input id="f-token" type="password" value={token} onChange={(event) => { setToken(event.target.value); setTested(null); }} autoComplete="off" required/></Row>
       </Group>
 
@@ -100,7 +100,7 @@ export function AddServerDialog({ config, onClose, onSaved }: AddServerDialogPro
         <Row label="메뉴 막대에 표시"><Switch label="메뉴 막대에 표시" checked={inMenuBar} onChange={setInMenuBar}/></Row>
       </Group>
 
-      {insecure && <p className="form-note is-warning">외부 네트워크에서는 Tailscale HTTPS 주소를 사용하세요. 일반 HTTP 연결은 네트워크에서 암호화되지 않습니다. 접근 토큰은 이 Mac의 Keychain에 저장됩니다.</p>}
+      {insecure && <p className="form-note is-warning">HTTP로 연결하면 접근 토큰이 평문으로 전송됩니다. HTTPS 주소를 입력하면 암호화된 연결을 사용합니다.</p>}
       {!insecure && <p className="form-note">접근 토큰은 이 Mac의 Keychain에 저장되며 일반 설정 파일에는 기록하지 않습니다.</p>}
 
       <div className="test-row">
