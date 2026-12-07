@@ -217,7 +217,7 @@ export const MENU_BAR_ITEMS: Array<{ id: MenuBarItemId; label: string; barDesc: 
 export const defaultMenuBar: Required<MenuBarSettings> = {
   enabled: true,
   notifyOnDisconnect: true,
-  labelItems: ["cpu", "temp"],
+  labelItems: ["cpu", "temp", "memory"],
   showNames: false,
   showIcon: true,
   showBadge: true,

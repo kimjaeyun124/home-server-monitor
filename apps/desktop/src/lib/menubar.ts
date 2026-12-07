@@ -68,9 +68,8 @@ export function buildMenuBarLabel(config: AppConfig, snapshot: AgentSnapshot | n
   if (!snapshot) return { title: "", alert: false, tooltip: `${serverName} · 연결 중` };
   const chosen = orderedItems(config).filter((id) => prefs.labelItems.includes(id)).slice(0, 3);
   const readings = chosen.map((id) => readItem(id, snapshot, config)).filter((reading): reading is ItemReading => reading != null);
-  const over = readings.filter((reading) => reading.over);
-  const shown = prefs.showBadge && over.length ? over : readings;
-  const title = shown.map((reading) => prefs.showNames ? reading.named : reading.text).join(" · ");
+  const alert = prefs.showBadge && readings.some((reading) => reading.over);
+  const title = readings.map((reading) => prefs.showNames ? reading.named : reading.text).join(" · ");
   const summary = (["cpu", "memory"] as MenuBarItemId[]).map((id) => readItem(id, snapshot, config)).filter(Boolean).map((reading) => reading!.named).join(" · ");
-  return { title, alert: prefs.showBadge && over.length > 0, tooltip: `${serverName}${summary ? ` · ${summary}` : ""}` };
+  return { title, alert, tooltip: `${serverName}${summary ? ` · ${summary}` : ""}` };
 }

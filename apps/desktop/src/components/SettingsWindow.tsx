@@ -240,7 +240,7 @@ export function SettingsWindow() {
       </>}
 
       {tab === "menubar" && <>
-        <Group title="메뉴 막대 항목" note="아무것도 고르지 않으면 아이콘만 표시합니다. 임계값을 넘은 값은 해당 값만 남기고 점 배지를 붙입니다.">
+        <Group title="메뉴 막대 항목" note="선택한 값은 함께 표시됩니다. 경고 배지를 켜면 임계값을 넘었을 때 아이콘에 점이 붙습니다. 아무것도 고르지 않으면 아이콘만 표시합니다.">
           <Row label={<span className="form-value">미리보기</span>}>
             <span className="menubar-preview">{showIcon && <Icon name="pulse" size={16}/>}{previewText && <span>{previewText}</span>}</span>
           </Row>
