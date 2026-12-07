@@ -1,0 +1,17 @@
+{
+  "name": "home-server-monitor-browser-tests",
+  "private": true,
+  "type": "module",
+  "description": "Chrome(puppeteer-core)로 Docker 화면 · 명령 입력줄 · 스크롤 보정을 점검하는 스모크 시험. 가짜 Tauri/에이전트(shim.js)를 심어 앱의 화면만 확인합니다.",
+  "scripts": {
+    "redesign": "node smoke-redesign.mjs",
+    "console": "node smoke-console.mjs",
+    "scroll": "node smoke-scroll.mjs",
+    "all": "node smoke-redesign.mjs && node smoke-console.mjs && node smoke-scroll.mjs && node smoke-restart.mjs && node smoke-simple.mjs",
+    "restart": "node smoke-restart.mjs",
+    "simple": "node smoke-simple.mjs"
+  },
+  "dependencies": {
+    "puppeteer-core": "^23.11.1"
+  }
+}
