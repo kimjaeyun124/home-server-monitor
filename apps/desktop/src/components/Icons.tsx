@@ -33,6 +33,7 @@ const ICONS: Record<string, IconDef> = {
   "tab-general": { w: 20, vb: [20, 20], sw: 1.4, body: <><circle cx="10" cy="10" r="2.8"/><path d="M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2M4.7 4.7l1.6 1.6M13.7 13.7l1.6 1.6M4.7 15.3l1.6-1.6M13.7 6.3l1.6-1.6"/></> },
   "tab-server": { w: 20, vb: [20, 20], sw: 1.4, body: <><rect x="3" y="3.5" width="14" height="5" rx="1.5"/><rect x="3" y="11.5" width="14" height="5" rx="1.5"/></> },
   "tab-menubar": { w: 20, vb: [20, 20], sw: 1.4, body: <><rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/><line x1="2.5" y1="7" x2="17.5" y2="7"/></> },
+  cloud: { w: 20, vb: [24, 24], sw: 1.6, round: true, body: <path d="M5.5 17a4 4 0 0 1 .1-8 6 6 0 0 1 11.5 1.2A3.5 3.5 0 1 1 18 17Z"/> },
   external: { w: 12, vb: [16, 16], sw: 1.5, round: true, body: <><line x1="4.5" y1="11.5" x2="11.5" y2="4.5"/><polyline points="5.5,4.5 11.5,4.5 11.5,10.5"/></> },
   terminal: { w: 16, vb: [16, 16], sw: 1.4, round: true, body: <><rect x="1.5" y="2.5" width="13" height="11" rx="2.5"/><polyline points="4.5,6.5 6.5,8 4.5,9.5"/><line x1="8" y1="10" x2="11" y2="10"/></> },
   detach: { w: 14, vb: [16, 16], sw: 1.4, round: true, body: <><path d="M7 2.5 H3.5 A1.5 1.5 0 0 0 2 4 V12.5 A1.5 1.5 0 0 0 3.5 14 H12 A1.5 1.5 0 0 0 13.5 12.5 V9"/><polyline points="10,2 14,2 14,6"/><line x1="14" y1="2" x2="8.5" y2="7.5"/></> },

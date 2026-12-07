@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createElement, useCallback, useEffect, useRef, useState } from "react";
+import "./cloudflare-dns.js";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { deleteServerCredential, loadConfig, persistConfig } from "../native";
@@ -18,7 +19,7 @@ import { Segmented } from "./Toolbar";
 import "../styles/tokens.css";
 import "../styles/forms.css";
 
-type Tab = "general" | "servers" | "alerts" | "menubar" | "terminal";
+type Tab = "general" | "servers" | "alerts" | "menubar" | "terminal" | "cloudflare";
 
 const TABS: Array<{ id: Tab; label: string; icon: IconName }> = [
   { id: "general", label: "일반", icon: "tab-general" },
@@ -26,6 +27,7 @@ const TABS: Array<{ id: Tab; label: string; icon: IconName }> = [
   { id: "alerts", label: "알림", icon: "tab-alert" },
   { id: "menubar", label: "메뉴 막대", icon: "tab-menubar" },
   { id: "terminal", label: "터미널", icon: "tab-terminal" },
+  { id: "cloudflare", label: "Cloudflare", icon: "cloud" },
 ];
 
 const FONT_OPTIONS = [DEFAULT_TERMINAL_FONT, "Menlo", "Monaco", "Courier New"].map((name) => ({ value: name, label: name }));
@@ -204,6 +206,7 @@ export function SettingsWindow() {
 
     <div className="settings-body">
       {error && <p className="form-note is-error" role="alert">{error}</p>}
+      {tab === "cloudflare" && createElement("cloudflare-dns-demo")}
 
       {tab === "general" && <>
         <Group title="데이터" note="서버별로 따로 지정하지 않은 서버에 적용됩니다. 서버별 값은 ‘서버’ 탭에서 바꿉니다.">
