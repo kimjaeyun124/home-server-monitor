@@ -1,0 +1,243 @@
+.pve-demo {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 24px clamp(16px, 3vw, 36px) 32px;
+  display: grid;
+  gap: 18px;
+  color: var(--label);
+}
+.pve-demo h1,
+.pve-demo h2,
+.pve-demo h3,
+.pve-dialog h2,
+.pve-demo p,
+.pve-dialog p {
+  margin: 0;
+}
+.pve-demo h1 {
+  font-size: 25px;
+  letter-spacing: 0.01em;
+}
+.pve-demo h2,
+.pve-dialog h2 {
+  font-size: 16px;
+}
+.pve-demo h3 {
+  font-size: 14px;
+}
+.pve-demo p,
+.pve-dialog p,
+.pve-demo small,
+.pve-spec dt,
+.pve-section-title > span,
+.pve-history time {
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.pve-head,
+.pve-bar,
+.pve-section-title,
+.pve-record,
+.pve-history li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.pve-head p {
+  margin-top: 4px;
+}
+.pve-bar {
+  border-block: 1px solid var(--sep);
+  padding: 12px 0;
+}
+.pve-bar label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pve-demo .btn,
+.pve-dialog .btn {
+  min-height: 29px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.pve-demo select,
+.pve-dialog select,
+.pve-dialog input {
+  color: var(--label);
+  background: var(--win-bg);
+  border: 1px solid var(--btn-border);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font: inherit;
+}
+.pve-grid {
+  display: grid;
+  grid-template-columns: minmax(200px, 0.85fr) minmax(280px, 1.3fr);
+  gap: 14px;
+  align-items: start;
+}
+.pve-card {
+  min-width: 0;
+  border: 1px solid var(--sep);
+  border-radius: 11px;
+  padding: 15px;
+  background: var(--win-bg);
+}
+.pve-section-title {
+  min-height: 26px;
+  margin-bottom: 8px;
+}
+.pve-list {
+  display: grid;
+  gap: 3px;
+}
+.pve-list > button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  border-radius: 7px;
+  padding: 9px 8px;
+  min-width: 0;
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+}
+.pve-list > button:hover,
+.pve-list > button.is-current {
+  background: var(--fill);
+}
+.pve-list > button.is-current {
+  box-shadow: inset 3px 0 var(--accent);
+}
+.pve-list > button > svg {
+  flex: none;
+  color: var(--secondary);
+}
+.pve-list > button > span:first-of-type,
+.pve-record > span {
+  flex: 1;
+  min-width: 0;
+}
+.pve-demo strong {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.pve-demo small {
+  display: block;
+  font-size: 11px;
+}
+.pve-running,
+.pve-stopped {
+  font-size: 11px;
+  white-space: nowrap;
+}
+.pve-running {
+  color: var(--ok);
+}
+.pve-stopped {
+  color: var(--secondary);
+}
+.pve-spec {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+  margin: 12px 0 15px;
+}
+.pve-spec dd {
+  margin: 3px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+.pve-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pve-records {
+  margin-top: 15px;
+  padding-top: 12px;
+  border-top: 1px solid var(--sep);
+}
+.pve-record,
+.pve-history li {
+  padding: 7px 0;
+  border-top: 1px solid var(--grid);
+}
+.pve-history {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 230px;
+  overflow: auto;
+}
+.pve-history li {
+  font-size: 12px;
+}
+.pve-demo p.pve-error,
+.pve-dialog p.pve-error {
+  color: var(--danger);
+}
+.pve-dialog {
+  width: min(360px, 85vw);
+  border: 1px solid var(--sheet-border);
+  border-radius: 12px;
+  background: var(--sheet-bg);
+  color: var(--label);
+  padding: 20px;
+  box-shadow: var(--sheet-shadow);
+}
+.pve-dialog::backdrop {
+  background: var(--sheet-scrim);
+}
+.pve-dialog form,
+.pve-dialog fieldset {
+  display: grid;
+  gap: 12px;
+}
+.pve-dialog fieldset {
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.pve-dialog fieldset:empty {
+  display: none;
+}
+.pve-dialog label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+.pve-dialog input,
+.pve-dialog select {
+  min-width: 0;
+  box-sizing: border-box;
+  width: 100%;
+}
+.pve-dialog .pve-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.pve-dialog .pve-actions {
+  justify-content: flex-end;
+  margin-top: 5px;
+}
+.sidebar .pve-nav {
+  margin: 8px 10px 3px;
+}
+@media (max-width: 850px) {
+  .pve-grid {
+    grid-template-columns: 1fr;
+  }
+  .pve-demo {
+    padding-top: 16px;
+  }
+}

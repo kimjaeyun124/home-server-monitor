@@ -3,7 +3,7 @@ import type { ServerPulse } from "../lib/useServerPulse";
 import { hostName } from "../lib/format";
 import { Icon } from "./Icons";
 
-export type Page = "overview" | "docker";
+export type Page = "overview" | "docker" | "proxmox-demo";
 export type SidebarMode = "expanded" | "rail";
 
 interface SidebarProps {
@@ -52,6 +52,11 @@ export function Sidebar(props: SidebarProps) {
   const menuOf = (id: string) => (event: React.MouseEvent) => { event.preventDefault(); props.onServerMenu(id, event.clientX, event.clientY); };
   const active = servers.find((server) => server.id === activeId) ?? null;
 
+  const demoSelected = page === "proxmox-demo";
+  const demoButton = <button className={`${mode === "rail" ? "rail-item" : "nav-item pve-nav"} ${demoSelected ? "is-selected" : ""}`}
+    aria-label="Proxmox 데모" aria-current={demoSelected ? "page" : undefined} title="Proxmox 데모" onClick={() => props.onNavigate("proxmox-demo")}>
+    <Icon name="tab-server" size={16}/>{mode === "rail" ? "데모" : "Proxmox 데모"}
+  </button>;
   if (mode === "rail") {
     const others = servers.filter((server) => server.id !== active?.id);
     const activeLook = active ? activeAppearance(state, hasSnapshot, hostName(active.baseUrl)) : null;
@@ -82,6 +87,7 @@ export function Sidebar(props: SidebarProps) {
           })}
         </>}
       </nav>
+      {demoButton}
       <div className="rail-spacer"/>
       <div className="rail-footer">
         <button className="rail-add" aria-label="서버 추가 (⌘N)" data-tip="서버 추가 (⌘N)" onClick={props.onAddServer}><Icon name="plus" size={15}/></button>
@@ -102,7 +108,7 @@ export function Sidebar(props: SidebarProps) {
         const look = isActive ? { ...activeAppearance(state, hasSnapshot, host), cpu: state === "connected" || state === "stale" ? activeCpu : null } : pulseAppearance(pulses[server.id], host);
         const expanded = isActive && !collapsedServers[server.id];
         return <div key={server.id} className="server-group">
-          <button className="server-row" aria-expanded={expanded} onClick={() => isActive ? props.onToggleServer(server.id) : props.onSelectServer(server.id)} onContextMenu={menuOf(server.id)}>
+          <button className="server-row" aria-expanded={expanded} onClick={() => isActive && !demoSelected ? props.onToggleServer(server.id) : props.onSelectServer(server.id)} onContextMenu={menuOf(server.id)}>
             <Icon name={expanded ? "chevron-down" : "chevron-right"} size={10}/>
             <StatusDot kind={powerLabels[server.id] ? "orange" : look.dot}/>
             <span className="server-text"><span className="server-name">{server.name}</span><span className={`server-sub ${powerLabels[server.id] ? "is-power" : ""}`}>{powerLabels[server.id] ?? look.sub}</span></span>
@@ -119,6 +125,7 @@ export function Sidebar(props: SidebarProps) {
         </div>;
       })}
     </nav>
+    {demoButton}
     <div className="sidebar-spacer"/>
     <div className="sidebar-footer">
       <button className="add-server" onClick={props.onAddServer}><Icon name="plus" size={14}/>서버 추가</button>

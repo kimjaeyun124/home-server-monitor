@@ -37,6 +37,7 @@ import { Overview } from "./components/Overview";
 import { PowerDialog } from "./components/Power";
 import { ScrollAnchor } from "./components/ScrollAnchor";
 import { SettingsWindow } from "./components/SettingsWindow";
+import { ProxmoxDemo } from "./components/ProxmoxDemo";
 import { Sidebar, type Page, type SidebarMode } from "./components/Sidebar";
 import { StatusPanel } from "./components/StatusPanel";
 import { TerminalPanel } from "./components/TerminalPanel";
@@ -209,6 +210,7 @@ function MainWindow() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (page === "proxmox-demo" && (event.ctrlKey || (event.metaKey && event.key.toLowerCase() === "t"))) return;
       if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "`") { event.preventDefault(); if (activeProfile) { if (panelMode) terminals.toggle(); else void openExternal(activeProfile.id); } return; }
       if (panelMode && event.ctrlKey && !event.metaKey && event.key === "Tab" && terminals.visible) { event.preventDefault(); terminals.cycle(event.shiftKey ? -1 : 1); return; }
       if (!event.metaKey || event.altKey) return;
@@ -218,13 +220,13 @@ function MainWindow() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeProfile, terminals, panelMode, openExternal]);
+  }, [activeProfile, terminals, panelMode, openExternal, page]);
 
   const updateConfig = useCallback((next: AppConfig) => { setConfig(next); void persistConfig(next).catch((error) => flash(error instanceof Error ? error.message : "설정을 저장하지 못했습니다.")); }, [flash]);
   const navigate = useCallback((next: Page) => { setPage(next); setSelectedContainerId(null); }, []);
   const openContainer = useCallback((id: string) => { setPage("docker"); setSelectedContainerId(id); }, []);
   const retry = useCallback(() => setRetryNonce((value) => value + 1), []);
-  const selectServer = useCallback((id: string) => { setCollapsedServers((current) => ({ ...current, [id]: false })); setSelectedContainerId(null); updateConfig({ ...config, activeServerId: id }); }, [config, updateConfig]);
+  const selectServer = useCallback((id: string) => { setPage(previous => previous === "proxmox-demo" ? "overview" : previous); setCollapsedServers((current) => ({ ...current, [id]: false })); setSelectedContainerId(null); updateConfig({ ...config, activeServerId: id }); }, [config, updateConfig]);
 
   // 에이전트가 포트를 보내지 않는 구버전이면, 사용자가 켠 경우에 한해 Docker 화면에서 SSH로 포트를 읽어 채웁니다.
   const enableSshPorts = useCallback(() => {
@@ -420,7 +422,7 @@ function MainWindow() {
       onNavigate={navigate} onAddServer={() => setShowAdd(true)} onToggleSidebar={() => setSidebarOverride({ mode: rail ? "expanded" : "rail", compact })}
     />
     <main className="main-area">
-      {hasServer ? <Toolbar
+      {hasServer && page !== "proxmox-demo" ? <Toolbar
         title={title} subtitle={subtitle} rail={rail} paused={paused} showPause onTogglePause={() => setPaused((value) => !value)}
         onExpandSidebar={() => setSidebarOverride({ mode: "expanded", compact })} onOpenSettings={() => openSettingsWindow()}
         onBack={showDockerDetail ? () => setSelectedContainerId(null) : undefined} backLabel="Docker 목록으로 돌아가기"
@@ -436,7 +438,8 @@ function MainWindow() {
       </header>}
       <div className="main-scroll" ref={scrollRef}>
         <ScrollAnchor api={anchorApi}>
-        {!hasServer && <div className="empty-state">
+        {page === "proxmox-demo" && <ProxmoxDemo/>}
+        {!hasServer && page !== "proxmox-demo" && <div className="empty-state">
           <ServerGlyph/>
           <div className="state-title">서버 없음</div>
           <div className="state-body">호스트 주소와 에이전트 토큰을 입력해 첫 번째 서버를 연결하세요.</div>
@@ -448,7 +451,7 @@ function MainWindow() {
         </ScrollAnchor>
       </div>
       {hasServer && page === "docker" && isDesktop() && activeProfile && <DockerConsole serverId={activeProfile.id} serverName={activeProfile.name} login={sshTargetOf(activeProfile.id)?.login ?? null} enabled={activeProfile.dockerConsole === true} containers={snapshot?.docker.containers ?? NO_CONTAINERS} request={consoleRequest} onActivate={() => activateConsole({ focus: true })}/>}
-      {hasServer && isDesktop() && panelMode && <TerminalPanel api={terminals} profile={activeProfile!} compact={compact} fontFamily={terminalSettings.fontFamily} fontSize={terminalSettings.fontSize} onOpenSettings={() => openSettingsWindow("servers")}/>}
+      {hasServer && page !== "proxmox-demo" && isDesktop() && panelMode && <TerminalPanel api={terminals} profile={activeProfile!} compact={compact} fontFamily={terminalSettings.fontFamily} fontSize={terminalSettings.fontSize} onOpenSettings={() => openSettingsWindow("servers")}/>}
     </main>
     {showAdd && <AddServerDialog config={config} onClose={() => setShowAdd(false)} onSaved={(next) => { setConfig(next); void persistConfig(next).catch(() => flash("설정 파일을 저장하지 못했습니다.")); flash("서버를 추가했습니다."); }}/>}
     {menu && <ContextMenu x={menu.x} y={menu.y} label={menu.kind === "power" ? "서버 전원" : "서버"} entries={powerEntries(menu.serverId, menu.kind === "server")} onClose={() => setMenu(null)}/>}
