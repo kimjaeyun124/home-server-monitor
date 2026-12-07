@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Desktop dashboard and status popover capabilities",
-  "windows": ["main", "status"],
+  "description": "Dashboard, settings window, status popover and detached terminal window capabilities",
+  "windows": ["main", "status", "settings", "term-*"],
   "permissions": [
     "core:default",
+    "core:window:allow-start-dragging",
     "notification:default"
   ]
 }

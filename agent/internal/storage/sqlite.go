@@ -55,7 +55,39 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("SQLite 스키마를 준비하지 못했습니다: %w", err)
 		}
 	}
+	// 온도 기록은 나중에 추가된 열이라 이전 버전에서 만든 DB에는 없을 수 있습니다.
+	if err := ensureColumn(db, "metric_samples", "cpu_temperature_celsius", "REAL"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
+}
+
+// ensureColumn은 열이 없을 때만 추가합니다. table과 column은 호출부의 상수만 넘깁니다.
+func ensureColumn(db *sql.DB, table, column, definition string) error {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return fmt.Errorf("SQLite 열 정보를 읽지 못했습니다: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&id, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return fmt.Errorf("SQLite 열 정보를 해석하지 못했습니다: %w", err)
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("SQLite 열 정보를 읽지 못했습니다: %w", err)
+	}
+	if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + definition); err != nil {
+		return fmt.Errorf("SQLite 열을 추가하지 못했습니다: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -86,11 +118,12 @@ func (s *Store) Save(ctx context.Context, snapshot model.Snapshot) error {
 	}
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO metric_samples
-		(sampled_at, cpu_percent, memory_percent, network_receive_bytes_per_second, network_send_bytes_per_second)
-		VALUES (?, ?, ?, ?, ?)`,
+		(sampled_at, cpu_percent, memory_percent, cpu_temperature_celsius, network_receive_bytes_per_second, network_send_bytes_per_second)
+		VALUES (?, ?, ?, ?, ?, ?)`,
 		snapshot.CollectedAt.UTC().Format(time.RFC3339Nano),
 		optionalFloat(snapshot.System.CPU.UsagePercent),
 		optionalFloat(snapshot.System.Memory.UsagePercent),
+		optionalFloat(snapshot.System.CPU.TemperatureCelsius),
 		receiveValue, sendValue,
 	)
 	if err != nil {
@@ -121,7 +154,7 @@ func (s *Store) History(ctx context.Context, rangeName string, now time.Time) (m
 	}
 	query := `SELECT
 		strftime('%Y-%m-%dT%H:%M:%SZ', (CAST(strftime('%s', sampled_at) AS INTEGER) / ?) * ?, 'unixepoch'),
-		AVG(cpu_percent), AVG(memory_percent),
+		AVG(cpu_percent), AVG(memory_percent), AVG(cpu_temperature_celsius),
 		AVG(network_receive_bytes_per_second), AVG(network_send_bytes_per_second)
 		FROM metric_samples WHERE sampled_at >= ?
 		GROUP BY (CAST(strftime('%s', sampled_at) AS INTEGER) / ?) ORDER BY 1`
@@ -133,8 +166,8 @@ func (s *Store) History(ctx context.Context, rangeName string, now time.Time) (m
 	response := model.HistoryResponse{Points: make([]model.HistoryPoint, 0, int(duration.Seconds()/bucket.Seconds())+1)}
 	for rows.Next() {
 		var timestamp string
-		var cpuPercent, memoryPercent, networkReceive, networkSend sql.NullFloat64
-		if err := rows.Scan(&timestamp, &cpuPercent, &memoryPercent, &networkReceive, &networkSend); err != nil {
+		var cpuPercent, memoryPercent, temperature, networkReceive, networkSend sql.NullFloat64
+		if err := rows.Scan(&timestamp, &cpuPercent, &memoryPercent, &temperature, &networkReceive, &networkSend); err != nil {
 			return model.HistoryResponse{}, fmt.Errorf("기록 행을 읽지 못했습니다: %w", err)
 		}
 		parsed, err := time.Parse(time.RFC3339, timestamp)
@@ -145,6 +178,7 @@ func (s *Store) History(ctx context.Context, rangeName string, now time.Time) (m
 			Timestamp:                    parsed,
 			CPUPercent:                   nullableFloat(cpuPercent),
 			MemoryPercent:                nullableFloat(memoryPercent),
+			TemperatureCelsius:           nullableFloat(temperature),
 			NetworkReceiveBytesPerSecond: nullableFloat(networkReceive),
 			NetworkSendBytesPerSecond:    nullableFloat(networkSend),
 		})

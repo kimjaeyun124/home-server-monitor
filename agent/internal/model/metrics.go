@@ -67,8 +67,10 @@ type DiskMetrics struct {
 }
 
 type DockerMetrics struct {
-	Available         bool               `json:"available"`
-	Error             *string            `json:"error"`
+	Available bool    `json:"available"`
+	Error     *string `json:"error"`
+	// ControlEnabled는 이 에이전트가 컨테이너 시작·종료·재시작 요청을 받는지 나타냅니다(기본 꺼짐).
+	ControlEnabled    bool               `json:"controlEnabled"`
 	TotalContainers   int                `json:"totalContainers"`
 	RunningContainers int                `json:"runningContainers"`
 	StoppedContainers int                `json:"stoppedContainers"`
@@ -78,25 +80,46 @@ type DockerMetrics struct {
 }
 
 type ContainerMetrics struct {
-	ID                   string     `json:"id"`
-	Name                 string     `json:"name"`
-	Image                string     `json:"image"`
-	State                string     `json:"state"`
-	Status               string     `json:"status"`
-	CPUPercent           *float64   `json:"cpuPercent"`
-	MemoryBytes          *uint64    `json:"memoryBytes"`
-	MemoryLimitBytes     *uint64    `json:"memoryLimitBytes"`
-	NetworkReceivedBytes *uint64    `json:"networkReceivedBytes"`
-	NetworkSentBytes     *uint64    `json:"networkSentBytes"`
-	BlockReadBytes       *uint64    `json:"blockReadBytes"`
-	BlockWriteBytes      *uint64    `json:"blockWriteBytes"`
-	StartedAt            *time.Time `json:"startedAt"`
+	ID                   string   `json:"id"`
+	Name                 string   `json:"name"`
+	Image                string   `json:"image"`
+	State                string   `json:"state"`
+	Status               string   `json:"status"`
+	CPUPercent           *float64 `json:"cpuPercent"`
+	MemoryBytes          *uint64  `json:"memoryBytes"`
+	MemoryLimitBytes     *uint64  `json:"memoryLimitBytes"`
+	NetworkReceivedBytes *uint64  `json:"networkReceivedBytes"`
+	NetworkSentBytes     *uint64  `json:"networkSentBytes"`
+	BlockReadBytes       *uint64  `json:"blockReadBytes"`
+	BlockWriteBytes      *uint64  `json:"blockWriteBytes"`
+	// StartedAt은 가장 최근에 시작한 시각이며, 중지된 컨테이너에서는 마지막 실행의 시작 시각입니다.
+	StartedAt    *time.Time `json:"startedAt"`
+	CreatedAt    *time.Time `json:"createdAt"`
+	RestartCount *int       `json:"restartCount"`
+	// ExitCode와 FinishedAt은 실행 중이 아닌 컨테이너에만 채웁니다.
+	ExitCode   *int       `json:"exitCode"`
+	FinishedAt *time.Time `json:"finishedAt"`
+	// Health는 healthcheck가 있는 컨테이너의 starting · healthy · unhealthy 값입니다.
+	Health *string `json:"health"`
+	// Ports는 호스트에 게시한 포트 매핑과 게시하지 않고 노출만 한 포트입니다. 호스트 네트워크를 쓰는 컨테이너는 비어 있습니다.
+	Ports []ContainerPort `json:"ports"`
+	// NetworkMode는 `host`, `bridge`, `none`, 사용자 네트워크 이름 등 Docker가 보고한 네트워크 방식입니다.
+	NetworkMode string `json:"networkMode"`
+}
+
+// ContainerPort는 컨테이너 포트 하나입니다. 호스트에 게시하지 않았으면 HostPort가 0이고 HostIP는 비어 있습니다.
+type ContainerPort struct {
+	HostIP        string `json:"hostIp"`
+	HostPort      uint16 `json:"hostPort"`
+	ContainerPort uint16 `json:"containerPort"`
+	Protocol      string `json:"protocol"`
 }
 
 type HistoryPoint struct {
 	Timestamp                    time.Time `json:"timestamp"`
 	CPUPercent                   *float64  `json:"cpuPercent"`
 	MemoryPercent                *float64  `json:"memoryPercent"`
+	TemperatureCelsius           *float64  `json:"temperatureCelsius"`
 	NetworkReceiveBytesPerSecond *float64  `json:"networkReceiveBytesPerSecond"`
 	NetworkSendBytesPerSecond    *float64  `json:"networkSendBytesPerSecond"`
 }

@@ -1,91 +1,142 @@
-import { useEffect, useRef, useState } from "react";
-import * as echarts from "echarts/core";
-import { LineChart } from "echarts/charts";
-import { GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
-import { SVGRenderer } from "echarts/renderers";
-import type { MetricHistoryPoint } from "../types";
+import { useMemo, useRef, useState } from "react";
 
-echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, SVGRenderer]);
+export interface ChartPoint { t: number; v: number | null }
+export interface ChartLine { name: string; role: "primary" | "secondary"; points: ChartPoint[] }
 
-export interface MetricChartSeries {
-  name: string;
-  color: string;
-  points: MetricHistoryPoint[];
+interface MetricChartProps {
+  lines: ChartLine[];
+  /** X 범위(ms). to 는 "지금" */
+  from: number;
+  to: number;
+  /** Y 범위. 눈금 라벨은 위·가운데·아래 3개 */
+  min: number;
+  max: number;
+  ticks: [string, string, string];
+  height: number;
+  /** 첫 번째 선 아래를 면으로 채움 (CPU·메모리) */
+  fill?: boolean;
+  /** 점선 기준선 (예: 온도 80°, 메모리 제한의 90%) */
+  threshold?: { value: number; opacity: number } | null;
+  /** 연결이 끊긴 상태: 선은 secondary, 끊긴 지점에 점선 세로선 */
+  stale?: boolean;
+  labelWidth?: number;
+  startLabel: string;
+  ariaLabel: string;
+  formatValue: (value: number, line: ChartLine) => string;
 }
 
-export function MetricChart({ points, color = "var(--accent)", compact = false, height = 78, series, unit = "percent" }: { points: MetricHistoryPoint[]; color?: string; compact?: boolean; height?: number; series?: MetricChartSeries[]; unit?: "percent" | "bytes" | "rate" }) {
-  const elementRef = useRef<HTMLDivElement>(null);
-  const chartRef = useRef<echarts.ECharts | null>(null);
-  const [responsiveHeight, setResponsiveHeight] = useState(height);
+const W = 600;
+const H = 120;
 
-  useEffect(() => {
-    const compactViewport = window.matchMedia("(max-width: 820px)");
-    const updateHeight = () => setResponsiveHeight(!compact && compactViewport.matches ? Math.min(height, 96) : height);
-    updateHeight();
-    compactViewport.addEventListener("change", updateHeight);
-    return () => compactViewport.removeEventListener("change", updateHeight);
-  }, [compact, height]);
+/** Fritsch–Carlson 단조 3차 보간: 부드럽지만 값을 넘어서는 오버슈트가 없습니다. */
+function monotonePath(points: Array<[number, number]>): string {
+  const n = points.length;
+  if (n < 2) return "";
+  const dx: number[] = [], m: number[] = [];
+  for (let i = 0; i < n - 1; i += 1) {
+    dx.push(points[i + 1][0] - points[i][0]);
+    m.push(dx[i] === 0 ? 0 : (points[i + 1][1] - points[i][1]) / dx[i]);
+  }
+  const tangent: number[] = new Array(n).fill(0);
+  tangent[0] = m[0]; tangent[n - 1] = m[n - 2];
+  for (let i = 1; i < n - 1; i += 1) tangent[i] = m[i - 1] * m[i] <= 0 ? 0 : (m[i - 1] + m[i]) / 2;
+  for (let i = 0; i < n - 1; i += 1) {
+    if (m[i] === 0) { tangent[i] = 0; tangent[i + 1] = 0; continue; }
+    const alpha = tangent[i] / m[i], beta = tangent[i + 1] / m[i], sum = alpha * alpha + beta * beta;
+    if (sum > 9) { const tau = 3 / Math.sqrt(sum); tangent[i] = tau * alpha * m[i]; tangent[i + 1] = tau * beta * m[i]; }
+  }
+  let path = `M${points[0][0].toFixed(1)} ${points[0][1].toFixed(1)}`;
+  for (let i = 0; i < n - 1; i += 1) {
+    const step = dx[i] / 3;
+    path += ` C${(points[i][0] + step).toFixed(1)} ${(points[i][1] + tangent[i] * step).toFixed(1)} ${(points[i + 1][0] - step).toFixed(1)} ${(points[i + 1][1] - tangent[i + 1] * step).toFixed(1)} ${points[i + 1][0].toFixed(1)} ${points[i + 1][1].toFixed(1)}`;
+  }
+  return path;
+}
 
-  useEffect(() => {
-    if (!elementRef.current) return;
-    const chart = echarts.init(elementRef.current, undefined, { renderer: "svg" });
-    chartRef.current = chart;
-    const observer = new ResizeObserver(() => chart.resize());
-    observer.observe(elementRef.current);
-    return () => { observer.disconnect(); chart.dispose(); chartRef.current = null; };
-  }, []);
+function clockText(t: number, span: number): string {
+  const date = new Date(t);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}${span <= 3_600_000 ? `:${pad(date.getSeconds())}` : ""}`;
+  return span > 86_400_000 ? `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${clock}` : clock;
+}
 
-  useEffect(() => {
-    const activeSeries = series?.length ? series : [{ name: "CPU", color, points }];
-    const formatValue = (value: number) => {
-      if (unit === "percent") return `${value.toFixed(1)}%`;
-      const units = unit === "rate" ? ["B/s", "KB/s", "MB/s", "GB/s"] : ["B", "KB", "MB", "GB"];
-      let number = value;
-      let index = 0;
-      while (number >= 1024 && index < units.length - 1) { number /= 1024; index += 1; }
-      return `${number.toFixed(index > 1 ? 1 : 0)} ${units[index]}`;
-    };
-    chartRef.current?.setOption({
-      animation: false,
-      grid: { left: compact ? 0 : 42, right: compact ? 0 : 10, top: compact ? 4 : series?.length ? 42 : 14, bottom: compact ? 2 : 28 },
-      xAxis: {
-        type: "category",
-        boundaryGap: false,
-        data: points.map((point) => point.timestamp),
-        show: !compact,
-        axisLabel: { color: "#8b8e95", fontSize: 10, hideOverlap: true, formatter: (_value: string, index: number) => index === 0 || index === points.length - 1 ? new Date(points[index].timestamp).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" }) : "" },
-        axisLine: { show: false },
-        axisTick: { show: false },
-        splitLine: { show: false },
-      },
-      yAxis: {
-        type: "value",
-        min: 0,
-        max: unit === "percent" ? 100 : undefined,
-        show: !compact,
-        axisLabel: { color: "#9a9da3", fontSize: 10, formatter: (value: number) => formatValue(value) },
-        axisLine: { show: false },
-        axisTick: { show: false },
-        splitLine: { lineStyle: { color: "rgba(126,132,145,.13)", type: "dashed" } },
-      },
-      legend: !compact && series?.length ? { top: 0, left: 42, textStyle: { color: "#8b8e95", fontSize: 10 }, itemWidth: 12, itemHeight: 7 } : undefined,
-      tooltip: compact ? undefined : { trigger: "axis", backgroundColor: "rgba(24,25,28,.94)", borderWidth: 0, textStyle: { color: "#fff", fontSize: 11 }, formatter: (items: unknown) => {
-        const entries = items as Array<{ axisValue: string; data: number | null; seriesName: string }>;
-        const time = entries[0]?.axisValue;
-        return `${new Date(time).toLocaleTimeString("ko-KR")}<br/>${entries.map((item) => `${item.seriesName} ${item.data == null ? "—" : formatValue(Number(item.data))}`).join("<br/>")}`;
-      } },
-      series: activeSeries.map((entry) => ({
-        name: entry.name,
-        type: "line",
-        data: entry.points.map((point) => Number.isFinite(point.value) ? point.value : null),
-        showSymbol: false,
-        smooth: 0.25,
-        connectNulls: false,
-        lineStyle: { color: entry.color, width: compact ? 1.8 : 2.2 },
-        areaStyle: compact ? { color: `${entry.color}14` } : undefined,
-      })),
-    }, true);
-  }, [points, color, compact, series, unit]);
+export function MetricChart({ lines, from, to, min, max, ticks, height, fill = false, threshold = null, stale = false, labelWidth = 44, startLabel, ariaLabel, formatValue }: MetricChartProps) {
+  const plotRef = useRef<HTMLDivElement>(null);
+  const [hover, setHover] = useState<number | null>(null);
+  const span = Math.max(1, to - from);
+  const gapMs = Math.max(45_000, span / 12);
 
-  return <div ref={elementRef} className={compact ? "metric-chart-compact" : "metric-chart"} style={{ height: responsiveHeight }} aria-label="CPU 사용률 기록" role="img"/>;
+  const geometry = useMemo(() => {
+    const x = (t: number) => ((t - from) / span) * W;
+    const y = (v: number) => H - Math.min(1, Math.max(0, (v - min) / (max - min || 1))) * H;
+    return lines.map((line) => {
+      const segments: Array<Array<[number, number]>> = [];
+      let current: Array<[number, number]> = [];
+      let previous = -Infinity;
+      for (const point of line.points) {
+        if (point.v == null || !Number.isFinite(point.v) || point.t < from - gapMs) continue;
+        if (current.length && point.t - previous > gapMs) { segments.push(current); current = []; }
+        current.push([x(point.t), y(point.v)]);
+        previous = point.t;
+      }
+      if (current.length) segments.push(current);
+      const paths = segments.map((segment) => monotonePath(segment)).filter(Boolean);
+      const areas = segments.filter((segment) => segment.length > 1).map((segment) => `${monotonePath(segment)} L${segment[segment.length - 1][0].toFixed(1)} ${H} L${segment[0][0].toFixed(1)} ${H} Z`);
+      return { line, paths, areas };
+    });
+  }, [lines, from, span, min, max, gapMs]);
+
+  const primary = lines[0]?.points.filter((point) => point.v != null) ?? [];
+  const firstT = primary.length ? primary[0].t : null;
+  const lastT = primary.length ? primary[primary.length - 1].t : null;
+  const gapPercent = firstT != null && firstT > from + span * 0.04 ? Math.min(100, ((firstT - from) / span) * 100) : 0;
+  const endPercent = stale && lastT != null && lastT < to - span * 0.05 ? ((lastT - from) / span) * 100 : null;
+  const thresholdY = threshold ? H - Math.min(1, Math.max(0, (threshold.value - min) / (max - min || 1))) * H : 0;
+
+  const nearest = (line: ChartLine, t: number): ChartPoint | null => {
+    let best: ChartPoint | null = null, distance = Infinity;
+    for (const point of line.points) {
+      if (point.v == null) continue;
+      const delta = Math.abs(point.t - t);
+      if (delta < distance) { distance = delta; best = point; }
+    }
+    return best && distance <= gapMs ? best : null;
+  };
+
+  const onMove = (event: React.MouseEvent) => {
+    const box = plotRef.current?.getBoundingClientRect();
+    if (!box || box.width === 0) return;
+    setHover(Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)));
+  };
+
+  const hoverT = hover == null ? null : from + hover * span;
+  const hoverRows = hoverT == null ? [] : lines.map((line) => ({ line, point: nearest(line, hoverT) })).filter((row) => row.point);
+  const hoverAnchor = hoverRows.length ? hoverRows[0].point!.t : hoverT;
+  const hoverPercent = hoverAnchor == null ? 0 : Math.min(100, Math.max(0, ((hoverAnchor - from) / span) * 100));
+
+  return <div className={`chart ${stale ? "is-stale" : ""}`} style={{ "--chart-h": `${height}px`, "--label-w": `${labelWidth}px` } as React.CSSProperties}>
+    <div className="chart-body">
+      <div className="chart-plot" ref={plotRef} onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
+        <svg role="img" aria-label={ariaLabel} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+          <line className="chart-grid" x1="0" y1="0.5" x2={W} y2="0.5"/>
+          <line className="chart-grid" x1="0" y1="60" x2={W} y2="60"/>
+          <line className="chart-base" x1="0" y1="119.5" x2={W} y2="119.5"/>
+          {fill && geometry[0]?.areas.map((area, index) => <path key={index} className="chart-area" d={area}/>)}
+          {threshold && <line className="chart-threshold" x1="0" y1={thresholdY} x2={W} y2={thresholdY} style={{ strokeOpacity: stale ? Math.min(threshold.opacity, 0.3) : threshold.opacity }}/>}
+          {[...geometry].reverse().map(({ line, paths }) => paths.map((d, index) => <path key={`${line.name}-${index}`} className={`chart-line chart-line-${line.role}`} d={d}/>))}
+          {endPercent != null && <line className="chart-gap-end" x1={(endPercent / 100) * W} y1="0" x2={(endPercent / 100) * W} y2={H}/>}
+        </svg>
+        {gapPercent > 0 && <div className="chart-nodata" style={{ width: `${gapPercent}%` }}>기록 없음</div>}
+        {hoverT != null && hoverRows.length > 0 && <>
+          <i className="chart-cursor" style={{ left: `${hoverPercent}%` }}/>
+          <div className={`chart-tip ${hoverPercent > 62 ? "is-left" : ""}`} style={{ left: `${hoverPercent}%` }} role="presentation">
+            <span>{clockText(hoverAnchor!, span)}</span>
+            {hoverRows.map(({ line, point }) => <strong key={line.name}>{hoverRows.length > 1 ? `${line.name} ` : ""}{formatValue(point!.v as number, line)}</strong>)}
+          </div>
+        </>}
+      </div>
+      <div className="chart-axis-y" aria-hidden="true">{ticks.map((tick, index) => <span key={index}>{tick}</span>)}</div>
+    </div>
+    <div className="chart-axis-x" aria-hidden="true"><span>{startLabel}</span><span>지금</span></div>
+  </div>;
 }

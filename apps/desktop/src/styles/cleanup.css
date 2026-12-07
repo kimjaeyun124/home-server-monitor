@@ -1,0 +1,83 @@
+/* ============ Docker 정리 (컨테이너 · 이미지 · 볼륨 삭제) ============ */
+/* 서버 추가 시트와 같은 시트 위에, 목록만 스크롤되는 고정 높이 레이아웃을 얹습니다. */
+
+.cleanup-sheet { gap: 12px; width: 640px; height: min(620px, calc(100vh - 44px)); overflow: hidden; }
+.cleanup-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.cleanup-head .sheet-head { min-width: 0; }
+.cleanup-head .sheet-head p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.cleanup-sheet .segmented { align-self: flex-start; }
+.cleanup-pick {
+  display: inline-block; min-width: 16px; margin-left: 5px; padding: 0 5px; border-radius: 8px;
+  background: var(--accent-fill); color: #fff; font-size: 11px; line-height: 16px; text-align: center;
+}
+.cleanup-note { color: var(--form-secondary); font-size: 11px; line-height: 1.45; }
+.cleanup-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cleanup-total { color: var(--form-secondary); font-size: 11px; }
+
+/* 목록 */
+.cleanup-list {
+  flex: 1; min-height: 120px; overflow-y: auto;
+  border: 1px solid var(--group-border); border-radius: 8px; background: var(--group-bg);
+}
+.cleanup-row {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) auto 72px; align-items: center; column-gap: 12px; min-height: 44px; padding: 7px 12px;
+  border-bottom: 1px solid var(--row-sep);
+}
+.cleanup-row:last-child { border-bottom: 0; }
+.cleanup-row:hover:not(.is-disabled) { background: var(--fill); }
+.cleanup-row.is-checked { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.cleanup-row.is-disabled { opacity: 0.5; }
+.cleanup-row input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var(--accent-fill); }
+.cleanup-main { display: flex; flex-direction: column; min-width: 0; }
+.cleanup-title, .cleanup-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cleanup-title { font-weight: 500; }
+.cleanup-sub { color: var(--secondary); font-size: 11px; }
+.cleanup-badges { display: flex; justify-content: flex-end; min-width: 0; max-width: 190px; }
+.cleanup-size { color: var(--secondary); font-size: 12px; text-align: right; white-space: nowrap; }
+
+.cleanup-badge {
+  overflow: hidden; max-width: 100%; padding: 1px 7px; border-radius: 9px; font-size: 11px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap;
+  background: var(--fill); color: var(--secondary);
+}
+.cleanup-badge.is-warn { background: color-mix(in srgb, var(--orange) 16%, transparent); color: var(--warn-text); }
+.cleanup-badge.is-ok { background: color-mix(in srgb, var(--green) 15%, transparent); color: var(--ok); }
+
+.cleanup-empty { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 120px; padding: 24px; color: var(--secondary); text-align: center; }
+
+/* 오류 · 결과 */
+.cleanup-error, .cleanup-result {
+  display: flex; align-items: flex-start; gap: 10px; padding: 9px 12px; border-radius: 8px; background: var(--fill);
+  font-size: 12px; -webkit-user-select: text; user-select: text;
+}
+.cleanup-error { color: var(--label); }
+.cleanup-error svg { flex: none; margin-top: 1px; color: var(--orange); }
+.cleanup-error > div { flex: 1; min-width: 0; }
+.cleanup-error p { margin-top: 2px; color: var(--form-secondary); line-height: 1.45; overflow-wrap: anywhere; }
+.cleanup-result { flex-direction: column; align-items: flex-start; gap: 4px; }
+.cleanup-result.has-failure { background: color-mix(in srgb, var(--orange) 12%, var(--fill)); }
+.cleanup-result p, .cleanup-result ul { margin: 0; color: var(--form-secondary); line-height: 1.45; overflow-wrap: anywhere; }
+.cleanup-result ul { padding-left: 16px; }
+.cleanup-fail-name { color: var(--label); font-weight: 500; }
+.cleanup-result .btn { align-self: flex-end; margin-top: 2px; }
+
+/* 아래 줄 */
+.cleanup-actions { align-items: center; padding-top: 0; }
+.cleanup-selected { color: var(--form-secondary); font-size: 12px; }
+.cleanup-busy { display: flex; align-items: center; gap: 8px; color: var(--orange); font-size: 12px; }
+
+/* 확인 대화상자(전원 확인 알림과 같은 모양, 내용이 길어서 조금 더 넓게) */
+.cleanup-confirm { width: 360px; }
+.cleanup-confirm .alert-title { overflow-wrap: anywhere; word-break: keep-all; }
+.cleanup-confirm-body { display: flex; flex-direction: column; gap: 6px; width: 100%; text-align: left; }
+.cleanup-confirm-body p { margin: 0; overflow-wrap: anywhere; word-break: keep-all; }
+.cleanup-confirm-body strong { color: var(--label); font-weight: 600; }
+.cleanup-confirm-body .cleanup-kind { margin-right: 6px; }
+.cleanup-confirm-body .is-warn { color: var(--warn-text); }
+.cleanup-confirm-body .cleanup-note { color: var(--secondary); }
+.cleanup-check { display: flex; align-items: flex-start; gap: 7px; }
+.cleanup-check input { flex: none; width: 14px; height: 14px; margin: 1px 0 0; accent-color: var(--accent-fill); }
+
+/* 컨테이너 행 · 상세의 삭제 단추 */
+.act-btn.is-delete:hover, .act-group.is-detail .act-btn.is-delete:hover { color: var(--red); }
+.toolbar-cleanup:hover { color: var(--red); }

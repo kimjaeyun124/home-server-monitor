@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -47,7 +48,14 @@ func run() error {
 		unixListener.SetUnlinkOnClose(true)
 	}
 
-	server := &http.Server{Handler: dockerproxy.New(os.Getenv("HSM_DOCKER_SOCKET")), ReadHeaderTimeout: 3 * time.Second, MaxHeaderBytes: 8 << 10}
+	// 기본은 읽기 전용입니다. 컨테이너 시작 · 종료 · 재시작은 이 값을 켰을 때만 넘겨 줍니다.
+	allowControl := false
+	if raw := strings.TrimSpace(os.Getenv("HSM_DOCKER_PROXY_ALLOW_CONTROL")); raw != "" {
+		if allowControl, err = strconv.ParseBool(raw); err != nil {
+			return fmt.Errorf("HSM_DOCKER_PROXY_ALLOW_CONTROL must be true or false")
+		}
+	}
+	server := &http.Server{Handler: dockerproxy.New(os.Getenv("HSM_DOCKER_SOCKET"), dockerproxy.WithContainerControl(allowControl)), ReadHeaderTimeout: 3 * time.Second, MaxHeaderBytes: 8 << 10}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	shutdownDone := make(chan struct{})
@@ -60,7 +68,11 @@ func run() error {
 			_ = server.Close()
 		}
 	}()
-	slog.Info("read-only Docker API proxy started", "socket", socketPath)
+	if allowControl {
+		slog.Warn("Docker API proxy started with container start/stop/restart enabled", "socket", socketPath)
+	} else {
+		slog.Info("read-only Docker API proxy started", "socket", socketPath)
+	}
 	err = server.Serve(listener)
 	stop()
 	<-shutdownDone

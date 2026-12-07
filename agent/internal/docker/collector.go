@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	containertypes "github.com/moby/moby/api/types/container"
@@ -21,12 +23,24 @@ type cpuSample struct {
 	readAt    time.Time
 }
 
+// containerDetails는 inspect로 얻는 느리게 바뀌는 값입니다. 목록과 함께 5초마다 갱신합니다.
+type containerDetails struct {
+	startedAt    *time.Time
+	createdAt    *time.Time
+	finishedAt   *time.Time
+	exitCode     *int
+	restartCount *int
+	health       string
+}
+
 type Collector struct {
-	client         *client.Client
-	containers     []containertypes.Summary
-	containerSince map[string]*time.Time
-	lastListAt     time.Time
-	previousCPU    map[string]cpuSample
+	client      *client.Client
+	containers  []containertypes.Summary
+	details     map[string]containerDetails
+	lastListAt  time.Time
+	previousCPU map[string]cpuSample
+	// forceRefresh는 컨테이너를 시작·종료한 뒤 다음 수집에서 목록을 곧바로 다시 읽게 합니다.
+	forceRefresh atomic.Bool
 }
 
 func New(host string) (*Collector, error) {
@@ -35,9 +49,9 @@ func New(host string) (*Collector, error) {
 		return nil, fmt.Errorf("Docker SDK 초기화 실패: %w", err)
 	}
 	return &Collector{
-		client:         api,
-		containerSince: map[string]*time.Time{},
-		previousCPU:    map[string]cpuSample{},
+		client:      api,
+		details:     map[string]containerDetails{},
+		previousCPU: map[string]cpuSample{},
 	}, nil
 }
 
@@ -53,7 +67,7 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) model.DockerMetr
 		message := "Docker SDK를 사용할 수 없습니다."
 		return model.DockerMetrics{Error: &message, Containers: []model.ContainerMetrics{}}
 	}
-	if len(c.containers) == 0 || c.lastListAt.IsZero() || now.Sub(c.lastListAt) >= 5*time.Second {
+	if c.forceRefresh.Swap(false) || len(c.containers) == 0 || c.lastListAt.IsZero() || now.Sub(c.lastListAt) >= 5*time.Second {
 		if err := c.refreshContainers(ctx, now); err != nil {
 			message := "Docker 엔진에 접근할 수 없습니다."
 			return model.DockerMetrics{Error: &message, Containers: []model.ContainerMetrics{}}
@@ -66,9 +80,20 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) model.DockerMetr
 		metric := model.ContainerMetrics{
 			ID: item.ID, Name: trimContainerName(item.Names), Image: item.Image,
 			State: string(item.State), Status: item.Status,
+			Ports: mapPorts(item.Ports), NetworkMode: item.HostConfig.NetworkMode,
 		}
-		if started := c.containerSince[item.ID]; started != nil {
-			metric.StartedAt = started
+		if detail, ok := c.details[item.ID]; ok {
+			metric.StartedAt = detail.startedAt
+			metric.CreatedAt = detail.createdAt
+			metric.RestartCount = detail.restartCount
+			if detail.health != "" && detail.health != string(containertypes.NoHealthcheck) {
+				health := detail.health
+				metric.Health = &health
+			}
+			if item.State != containertypes.StateRunning {
+				metric.ExitCode = detail.exitCode
+				metric.FinishedAt = detail.finishedAt
+			}
 		}
 		if item.State == containertypes.StateRunning {
 			result.RunningContainers++
@@ -123,16 +148,15 @@ func (c *Collector) refreshContainers(ctx context.Context, now time.Time) error 
 	}
 	c.containers = listed.Items
 	c.lastListAt = now
-	c.containerSince = make(map[string]*time.Time, len(listed.Items))
+	details := make(map[string]containerDetails, len(listed.Items))
 	liveIDs := make(map[string]struct{}, len(listed.Items))
 	var mutex sync.Mutex
 	var workers sync.WaitGroup
 	semaphore := make(chan struct{}, 8)
 	for _, item := range listed.Items {
-		if item.State != containertypes.StateRunning {
-			continue
+		if item.State == containertypes.StateRunning {
+			liveIDs[item.ID] = struct{}{}
 		}
-		liveIDs[item.ID] = struct{}{}
 		workers.Add(1)
 		go func(id string) {
 			defer workers.Done()
@@ -145,24 +169,51 @@ func (c *Collector) refreshContainers(ctx context.Context, now time.Time) error 
 			inspectCtx, stop := context.WithTimeout(readCtx, 700*time.Millisecond)
 			defer stop()
 			inspection, inspectErr := c.client.ContainerInspect(inspectCtx, id, client.ContainerInspectOptions{})
-			if inspectErr != nil || inspection.Container.State == nil || inspection.Container.State.StartedAt == "" || inspection.Container.State.StartedAt == "0001-01-01T00:00:00Z" {
+			if inspectErr != nil {
 				return
 			}
-			started, parseErr := time.Parse(time.RFC3339Nano, inspection.Container.State.StartedAt)
-			if parseErr == nil {
-				mutex.Lock()
-				c.containerSince[id] = &started
-				mutex.Unlock()
-			}
+			detail := parseInspection(inspection.Container)
+			mutex.Lock()
+			details[id] = detail
+			mutex.Unlock()
 		}(item.ID)
 	}
 	workers.Wait()
+	c.details = details
 	for id := range c.previousCPU {
 		if _, stillRunning := liveIDs[id]; !stillRunning {
 			delete(c.previousCPU, id)
 		}
 	}
 	return nil
+}
+
+func parseInspection(inspection containertypes.InspectResponse) containerDetails {
+	restartCount := inspection.RestartCount
+	detail := containerDetails{createdAt: parseDockerTime(inspection.Created), restartCount: &restartCount}
+	if inspection.State == nil {
+		return detail
+	}
+	exitCode := inspection.State.ExitCode
+	detail.startedAt = parseDockerTime(inspection.State.StartedAt)
+	detail.finishedAt = parseDockerTime(inspection.State.FinishedAt)
+	detail.exitCode = &exitCode
+	if inspection.State.Health != nil {
+		detail.health = string(inspection.State.Health.Status)
+	}
+	return detail
+}
+
+// parseDockerTime은 Docker가 "아직 없음"을 뜻하는 0001-01-01 값을 nil로 바꿉니다.
+func parseDockerTime(value string) *time.Time {
+	if value == "" || strings.HasPrefix(value, "0001-01-01") {
+		return nil
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return nil
+	}
+	return &parsed
 }
 
 type statsValues struct {
@@ -280,6 +331,52 @@ func (c *Collector) mapStats(id string, stats containertypes.StatsResponse, now 
 	}
 	c.previousCPU[id] = current
 	return values
+}
+
+// mapPorts는 Docker가 IPv4 · IPv6로 나눠 보내는 같은 매핑을 한 줄로 합치고, 게시된 포트를 호스트 포트 순으로 앞에 둡니다.
+func mapPorts(items []containertypes.PortSummary) []model.ContainerPort {
+	type key struct {
+		scope         string
+		hostPort      uint16
+		containerPort uint16
+		protocol      string
+	}
+	seen := make(map[key]int, len(items))
+	result := make([]model.ContainerPort, 0, len(items))
+	for _, item := range items {
+		address := ""
+		if item.IP.IsValid() {
+			address = item.IP.String()
+		}
+		wildcard := item.IP.IsValid() && item.IP.IsUnspecified()
+		scope := address
+		if wildcard {
+			scope = "*"
+		}
+		identity := key{scope: scope, hostPort: item.PublicPort, containerPort: item.PrivatePort, protocol: item.Type}
+		if index, ok := seen[identity]; ok {
+			if wildcard && item.IP.Is4() {
+				result[index].HostIP = address
+			}
+			continue
+		}
+		seen[identity] = len(result)
+		result = append(result, model.ContainerPort{HostIP: address, HostPort: item.PublicPort, ContainerPort: item.PrivatePort, Protocol: item.Type})
+	}
+	sort.SliceStable(result, func(a, b int) bool {
+		left, right := result[a], result[b]
+		if (left.HostPort > 0) != (right.HostPort > 0) {
+			return left.HostPort > 0
+		}
+		if left.HostPort != right.HostPort {
+			return left.HostPort < right.HostPort
+		}
+		if left.ContainerPort != right.ContainerPort {
+			return left.ContainerPort < right.ContainerPort
+		}
+		return left.Protocol < right.Protocol
+	})
+	return result
 }
 
 func trimContainerName(names []string) string {

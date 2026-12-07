@@ -13,6 +13,8 @@ RuntimeDirectoryMode=0750
 RuntimeDirectoryPreserve=restart
 Environment=HSM_DOCKER_PROXY_SOCKET=/run/home-server-monitor-docker-proxy/docker.sock
 Environment=HSM_DOCKER_SOCKET=/var/run/docker.sock
+# 컨테이너 시작·종료·재시작 POST를 전달하려면 다음 줄의 주석을 풀거나 `systemctl edit`로 덮어쓰세요(에이전트에도 HSM_DOCKER_CONTROL=true가 필요합니다).
+#Environment=HSM_DOCKER_PROXY_ALLOW_CONTROL=true
 ExecStart=/usr/local/bin/home-server-monitor-docker-proxy
 Restart=on-failure
 RestartSec=3s

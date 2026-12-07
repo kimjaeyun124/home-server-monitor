@@ -1,0 +1,97 @@
+/* ============ 터미널 (하단 패널 · 분리 창) ============ */
+:root {
+  --term-bg: #fbfbfb;
+  --term-bar: #f2f2f4;
+  --term-tabs: #ebebed;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --term-bg: #191919;
+    --term-bar: #262628;
+    --term-tabs: #222224;
+  }
+}
+
+.terminal-panel {
+  display: flex; flex: none; flex-direction: column; margin-top: auto;
+  border-top: 1px solid var(--sep); background: var(--term-bg);
+}
+.terminal-panel[hidden] { display: none; }
+
+.terminal-grip { position: relative; display: flex; flex: none; align-items: center; justify-content: center; height: 5px; cursor: row-resize; touch-action: none; }
+.terminal-grip::before { position: absolute; inset: -4px 0; content: ""; }
+.terminal-grip > span { width: 36px; height: 3px; border-radius: 2px; background: var(--sep); }
+.terminal-grip:hover > span, .terminal-grip:focus-visible > span { background: var(--tertiary); }
+
+.terminal-head { display: flex; flex: none; align-items: center; gap: 8px; height: 30px; padding: 0 10px 0 16px; border-bottom: 1px solid var(--grid); }
+.terminal-grow { flex: 1; }
+.terminal-endpoint { color: var(--secondary); font-size: 11px; white-space: nowrap; }
+.terminal-action, .terminal-collapse {
+  display: flex; flex: none; align-items: center; justify-content: center; gap: 5px; height: 24px; padding: 0;
+  border: 0; border-radius: 5px; background: transparent; color: var(--secondary); font-size: 12px;
+}
+.terminal-action { padding: 0 8px; }
+.terminal-collapse { width: 26px; }
+.terminal-action:hover:not(:disabled), .terminal-collapse:hover { background: var(--fill); color: var(--label); }
+.terminal-action:disabled { opacity: 0.45; }
+
+/* 탭 */
+.term-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.term-tabs::-webkit-scrollbar { display: none; }
+.term-tab { display: flex; flex: none; align-items: center; max-width: 230px; height: 24px; border-radius: 6px; }
+.term-tab.is-selected { background: var(--seg-bg); }
+.term-tab-label {
+  display: flex; align-items: center; gap: 6px; min-width: 0; height: 24px; padding: 0 4px 0 9px;
+  border: 0; background: transparent; color: var(--secondary); font-family: var(--font-mono); font-size: 12px; font-weight: 400;
+}
+.term-tab.is-selected .term-tab-label { color: var(--label); font-weight: 600; }
+.term-tab-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.term-tab-note { color: var(--secondary); font-family: var(--font-ui); font-size: 10px; font-weight: 400; white-space: nowrap; }
+.term-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+.term-dot.is-ended { background: var(--tertiary); }
+.term-tab-close {
+  display: flex; flex: none; align-items: center; justify-content: center; width: 20px; height: 20px; margin-right: 2px; padding: 0;
+  border: 0; border-radius: 4px; background: transparent; color: var(--secondary);
+}
+.term-tab-close:hover { background: var(--fill); color: var(--label); }
+.term-tab-add {
+  display: flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0;
+  border: 0; border-radius: 6px; background: transparent; color: var(--secondary);
+}
+.term-tab-add:hover:not(:disabled) { background: var(--fill); color: var(--label); }
+.term-tab-add:disabled { opacity: 0.4; }
+
+/* 본문 */
+.terminal-body { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 8px 8px 6px 16px; overflow: hidden; background: var(--term-bg); }
+.terminal-view { flex: 1; min-width: 0; min-height: 0; }
+.terminal-view[hidden] { display: none; }
+.terminal-view .xterm { height: 100%; }
+.terminal-view .xterm-viewport { background-color: transparent !important; scrollbar-width: thin; scrollbar-color: var(--tertiary) transparent; }
+.terminal-view .xterm-viewport::-webkit-scrollbar { width: 8px; }
+.terminal-view .xterm-viewport::-webkit-scrollbar-thumb { border-radius: 4px; background: var(--tertiary); }
+
+.terminal-empty { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 12px; color: var(--secondary); font-size: 12px; text-align: center; }
+.terminal-empty p { max-width: 460px; }
+.terminal-empty-sub { color: var(--tertiary); font-size: 11px; }
+
+/* 분리한 터미널 창 */
+.terminal-window { position: relative; display: flex; flex-direction: column; height: 100vh; background: var(--term-bg); color: var(--label); }
+.terminal-window-bar { display: flex; flex: none; align-items: center; gap: 12px; height: 38px; padding: 0 10px 0 86px; border-bottom: 1px solid var(--sep); background: var(--term-bar); }
+.terminal-window-title { display: flex; flex: 1; align-items: center; justify-content: center; gap: 8px; min-width: 0; }
+.terminal-window-title strong { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-window-sub { overflow: hidden; color: var(--secondary); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-return {
+  display: flex; flex: none; align-items: center; gap: 5px; height: 24px; padding: 0 9px;
+  border: 0; border-radius: 5px; background: var(--seg-bg); color: var(--label); font-size: 12px;
+}
+.terminal-return:hover { background: var(--sel-row); }
+
+.term-tabs.is-window { gap: 0; height: 28px; overflow: hidden; border-bottom: 1px solid var(--sep); background: var(--term-tabs); font-size: 12px; }
+.term-tabs.is-window .term-tab { position: relative; flex: 1 1 0; justify-content: center; max-width: none; height: 28px; border-radius: 0; border-left: 1px solid var(--sep); }
+.term-tabs.is-window .term-tab:first-child { border-left: 0; }
+.term-tabs.is-window .term-tab.is-selected { background: var(--term-bg); }
+.term-tabs.is-window .term-tab-label { flex: 1; justify-content: center; height: 28px; padding: 0 28px; }
+.term-tabs.is-window .term-tab-close { position: absolute; top: 4px; left: 6px; margin: 0; opacity: 0; }
+.term-tabs.is-window .term-tab:hover .term-tab-close, .term-tabs.is-window .term-tab.is-selected .term-tab-close { opacity: 1; }
+.term-tabs.is-window .term-tab-add { width: 32px; height: 28px; border-left: 1px solid var(--sep); border-radius: 0; }

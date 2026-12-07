@@ -20,10 +20,23 @@ type Runner struct {
 	docker *dockercollector.Collector
 	store  *storage.Store
 	hub    *api.Hub
+	// dockerKick은 컨테이너를 시작·종료한 직후 정해진 주기를 기다리지 않고 Docker 정보를 다시 수집하게 합니다.
+	dockerKick chan struct{}
 }
 
 func New(cfg config.Config, state *State, system *collector.System, docker *dockercollector.Collector, store *storage.Store, hub *api.Hub) *Runner {
-	return &Runner{config: cfg, state: state, system: system, docker: docker, store: store, hub: hub}
+	return &Runner{config: cfg, state: state, system: system, docker: docker, store: store, hub: hub, dockerKick: make(chan struct{}, 1)}
+}
+
+// RefreshDocker는 Docker 정보를 바로 다시 수집하도록 요청합니다. 이미 요청이 쌓여 있으면 합칩니다.
+func (r *Runner) RefreshDocker() {
+	if r.docker != nil {
+		r.docker.Invalidate()
+	}
+	select {
+	case r.dockerKick <- struct{}{}:
+	default:
+	}
 }
 
 func (r *Runner) Start(ctx context.Context) {
@@ -69,6 +82,7 @@ func (r *Runner) runDocker(ctx context.Context) {
 		} else {
 			metrics = r.docker.Collect(collectionCtx, time.Now().UTC())
 		}
+		metrics.ControlEnabled = r.config.DockerControl && r.docker != nil
 		cancel()
 		snapshot := r.state.UpdateDocker(metrics, time.Now())
 		r.hub.Publish(snapshot)
@@ -84,6 +98,8 @@ func (r *Runner) runDocker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			collect()
+		case <-r.dockerKick:
 			collect()
 		}
 	}

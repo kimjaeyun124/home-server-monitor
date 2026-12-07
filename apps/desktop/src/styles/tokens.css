@@ -1,0 +1,172 @@
+/*
+ * 디자인 토큰 — Claude Design "G10 Monitor" 캔버스의 디자인 시스템 값을 그대로 옮겼습니다.
+ * 별도 팔레트 없이 라벨/구분선/채움은 무채색 계층, 색은 상태(정상·주의·위험)와 그래프 주 계열에만 씁니다.
+ */
+:root {
+  color-scheme: light dark;
+
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Helvetica Neue", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, monospace;
+
+  --win-bg: #ffffff;
+  --sidebar: #eeedf0;
+  --frame: rgba(0, 0, 0, 0.18);
+  --label: rgba(0, 0, 0, 0.86);
+  --secondary: rgba(0, 0, 0, 0.58);
+  --tertiary: rgba(0, 0, 0, 0.26);
+  --sep: rgba(0, 0, 0, 0.09);
+  --grid: rgba(0, 0, 0, 0.06);
+  --fill: rgba(0, 0, 0, 0.045);
+  --sel-row: rgba(0, 0, 0, 0.08);
+  --seg-bg: rgba(0, 0, 0, 0.06);
+  --seg-sel: #ffffff;
+  --seg-shadow: 0 0.5px 1.5px rgba(0, 0, 0, 0.28);
+  --btn: #ffffff;
+  --btn-border: rgba(0, 0, 0, 0.14);
+
+  --green: #2db84b;
+  --orange: #f08c00;
+  --red: #e5372b;
+  --bar: rgba(0, 0, 0, 0.62);
+  --bar-soft: rgba(0, 0, 0, 0.22);
+
+  /* 그래프 주 계열은 사용자의 시스템 강조 색상을 따릅니다(지원하지 않으면 시스템 파랑). */
+  --accent: #007aff;
+  --area: rgba(0, 122, 255, 0.12);
+  --accent-fill: #0062cc;
+  --accent-text: #0062cc;
+
+  --tip-bg: #3a3a3c;
+  --tip-text: #ffffff;
+  --placeholder: rgba(128, 128, 128, 0.9);
+
+  /* 시트 · 설정 창 */
+  --sheet-bg: #f4f4f5;
+  --sheet-border: rgba(0, 0, 0, 0.14);
+  --sheet-shadow: 0 14px 40px rgba(0, 0, 0, 0.22);
+  --sheet-scrim: rgba(0, 0, 0, 0.18);
+  --group-bg: #ffffff;
+  --group-border: rgba(0, 0, 0, 0.08);
+  --row-sep: rgba(0, 0, 0, 0.07);
+  --form-secondary: rgba(0, 0, 0, 0.6);
+  --switch-off: rgba(0, 0, 0, 0.25);
+  --settings-bg: #ececee;
+  --settings-bar: #f2f2f4;
+  --settings-bar-sep: rgba(0, 0, 0, 0.1);
+  --ok: #1f8a3a;
+  --danger: #c4281c;
+  --warn-text: #a85f00;
+
+  /* 메뉴 막대 패널 */
+  --panel-bg: rgba(250, 250, 251, 0.98);
+  --panel-border: rgba(0, 0, 0, 0.12);
+  --panel-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
+}
+
+@supports (color: AccentColor) {
+  :root {
+    --accent: AccentColor;
+    --area: color-mix(in srgb, AccentColor 12%, transparent);
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --win-bg: #1e1e1e;
+    --sidebar: #2a292b;
+    --frame: rgba(255, 255, 255, 0.16);
+    --label: rgba(255, 255, 255, 0.87);
+    --secondary: rgba(255, 255, 255, 0.58);
+    --tertiary: rgba(255, 255, 255, 0.28);
+    --sep: rgba(255, 255, 255, 0.1);
+    --grid: rgba(255, 255, 255, 0.07);
+    --fill: rgba(255, 255, 255, 0.06);
+    --sel-row: rgba(255, 255, 255, 0.1);
+    --seg-bg: rgba(255, 255, 255, 0.08);
+    --seg-sel: rgba(255, 255, 255, 0.2);
+    --seg-shadow: none;
+    --btn: rgba(255, 255, 255, 0.1);
+    --btn-border: rgba(255, 255, 255, 0.12);
+
+    --green: #32d74b;
+    --orange: #ff9f0a;
+    --red: #ff453a;
+    --bar: rgba(255, 255, 255, 0.62);
+    --bar-soft: rgba(255, 255, 255, 0.26);
+
+    --accent: #0a84ff;
+    --area: rgba(10, 132, 255, 0.18);
+    --accent-fill: #0a6fdb;
+    --accent-text: #4da3ff;
+
+    --tip-bg: #f2f2f4;
+    --tip-text: rgba(0, 0, 0, 0.86);
+
+    --sheet-bg: #2c2c2e;
+    --sheet-border: rgba(255, 255, 255, 0.16);
+    --sheet-shadow: 0 14px 40px rgba(0, 0, 0, 0.5);
+    --sheet-scrim: rgba(0, 0, 0, 0.42);
+    --group-bg: rgba(255, 255, 255, 0.06);
+    --group-border: rgba(255, 255, 255, 0.08);
+    --row-sep: rgba(255, 255, 255, 0.08);
+    --form-secondary: rgba(255, 255, 255, 0.58);
+    --switch-off: rgba(255, 255, 255, 0.25);
+    --settings-bg: #2a2a2c;
+    --settings-bar: #323234;
+    --settings-bar-sep: rgba(255, 255, 255, 0.1);
+    --ok: #32d74b;
+    --danger: #ff6a5f;
+    --warn-text: #ffb340;
+
+    --panel-bg: rgba(44, 44, 46, 0.98);
+    --panel-border: rgba(255, 255, 255, 0.16);
+    --panel-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  }
+}
+
+@supports (color: AccentColor) {
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --accent: AccentColor;
+      --area: color-mix(in srgb, AccentColor 18%, transparent);
+    }
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body, #root { height: 100%; margin: 0; }
+
+body {
+  overflow: hidden;
+  background: var(--win-bg);
+  color: var(--label);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+input, select, textarea { -webkit-user-select: text; user-select: text; }
+
+button, input, select { font: inherit; color: inherit; margin: 0; }
+button { cursor: default; }
+h1, h2, h3, p { margin: 0; }
+input::placeholder { color: var(--placeholder); }
+
+button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 1px;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+.spin { animation: spin 0.9s linear infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .spin { animation-duration: 3s; }
+}

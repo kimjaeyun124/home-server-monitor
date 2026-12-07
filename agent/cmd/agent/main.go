@@ -69,9 +69,17 @@ func run() error {
 	if host != "localhost" && !strings.EqualFold(host, "127.0.0.1") && !strings.EqualFold(host, "::1") {
 		slog.Warn("agent is listening beyond loopback; restrict access with the host firewall and Tailscale", "address", cfg.ListenAddress)
 	}
+	apiServer := api.NewServer(cfg.Token, cfg.AllowedOrigins, state, store, hub)
+	switch {
+	case cfg.DockerControl && docker != nil:
+		apiServer.WithDockerControl(docker, collector.RefreshDocker)
+		slog.Warn("container control is enabled: clients that hold the API token can start, stop and restart containers")
+	case cfg.DockerControl:
+		slog.Warn("HSM_DOCKER_CONTROL is set but Docker is unavailable; container control stays disabled")
+	}
 	server := &http.Server{
 		Addr:              cfg.ListenAddress,
-		Handler:           api.NewServer(cfg.Token, cfg.AllowedOrigins, state, store, hub).Handler(),
+		Handler:           apiServer.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16 << 10,
@@ -88,7 +96,7 @@ func run() error {
 		}
 	}()
 
-	slog.Info("Home Server Monitor agent started", "address", cfg.ListenAddress, "systemInterval", cfg.SystemInterval, "dockerInterval", cfg.DockerInterval, "historyInterval", cfg.HistoryInterval, "retention", cfg.Retention)
+	slog.Info("Home Server Monitor agent started", "address", cfg.ListenAddress, "systemInterval", cfg.SystemInterval, "dockerInterval", cfg.DockerInterval, "historyInterval", cfg.HistoryInterval, "retention", cfg.Retention, "dockerControl", cfg.DockerControl && docker != nil)
 	err = server.ListenAndServe()
 	stop()
 	<-shutdownDone

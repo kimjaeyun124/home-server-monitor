@@ -89,8 +89,70 @@ npm run tauri build
 - 주소: `https://`로 시작하는 Tailscale Serve MagicDNS 주소
 - 포트: HTTP 직결 연결에만 사용. HTTPS 기본 포트는 443
 - 토큰: `/etc/home-server-monitor/agent.env`에 저장한 값
+- 터미널 (SSH) 사용자 · 포트: 서버 터미널과 재시동을 쓸 때만 입력합니다(비워 두면 터미널 · 재시동 기능만 꺼짐). 자세한 준비는 [7. 터미널과 서버 전원](#7-터미널과-서버-전원-ssh)을 참고하세요.
+
+- 링크 주소(선택): 설정 → 서버 → ‘Docker 링크’. Docker 화면에서 컨테이너의 웹 포트를 누르면 이 주소로 브라우저가 열립니다. 비워 두면 **Tailscale 주소가 기본**입니다(서버 주소나 SSH 호스트가 `*.ts.net` · `100.x` 주소일 때). 이 Mac에서 Tailscale이 켜져 있어야 접속됩니다.
 
 macOS 알림은 처음 알림을 보낼 때 시스템 권한을 요청합니다. 토큰은 이 Mac의 Keychain에 저장됩니다.
+
+컨테이너 링크가 Tailscale로 열리려면 컨테이너 포트가 서버의 Tailscale 주소에서 접속 가능해야 합니다. Docker는 `-p 8080:80`처럼 게시하면 모든 주소(0.0.0.0)에 열므로 Tailscale 주소로도 접속됩니다. `-p 127.0.0.1:8080:80`으로 게시한 포트는 서버 안에서만 열려 있어 앱이 링크를 만들지 않으며, Tailscale 주소에만 열고 싶다면 `-p 100.x.y.z:8080:80`처럼 서버의 Tailscale IP에 묶어 게시하세요(앱은 그 IP로 링크를 만듭니다). 호스트 네트워크(`--network host`) 컨테이너는 포트 매핑을 알 수 없어 링크를 만들지 못합니다.
+
+## 6. 컨테이너 제어 (선택)
+
+기본은 꺼짐(읽기 전용)입니다. Docker 화면에서 컨테이너를 시작·종료·재시작하려면 **프록시와 에이전트 양쪽**을 모두 켜야 합니다. 먼저 컨테이너 제어와 포트 표시를 지원하는 새 실행 파일 두 개를 `/usr/local/bin/`에 복사하세요.
+
+```sh
+# 1) Docker 프록시: start · stop · restart POST만 추가로 전달합니다.
+sudo systemctl edit home-server-monitor-docker-proxy.service
+#    열린 편집기에 다음 두 줄을 넣고 저장합니다.
+#    [Service]
+#    Environment=HSM_DOCKER_PROXY_ALLOW_CONTROL=true
+
+# 2) 에이전트: /etc/home-server-monitor/agent.env 끝에 한 줄을 추가합니다.
+echo 'HSM_DOCKER_CONTROL=true' | sudo tee -a /etc/home-server-monitor/agent.env
+
+# 3) 두 서비스를 다시 시작합니다.
+sudo systemctl restart home-server-monitor-docker-proxy.service home-server-monitor-agent.service
+```
+
+- 허용되는 것은 컨테이너 시작 · 종료 · 재시작뿐이며, 삭제 · 생성 · exec · 이미지 작업은 어느 설정에서도 허용하지 않습니다.
+- 켜면 에이전트 토큰을 가진 사람이 서비스를 멈출 수 있습니다. 토큰을 안전하게 관리하고 Tailscale ACL로 접속 범위를 제한하세요. 에이전트는 현재 목록에 있는 컨테이너에만 요청하고, 컨테이너별 동시 작업 1건과 분당 30회 제한을 둡니다.
+- 앱의 Docker 화면에 `docker.controlEnabled`가 `true`로 오면 행마다 시작 · 종료 · 재시작 단추가 나타납니다. 한쪽만 켜면 단추를 누를 때 어느 쪽이 꺼져 있는지 알려 줍니다.
+
+## 7. 터미널과 서버 전원 (SSH)
+
+터미널 · 재시동 · 전원 끄기는 에이전트를 거치지 않고 **Mac이 서버의 SSH에 직접 접속**합니다(Tailscale을 쓰면 같은 MagicDNS 이름으로 접속됩니다). 서버에는 추가로 설치할 것이 없고, 앱은 SSH 비밀번호를 저장하거나 입력받지 않습니다.
+
+1. Mac에서 서버에 **키로 로그인**할 수 있어야 합니다. 터미널에서 `ssh kim@192.168.0.10`이 비밀번호 없이(또는 ssh-agent로) 들어가지는지 먼저 확인하세요. 앱은 같은 `~/.ssh/config`와 ssh-agent를 씁니다.
+2. 앱의 서버 추가 시트 또는 설정 → 서버 → ‘터미널 (SSH)’에 사용자와 포트(기본 22)를 입력합니다. 서버 주소와 SSH 호스트가 다르면 ‘SSH 호스트’를 따로 지정합니다.
+3. 처음 접속하는 서버는 호스트 키를 확인해야 합니다. 터미널(Terminal · Ghostty 또는 앱 안의 패널)을 열면 `Are you sure you want to continue connecting` 질문이 터미널 안에 나타나므로 지문을 확인하고 `yes`를 입력하세요. 재시동 · 전원 끄기는 이 확인이 끝난 서버에서만 동작합니다(묻지 않고 실패하며, 앱이 그 이유를 안내합니다).
+4. **컨테이너 셸**(`docker exec`)을 쓰려면 SSH 사용자가 `docker` 그룹에 속해야 합니다. 그렇지 않다면 설정 → 서버 → ‘Docker 명령’에 `sudo docker`를 넣으세요(sudo 비밀번호는 터미널 안에서 직접 입력합니다).
+5. **재시동 · 전원 끄기**는 서버에 비밀번호 없는 sudo 규칙이 있어야 합니다. 그 명령만 허용하는 규칙을 권장합니다(`command -v systemctl`로 경로를 확인하세요).
+
+```sh
+sudo visudo -f /etc/sudoers.d/home-server-monitor-power
+# 사용자 이름은 앱에 입력한 SSH 사용자로 바꿉니다.
+kim ALL=(root) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff
+```
+
+- 실행하는 명령은 설정 → 메뉴 막대 → ‘재시동 · 종료’에서 바꿀 수 있습니다(기본 `sudo -n systemctl reboot`, `sudo -n systemctl poweroff`). 재시동 · 종료 명령어가 들어 있고 셸 문법이 없는 명령만 저장됩니다.
+- **컨테이너 포트(구버전 에이전트 한정)**: 6장의 새 에이전트로 업데이트하면 포트가 자동으로 표시됩니다. 업데이트 전에는 Docker 화면의 ‘SSH로 포트 가져오기’(또는 설정 → 서버 → ‘포트를 SSH로 조회’)를 켜면 앱이 같은 SSH 설정으로 읽기 전용 `docker ps`를 실행해 포트를 보여 줍니다. 이를 쓰려면 SSH 사용자가 비밀번호 없이 `docker ps`를 실행할 수 있어야 합니다: `docker` 그룹에 넣거나, ‘Docker 명령’을 `sudo -n docker`로 바꾸고 그 명령만 허용합니다(`command -v docker`로 경로 확인).
+
+```sh
+sudo visudo -f /etc/sudoers.d/home-server-monitor-ports
+kim ALL=(root) NOPASSWD: /usr/bin/docker ps *
+```
+
+- **Docker 명령 입력줄(선택)**: 설정 → 서버 → ‘Docker 명령 허용’을 켜면(또는 Docker 화면 아래 입력줄을 처음 눌러 켜면) 앱이 같은 SSH 설정으로 입력한 `docker` 명령을 서버에서 실행합니다. SSH 사용자는 비밀번호 없이 docker를 실행할 수 있어야 합니다. `docker` 그룹에 넣는 것이 가장 간단하고(그 사용자는 서버를 폭넓게 제어할 수 있으니 주의), ‘Docker 명령’을 `sudo -n docker`로 바꿨다면 sudoers에서 쓸 하위 명령을 허용해야 합니다(모든 명령을 허용하려면 `kim ALL=(root) NOPASSWD: /usr/bin/docker *`). 서버의 `sh`(dash · bash 등 POSIX 셸)와 `kill` · `read`가 필요하고, 에이전트 · Docker 프록시와 무관하게 SSH로만 동작합니다. 읽기 명령은 바로, 변경 명령은 확인 뒤에, 지우거나 실행하는 명령은 확인과 “실행” 입력 뒤에 실행하며 `docker login`은 막혀 있습니다.
+- **Docker 정리(컨테이너 · 이미지 · 볼륨 삭제, 선택)**: 설정 → 서버 → ‘Docker 정리 허용’을 켜면(또는 Docker 화면의 정리 단추를 처음 눌러 켜면) 앱이 같은 SSH 설정으로 `docker ps -a` · `docker images` · `docker volume ls` · `docker system df -v`를 한 번에 읽고, 사용자가 고른 항목만 `docker rm` · `docker rmi` · `docker volume rm`으로 지웁니다. SSH 사용자가 비밀번호 없이 이 명령들을 실행할 수 있어야 합니다. `docker` 그룹에 넣는 것이 가장 간단하고, ‘Docker 명령’을 `sudo -n docker`로 바꿨다면 필요한 하위 명령만 허용합니다(`command -v docker`로 경로 확인). 이 기능은 에이전트 · Docker 프록시와 무관하게 SSH로만 동작하며, 에이전트 업데이트가 필요 없습니다.
+
+```sh
+sudo visudo -f /etc/sudoers.d/home-server-monitor-cleanup
+kim ALL=(root) NOPASSWD: /usr/bin/docker ps *, /usr/bin/docker images *, /usr/bin/docker volume ls *, /usr/bin/docker system df *, /usr/bin/docker rm *, /usr/bin/docker rmi *, /usr/bin/docker volume rm *
+```
+
+- **전원 끄기는 서버를 다시 켜는 방법이 앱에 없습니다.** 서버의 전원 버튼을 직접 누르거나 Wake-on-LAN 같은 별도 수단이 필요하며, 앱은 서버가 다시 켜지면 자동으로 다시 연결합니다. 그래서 서버 이름을 입력해야 실행됩니다.
+- 터미널은 기본적으로 맥의 Terminal 새 창에서 열립니다. 설정 → 터미널에서 Ghostty 또는 ‘이 앱 안의 패널’로 바꿀 수 있습니다. 앱 안의 패널은 서버를 선택해도 자동으로 열리지 않으며(설정에서 켤 수 있음), 열 때 서버로 SSH 접속이 시작됩니다.
 
 ## 환경 변수
 
@@ -105,5 +167,7 @@ macOS 알림은 처음 알림을 보낼 때 시스템 권한을 요청합니다.
 | `HSM_HISTORY_INTERVAL` | `10s` | SQLite 기록 간격 (`5s`~`10m`) |
 | `HSM_RETENTION_DAYS` | `7` | 보존 기간 (`1`~`365`일) |
 | `HSM_ALLOWED_ORIGINS` | Tauri 기본 목록 | 쉼표 구분 CORS 허용 Origin 목록 |
+| `HSM_DOCKER_CONTROL` | `false` | 컨테이너 시작 · 종료 · 재시작 API 허용 (`true`/`false`, 잘못된 값이면 시작 실패) |
+| `HSM_DOCKER_PROXY_ALLOW_CONTROL` | `false` | **Docker 프록시 서비스 전용.** 컨테이너 start · stop · restart POST 전달 허용 |
 
 실서버 검증은 Linux 장비와 Docker 데몬에 서비스를 설치한 후 진행해야 합니다. 개발 Mac에서 확인한 Go 빌드는 Ubuntu 시스템 센서나 Docker 소켓의 실동작 검증을 대신하지 않습니다.

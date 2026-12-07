@@ -1,0 +1,113 @@
+/* ============ Docker 명령 입력줄 (Docker 화면 아래) ============ */
+/* 터미널 패널과 같은 자리(스크롤 영역 아래)에 붙는 한 줄 입력과, 위로 펼쳐지는 출력 패널. 스크롤 영역 밖이라 목록의 스크롤 위치에 영향이 없습니다. */
+
+.console { position: relative; display: flex; flex: none; flex-direction: column; border-top: 1px solid var(--sep); background: var(--win-bg); }
+
+.console-bar { display: flex; align-items: center; gap: 8px; height: 42px; padding: 0 12px 0 16px; }
+.console:focus-within > .console-bar { box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+.console-prompt { display: flex; flex: none; align-items: center; gap: 6px; color: var(--secondary); font-family: var(--font-mono); font-size: 12px; }
+.console-input {
+  flex: 1; min-width: 0; height: 28px; padding: 0; border: 0; outline: none; background: transparent;
+  color: var(--label); font-family: var(--font-mono); font-size: 13px;
+}
+.console-input::placeholder { font-family: var(--font-ui); font-size: 12px; }
+.console-input:disabled { opacity: 0.5; }
+/* 포커스는 입력줄 위쪽의 강조선으로 보여 주므로 입력칸에 테두리를 따로 두르지 않습니다(전역 :focus-visible 테두리보다 우선합니다). */
+.console-input:focus-visible, .console-filter input:focus-visible { outline: none; }
+.console-filter:focus-within { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent); }
+
+.console-pill { display: inline-flex; flex: none; align-items: center; gap: 6px; height: 20px; padding: 0 9px; border-radius: 10px; background: var(--fill); color: var(--secondary); font-size: 11px; white-space: nowrap; }
+.console-pill-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tertiary); }
+.console-pill.is-read .console-pill-dot { background: var(--green); }
+.console-pill.is-change .console-pill-dot { background: var(--orange); }
+.console-pill.is-destructive { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--danger); }
+.console-pill.is-destructive .console-pill-dot { background: var(--red); }
+
+.console-icon-btn {
+  display: flex; flex: none; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0;
+  border: 0; border-radius: 6px; background: transparent; color: var(--secondary);
+}
+.console-icon-btn:hover { background: var(--fill); color: var(--label); }
+.console-run {
+  display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 5px; min-width: 58px; height: 26px; padding: 0 12px;
+  border: 1px solid var(--btn-border); border-radius: 6px; background: var(--btn); color: var(--label); font-size: 12px;
+}
+.console-run:disabled { opacity: 0.45; }
+.console-run.is-ready { border-color: transparent; background: var(--accent-fill); color: #fff; }
+.console-run.is-ready:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-fill) 88%, #000); }
+.console-run.is-stop { border-color: transparent; background: var(--red); color: #fff; }
+.console-run.is-stop:disabled { opacity: 0.6; }
+
+.console-reopen { display: inline-flex; flex: none; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border: 0; border-radius: 6px; background: var(--fill); color: var(--secondary); font-size: 11px; white-space: nowrap; }
+.console-reopen:hover { color: var(--label); }
+.console-dot { display: block; width: 6px; height: 6px; border-radius: 50%; background: var(--tertiary); }
+.console-state { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 14px; color: var(--secondary); }
+.console-state.is-ok { color: var(--ok); }
+.console-state.is-fail { color: var(--orange); }
+
+/* 꺼져 있을 때: 눌러서 켜는 한 줄 */
+.console.is-off { background: transparent; }
+.console-off-bar { display: flex; align-items: center; gap: 9px; width: 100%; height: 38px; padding: 0 16px; border: 0; background: transparent; color: var(--secondary); text-align: left; }
+.console-off-bar:hover { background: var(--fill); color: var(--label); }
+.console-off-title { color: var(--label); font-weight: 500; }
+.console-off-hint { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 출력 패널 */
+.console-output { display: flex; flex: none; flex-direction: column; min-height: 0; border-bottom: 1px solid var(--sep); background: var(--term-bg); }
+.console-grip { position: relative; display: flex; flex: none; align-items: center; justify-content: center; height: 5px; cursor: row-resize; touch-action: none; }
+.console-grip::before { position: absolute; inset: -4px 0; content: ""; }
+.console-grip > span { width: 36px; height: 3px; border-radius: 2px; background: var(--sep); }
+.console-grip:hover > span, .console-grip:focus-visible > span { background: var(--tertiary); }
+
+.console-out-head { display: flex; flex: none; align-items: center; gap: 8px; height: 30px; padding: 0 8px 0 16px; border-bottom: 1px solid var(--grid); }
+.console-cmd { min-width: 0; max-width: 46%; overflow: hidden; color: var(--label); font-family: var(--font-mono); font-size: 12px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; -webkit-user-select: text; user-select: text; }
+.console-meta { flex: none; color: var(--secondary); font-size: 11px; white-space: nowrap; }
+.console-filter { display: flex; flex: 0 1 150px; align-items: center; gap: 5px; min-width: 70px; height: 22px; padding: 0 7px; border-radius: 5px; background: var(--fill); color: var(--secondary); }
+.console-filter input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--label); font-size: 11px; }
+.console-tool {
+  display: flex; flex: none; align-items: center; justify-content: center; gap: 4px; height: 22px; min-width: 24px; padding: 0 6px;
+  border: 0; border-radius: 5px; background: transparent; color: var(--secondary); font-size: 11px;
+}
+.console-tool:hover:not(:disabled) { background: var(--fill); color: var(--label); }
+.console-tool:disabled { opacity: 0.4; }
+.console-tool.is-on { background: var(--seg-bg); color: var(--label); }
+
+.console-out-body {
+  flex: 1; min-height: 0; padding: 8px 0 8px 16px; overflow: auto; overscroll-behavior: contain;
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.55; -webkit-user-select: text; user-select: text;
+  scrollbar-width: thin; scrollbar-color: var(--tertiary) transparent;
+}
+.console-out-body::-webkit-scrollbar { width: 8px; height: 8px; }
+.console-out-body::-webkit-scrollbar-thumb { border-radius: 4px; background: var(--tertiary); }
+.console-line { width: max-content; min-width: 100%; padding-right: 16px; white-space: pre; }
+.console-out-body.is-wrap .console-line { width: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.console-line.is-err { color: var(--danger); }
+.console-more { display: block; margin: 0 0 6px; padding: 0; border: 0; background: transparent; color: var(--accent-text); font-family: var(--font-ui); font-size: 11px; }
+.console-more:hover { text-decoration: underline; }
+.console-dropped, .console-empty { color: var(--secondary); font-family: var(--font-ui); font-size: 11px; }
+.console-empty { padding: 4px 0; }
+.console-note { display: flex; flex: none; align-items: flex-start; gap: 7px; padding: 6px 16px; border-top: 1px solid var(--grid); background: color-mix(in srgb, var(--orange) 10%, var(--term-bg)); color: var(--warn-text); font-size: 12px; line-height: 1.45; -webkit-user-select: text; user-select: text; }
+.console-note svg { flex: none; margin-top: 2px; }
+
+/* 자동 완성 후보 */
+.console-cands { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 16px 0; }
+.console-cand { height: 22px; padding: 0 8px; border: 0; border-radius: 5px; background: var(--fill); color: var(--label); font-family: var(--font-mono); font-size: 11px; }
+.console-cand:hover { background: var(--seg-bg); }
+.console-cand.is-active { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent-text); }
+
+/* 확인 */
+.console-confirm {
+  display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px 10px 16px;
+  border-bottom: 1px solid var(--sep); background: color-mix(in srgb, var(--orange) 9%, var(--win-bg));
+}
+.console-confirm.is-destructive { background: color-mix(in srgb, var(--red) 8%, var(--win-bg)); }
+.console-confirm-icon { flex: none; margin-top: 2px; color: var(--orange); }
+.console-confirm.is-destructive .console-confirm-icon { color: var(--red); }
+.console-confirm-text { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; font-size: 12px; -webkit-user-select: text; user-select: text; }
+.console-confirm-cmd { margin-left: 4px; padding: 1px 6px; border-radius: 4px; background: var(--fill); font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+.console-confirm-note { color: var(--secondary); font-size: 11px; }
+.console-typed { display: flex; align-items: center; gap: 8px; color: var(--secondary); font-size: 11px; }
+.console-typed strong { color: var(--label); }
+.console-typed input { width: 100px; height: 24px; padding: 0 8px; border: 1px solid var(--btn-border); border-radius: 6px; outline: none; background: var(--btn); font-size: 12px; text-align: center; }
+.console-typed input:focus { border-color: var(--accent); }
+.console-confirm-actions { display: flex; flex: none; gap: 6px; }

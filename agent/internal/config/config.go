@@ -11,10 +11,12 @@ import (
 )
 
 type Config struct {
-	ListenAddress   string
-	Token           string
-	DatabasePath    string
-	DockerHost      string
+	ListenAddress string
+	Token         string
+	DatabasePath  string
+	DockerHost    string
+	// DockerControl이 true일 때만 컨테이너 시작 · 종료 · 재시작 요청을 받습니다(기본 꺼짐).
+	DockerControl   bool
 	SystemInterval  time.Duration
 	DockerInterval  time.Duration
 	HistoryInterval time.Duration
@@ -52,6 +54,11 @@ func Load() (Config, error) {
 		AllowedOrigins:  defaultAllowedOrigins(),
 	}
 	var err error
+	if raw := strings.TrimSpace(os.Getenv("HSM_DOCKER_CONTROL")); raw != "" {
+		if config.DockerControl, err = strconv.ParseBool(raw); err != nil {
+			return Config{}, fmt.Errorf("HSM_DOCKER_CONTROL은 true 또는 false여야 합니다")
+		}
+	}
 	if config.SystemInterval, err = durationFromEnv("HSM_SYSTEM_INTERVAL", config.SystemInterval, 500*time.Millisecond, 30*time.Second); err != nil {
 		return Config{}, err
 	}
