@@ -25,6 +25,7 @@ interface ToolbarProps {
   power?: { busy: boolean; onOpen: (anchor: DOMRect) => void };
   /** Docker 정리(컨테이너 · 이미지 · 볼륨 삭제) 단추. Docker 화면에서만 */
   cleanup?: { onOpen: () => void };
+  onOpenTunnel?: () => void;
 }
 
 export function Segmented({ options, value, onChange, label, dense = false, trailing }: { options: RangeOption[]; value: string; onChange: (value: string) => void; label: string; dense?: boolean; trailing?: (option: RangeOption) => ReactNode }) {
@@ -33,7 +34,7 @@ export function Segmented({ options, value, onChange, label, dense = false, trai
   </div>;
 }
 
-export function Toolbar({ title, subtitle, rail, onExpandSidebar, onOpenSettings, onBack, backLabel, search, ranges, paused, onTogglePause, showPause, terminal, power, cleanup }: ToolbarProps) {
+export function Toolbar({ title, subtitle, rail, onExpandSidebar, onOpenSettings, onBack, backLabel, search, ranges, paused, onTogglePause, showPause, terminal, power, cleanup, onOpenTunnel }: ToolbarProps) {
   return <header className={`toolbar ${rail ? "has-rail" : ""}`} data-tauri-drag-region>
     {rail && <button className="icon-btn toolbar-expand" aria-label="사이드바 펼치기" title="사이드바 펼치기" onClick={onExpandSidebar}><Icon name="sidebar-expand" size={17}/></button>}
     {onBack && <button className="icon-btn toolbar-back" aria-label={backLabel ?? "뒤로"} onClick={onBack}><Icon name="back" size={12}/></button>}
@@ -42,6 +43,7 @@ export function Toolbar({ title, subtitle, rail, onExpandSidebar, onOpenSettings
       <div className="toolbar-sub" data-tauri-drag-region>{subtitle}</div>
     </div>
     <div className="toolbar-spacer" data-tauri-drag-region/>
+    {onOpenTunnel && <button className="icon-btn" aria-label="Cloudflare 모니터링 터널 열기" title="Cloudflare 모니터링 터널 열기" onClick={onOpenTunnel}><Icon name="cloud" size={17}/></button>}
     {search && <label className="search-field">
       <Icon name="search" size={13}/>
       <input aria-label="컨테이너 검색" placeholder="컨테이너 검색" value={search.value} onChange={(event) => search.onChange(event.target.value)}/>

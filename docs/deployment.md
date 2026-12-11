@@ -106,6 +106,16 @@ sudo tailscale serve status
 
 macOS 앱의 서버 주소에는 출력된 MagicDNS 이름의 HTTPS URL을 입력합니다. 예: `https://g10.example-tailnet.ts.net`. HTTPS 주소는 기본 포트 443을 쓰므로 앱의 HTTP 포트 설정값을 붙이지 않습니다. tailnet ACL로 접속 가능한 사용자와 기기를 제한하고 `tailscale funnel`이나 공유기 포트 포워딩은 사용하지 마세요.
 
+### Cloudflare Tunnel로 연결
+
+1. 서버의 에이전트를 `127.0.0.1:8787`에서 HTTP로 실행합니다. Cloudflare Tunnel의 **Published application**에 SSH 도메인(예: `ssh.example.net`)을 만들고 서비스는 `ssh://localhost:22`로 지정합니다. 같은 도메인을 Cloudflare Access의 self-hosted 앱으로 보호하고 허용할 사용자만 등록합니다. [Cloudflare SSH 설정](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/use-cases/ssh/ssh-cloudflared-authentication/)
+2. 서버의 SSH에서 일반 사용자 계정에 비밀번호 인증을 허용합니다. 해당 계정에 `AuthenticationMethods password`와 `PasswordAuthentication yes`를 적용하면 서버도 비밀번호를 요구합니다. 모니터링은 SSH 로컬 포워딩이 필요하므로 `AllowTcpForwarding local`과 `PermitOpen 127.0.0.1:8787`을 해당 계정에 적용할 수 있습니다. 변경 전 `sudo sshd -t`로 확인합니다.
+3. Mac에서 `cloudflared`를 설치합니다. Homebrew에서는 `brew install cloudflared`를 실행합니다.
+4. 맥 앱에서 **서버 추가 → 연결 방식 → Cloudflare Tunnel**을 고르고 SSH 도메인, 서버 계정 이름, Go 에이전트 토큰을 입력합니다. Mac 로컬 포트는 서버마다 하나씩 지정합니다.
+5. **터널 열기**를 눌러 Cloudflare Access 로그인 화면이 열리면 인증하고, macOS 터미널에 서버 계정 **SSH 비밀번호**를 입력합니다. 연결 메시지가 보이면 앱에서 **연결 테스트 → 추가**를 누릅니다. 모니터링 중에는 그 터미널 창을 열어 둡니다. 다시 열려면 앱 상단의 구름 아이콘을 누릅니다.
+
+호스트 터미널은 앱 상단에서, 컨테이너 셸은 Docker 목록이나 상세 화면에서 엽니다. 새 세션마다 SSH 비밀번호를 입력합니다. 컨테이너는 실행 중이어야 하며 서버의 SSH 사용자가 `docker exec`를 실행할 권한이 필요합니다. VM이나 LXC별로 접근하려면 해당 게스트의 SSH 경로와 에이전트를 별도 서버로 등록합니다.
+
 ## 5. macOS 앱 빌드와 등록
 
 macOS에서 다음 명령을 실행합니다.

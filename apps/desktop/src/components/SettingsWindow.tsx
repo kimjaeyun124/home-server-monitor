@@ -2,7 +2,7 @@ import { createElement, useCallback, useEffect, useRef, useState } from "react";
 import "./cloudflare-dns.js";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
-import { deleteServerCredential, loadConfig, persistConfig } from "../native";
+import { deleteServerCredential, loadConfig, openCloudflareMonitor, persistConfig } from "../native";
 import type { AlertSettings, AppConfig, MenuBarItemId, MenuBarSettings, ServerProfile } from "../types";
 import { DEFAULT_REBOOT_COMMAND, DEFAULT_SHUTDOWN_COMMAND, DEFAULT_TERMINAL_FONT, defaultConfig, MENU_BAR_ITEMS, TERMINAL_APP_NAMES, TERMINAL_PANEL, withMenuBarDefaults, withTerminalDefaults } from "../types";
 import type { TerminalSettings } from "../types";
@@ -72,12 +72,13 @@ function ServerSettings({ server, config, onChange, onRemove, onError }: { serve
     <Row label="메뉴 막대에 표시"><Switch label={`${server.name} 메뉴 막대에 표시`} checked={server.showsInMenuBar !== false} onChange={(checked) => onChange({ ...server, showsInMenuBar: checked })}/></Row>
     <Row label="서버 삭제"><button type="button" className={`btn btn-sm ${confirming ? "btn-danger" : ""}`} onClick={ask}>{confirming ? "한 번 더 누르면 삭제" : "삭제…"}</button></Row>
   </Group>
-  <Group title="SSH" note="터미널과 서버 재시동은 이 설정으로 접속합니다. 키 인증은 ~/.ssh/config와 ssh-agent를 그대로 쓰며 비밀번호는 저장하지 않습니다. 사용자를 비우면 터미널 · 재시동과 아래 Docker 기능이 꺼집니다.">
+  <Group title="SSH" note={server.cloudflareSshHost ? "Cloudflare 터널과 새 터미널에서 서버 계정 비밀번호를 입력합니다." : "터미널과 서버 재시동은 이 설정으로 접속합니다. 키 인증은 ~/.ssh/config와 ssh-agent를 그대로 쓰며 비밀번호는 저장하지 않습니다. 사용자를 비우면 터미널 · 재시동과 아래 Docker 기능이 꺼집니다."}>
     <Row label="사용자" htmlFor={`ssh-user-${server.id}`} align="field"><CommitInput id={`ssh-user-${server.id}`} value={server.sshUser ?? ""} placeholder="예: kim" onCommit={(value) => {
       const user = value.trim();
       if (user && !validSshUser(user)) { onError("SSH 사용자 이름에는 영문, 숫자, ., _, -만 쓸 수 있습니다."); return; }
       setSsh({ sshUser: user || undefined });
     }}/></Row>
+    {server.cloudflareSshHost ? <Row label="Cloudflare Tunnel"><button type="button" className="btn btn-sm" title={server.cloudflareSshHost} onClick={() => void openCloudflareMonitor(server).catch(cause => onError(String(cause)))}>터널 열기</button></Row> : <>
     <Row label="SSH 포트" htmlFor={`ssh-port-${server.id}`} align="field"><CommitInput id={`ssh-port-${server.id}`} value={server.sshPort ?? 22} onCommit={(value) => {
       const port = parseSshPort(value);
       if (port === null) { onError("SSH 포트는 1–65535 사이여야 합니다."); return; }
@@ -88,16 +89,18 @@ function ServerSettings({ server, config, onChange, onRemove, onError }: { serve
       if (host && !validSshHost(host)) { onError("SSH 호스트는 호스트 이름이나 IP 주소여야 합니다."); return; }
       setSsh({ sshHost: host || undefined });
     }}/></Row>
+    </>}
   </Group>
-  <Group title="Docker" note="SSH로 서버의 docker 명령을 쓰는 기능입니다. ‘정리’와 ‘명령’은 서버마다 직접 켜야 하며 기본은 꺼짐입니다. 링크 주소는 웹 포트를 누를 때 열 주소이고, 비우면 Tailscale 주소를 씁니다.">
+  <Group title="Docker" note={server.cloudflareSshHost ? "Docker 목록에서 실행 중인 컨테이너의 터미널을 바로 열 수 있습니다." : "SSH로 서버의 docker 명령을 쓰는 기능입니다. ‘정리’와 ‘명령’은 서버마다 직접 켜야 하며 기본은 꺼짐입니다. 링크 주소는 웹 포트를 누를 때 열 주소이고, 비우면 Tailscale 주소를 씁니다."}>
     <Row label="Docker 명령" htmlFor={`docker-cmd-${server.id}`} align="field"><CommitInput id={`docker-cmd-${server.id}`} value={server.dockerCommand ?? ""} placeholder="docker (예: sudo docker)" onCommit={(value) => {
       const command = value.trim();
       if (command && !validCommandLine(command)) { onError("Docker 명령에는 영문, 숫자와 / . = + - 만 쓸 수 있습니다(예: sudo docker)."); return; }
       setSsh({ dockerCommand: command || undefined });
     }}/></Row>
-    <Row label="포트를 SSH로 조회"><Switch label={`${server.name} 포트를 SSH로 조회`} checked={server.sshPorts === true} onChange={(checked) => setSsh({ sshPorts: checked || undefined })}/></Row>
+    {!server.cloudflareSshHost && <><Row label="포트를 SSH로 조회"><Switch label={`${server.name} 포트를 SSH로 조회`} checked={server.sshPorts === true} onChange={(checked) => setSsh({ sshPorts: checked || undefined })}/></Row>
     <Row label="Docker 정리 허용"><Switch label={`${server.name} Docker 정리 허용`} checked={server.dockerCleanup === true} onChange={(checked) => setSsh({ dockerCleanup: checked || undefined })}/></Row>
     <Row label="Docker 명령 허용"><Switch label={`${server.name} Docker 명령 허용`} checked={server.dockerConsole === true} onChange={(checked) => setSsh({ dockerConsole: checked || undefined })}/></Row>
+    </>}
     <Row label="링크 주소" htmlFor={`link-host-${server.id}`} align="field"><CommitInput id={`link-host-${server.id}`} value={server.linkHost ?? ""} placeholder={autoLink ? `자동: ${autoLink.host}` : "호스트 이름이나 IP 주소"} onCommit={(value) => {
       const host = value.trim();
       if (host && !validLinkHost(host)) { onError("링크 주소는 호스트 이름이나 IP 주소여야 합니다(http://, 포트, 경로 없이)."); return; }

@@ -2,9 +2,9 @@
 //!
 //! 사용자·호스트·포트·명령은 모두 로컬 셸을 거치지 않고 argv로만 전달하며, 옵션으로 해석될 수 있는
 //! 값(`-`로 시작)과 셸 메타문자는 여기서 걸러 냅니다. 인증은 `~/.ssh/config`와 ssh-agent를 그대로
-//! 따르고 비밀번호는 앱이 다루지 않습니다.
+//! 따릅니다. Cloudflare 방식은 별도의 SSH 비밀번호 인증 옵션을 사용합니다.
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::{net::{Ipv4Addr, Ipv6Addr}, path::Path};
 
 use serde_json::Value;
 
@@ -18,6 +18,38 @@ pub const DEFAULT_SHUTDOWN_COMMAND: &str = "sudo -n systemctl poweroff";
 
 /// 컨테이너 안에서 bash가 있으면 bash, 없으면 sh를 엽니다. 고정 문자열이라 사용자 입력이 섞이지 않습니다.
 const CONTAINER_SHELL: &str = "command -v bash >/dev/null 2>&1 && exec bash || exec sh";
+const CLOUDFLARED_PATHS: [&str; 3] = ["/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared", "/opt/local/bin/cloudflared"];
+
+pub fn valid_tunnel_host(host: &str) -> bool {
+    host.contains('.') && !host.ends_with('.') && host.parse::<Ipv4Addr>().is_err()
+        && !host.contains(|c| matches!(c, ':' | '_' | '%')) && valid_host(host)
+}
+
+fn tunnel_host(profile: &ServerProfile) -> Result<Option<&str>, String> {
+    match profile.extra.get("cloudflareSshHost") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(host)) if valid_tunnel_host(host) => Ok(Some(host)),
+        _ => Err("Cloudflare Tunnel의 SSH 도메인 이름을 확인해 주세요.".into()),
+    }
+}
+
+pub fn tunnel_local_port(profile: &ServerProfile) -> Result<Option<u16>, String> {
+    if tunnel_host(profile)?.is_none() { return Ok(None); }
+    let url = url::Url::parse(&profile.base_url).map_err(|_| "터널 주소를 확인해 주세요.")?;
+    let port = url.port().filter(|port| *port >= 1024).ok_or("Mac 로컬 포트는 1024–65535를 사용해 주세요.")?;
+    if profile.base_url != format!("http://127.0.0.1:{port}") { return Err("Cloudflare Tunnel 모니터링 주소는 Mac의 127.0.0.1이어야 합니다.".into()); }
+    if text(profile, "sshUser").is_none_or(|user| !valid_user(user)) { return Err("Cloudflare Tunnel에 사용할 SSH 사용자를 입력해 주세요.".into()); }
+    tunnel_agent_port(profile)?;
+    Ok(Some(port))
+}
+
+fn tunnel_agent_port(profile: &ServerProfile) -> Result<u16, String> {
+    match profile.extra.get("cloudflareAgentPort") {
+        None | Some(Value::Null) => Ok(8787),
+        Some(value) => value.as_u64().and_then(|port| u16::try_from(port).ok()).filter(|port| *port > 0)
+            .ok_or_else(|| "서버의 Go 에이전트 포트를 확인해 주세요.".into()),
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SshTarget {
@@ -98,6 +130,13 @@ pub fn agent_host(profile: &ServerProfile) -> Option<String> {
 
 /// 프로필의 서버별 SSH 설정을 읽고 검증합니다. 사용자가 비어 있으면 터미널 · 전원 기능이 꺼진 서버입니다.
 pub fn target_for(profile: &ServerProfile) -> Result<SshTarget, String> {
+    if tunnel_host(profile)?.is_some() {
+        return Err("Cloudflare Tunnel에서는 비밀번호를 입력하는 터미널로 작업을 실행해 주세요.".into());
+    }
+    parse_target(profile)
+}
+
+fn parse_target(profile: &ServerProfile) -> Result<SshTarget, String> {
     let user = text(profile, "sshUser").ok_or_else(|| "이 서버의 SSH 사용자가 설정되지 않았습니다. 설정 → 서버에서 입력해 주세요.".to_string())?;
     if !valid_user(user) { return Err("SSH 사용자 이름 형식이 올바르지 않습니다.".to_string()); }
     let host = match text(profile, "sshHost") {
@@ -116,6 +155,7 @@ pub fn target_for(profile: &ServerProfile) -> Result<SshTarget, String> {
 
 /// 설정 저장 시 서버별 SSH 값이 올바른지 확인합니다(비어 있으면 기능을 끈 것으로 보고 통과).
 pub fn validate_profile_fields(profile: &ServerProfile) -> Result<(), String> {
+    tunnel_local_port(profile)?;
     if let Some(user) = text(profile, "sshUser") && !valid_user(user) { return Err("SSH 사용자 이름에는 영문, 숫자, ., _, -만 쓸 수 있습니다.".to_string()); }
     if let Some(host) = text(profile, "sshHost") && !valid_host(host) { return Err("SSH 호스트는 호스트 이름이나 IP 주소여야 합니다.".to_string()); }
     if let Some(value) = profile.extra.get("sshPort") && !value.is_null() && value.as_u64().and_then(|port| u16::try_from(port).ok()).is_none_or(|port| port == 0) {
@@ -123,6 +163,67 @@ pub fn validate_profile_fields(profile: &ServerProfile) -> Result<(), String> {
     }
     if let Some(command) = text(profile, "dockerCommand") && !valid_command_line(command) { return Err("Docker 실행 명령에는 영문, 숫자와 / . = + - 만 쓸 수 있습니다(예: sudo docker).".to_string()); }
     Ok(())
+}
+
+fn cloudflared() -> Result<&'static str, String> {
+    CLOUDFLARED_PATHS.into_iter().find(|path| Path::new(path).is_file())
+        .ok_or_else(|| "Mac에 cloudflared를 설치해 주세요. Homebrew에서는 brew install cloudflared로 설치할 수 있습니다.".into())
+}
+
+fn tunnel_args(proxy: &str, host: &str) -> Vec<String> {
+    // OpenSSH runs ProxyCommand through a shell. Both the binary and DNS name are checked before reaching here.
+    [
+        "-F", "/dev/null",
+        "-o", "BatchMode=no",
+        "-o", "ControlPath=none",
+        "-o", "PreferredAuthentications=password",
+        "-o", "PasswordAuthentication=yes",
+        "-o", "PubkeyAuthentication=no",
+        "-o", "KbdInteractiveAuthentication=no",
+        "-o", "GSSAPIAuthentication=no",
+        "-o", "HostbasedAuthentication=no",
+        "-o", "NumberOfPasswordPrompts=3",
+        "-o", "ServerAliveInterval=30",
+        "-o", "ServerAliveCountMax=3",
+        "-o",
+    ].into_iter().map(str::to_string).chain([format!("ProxyCommand=exec {proxy} access ssh --hostname {host}")]).collect()
+}
+
+pub fn interactive_shell(profile: &ServerProfile, container_id: Option<&str>) -> Result<(SshTarget, Vec<String>), String> {
+    let mut target = parse_target(profile)?;
+    if let Some(host) = tunnel_host(profile)? {
+        tunnel_local_port(profile)?;
+        target.host = host.to_string();
+        target.port = DEFAULT_PORT;
+        let mut args = tunnel_args(cloudflared()?, host);
+        if let Some(id) = container_id {
+            if !valid_container_id(id) { return Err("컨테이너 ID 형식이 올바르지 않습니다.".into()); }
+            args.push("-t".into());
+            args.extend(["--".into(), target.login(), container_command(&target, id)]);
+        } else {
+            args.extend(["--".into(), target.login()]);
+        }
+        return Ok((target, args));
+    }
+    let args = match container_id {
+        Some(id) => container_shell_args(&target, id)?,
+        None => host_shell_args(&target),
+    };
+    Ok((target, args))
+}
+
+pub fn monitor_tunnel(profile: &ServerProfile) -> Result<(u16, Vec<String>), String> {
+    let local = tunnel_local_port(profile)?.ok_or("Cloudflare Tunnel 방식의 서버가 아닙니다.")?;
+    let host = tunnel_host(profile)?.ok_or("Cloudflare Tunnel의 SSH 도메인이 필요합니다.")?;
+    let user = text(profile, "sshUser").ok_or("SSH 사용자를 입력해 주세요.")?;
+    let agent = tunnel_agent_port(profile)?;
+    let mut args = tunnel_args(cloudflared()?, host);
+    args.extend(["-N".into(), "-o".into(), "ExitOnForwardFailure=yes".into(),
+        "-o".into(), "PermitLocalCommand=yes".into(),
+        "-o".into(), "LocalCommand=/bin/echo '모니터링 터널이 연결되었습니다. 이 창을 열어 두세요.'".into(),
+        "-L".into(), format!("127.0.0.1:{local}:127.0.0.1:{agent}"),
+        "--".into(), format!("{user}@{host}")]);
+    Ok((local, args))
 }
 
 fn connection_args(target: &SshTarget, connect_timeout: u32) -> Vec<String> {
@@ -147,8 +248,12 @@ pub fn container_shell_args(target: &SshTarget, container_id: &str) -> Result<Ve
     let mut args = connection_args(target, 15);
     args.push("-t".to_string());
     args.extend(["--".to_string(), target.login()]);
-    args.push(format!("{} exec -it {} sh -c '{}'", target.docker_command, container_id, CONTAINER_SHELL));
+    args.push(container_command(target, container_id));
     Ok(args)
+}
+
+fn container_command(target: &SshTarget, id: &str) -> String {
+    format!("{} exec -it {} sh -c '{}'", target.docker_command, id, CONTAINER_SHELL)
 }
 
 /// 비밀번호 입력 없이(BatchMode) 원격 명령 하나를 실행하고 끝내는 ssh 인자. 터미널은 만들지 않습니다.

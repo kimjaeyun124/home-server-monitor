@@ -117,6 +117,7 @@ fn load_app_config(app: AppHandle) -> Result<AppConfig, String> { read_config(&a
 fn save_app_config(app: AppHandle, mut config: AppConfig) -> Result<(), String> {
     if config.servers.len() > 16 { return Err("등록 가능한 서버는 최대 16대입니다.".to_string()); }
     let mut ids = std::collections::HashSet::new();
+    let mut local_tunnel_ports = std::collections::HashSet::new();
     for server in &mut config.servers {
         if server.id.is_empty() || server.id.len() > 80 || !ids.insert(server.id.clone()) {
             return Err("서버 식별자가 비어 있거나 중복되었습니다.".to_string());
@@ -138,6 +139,9 @@ fn save_app_config(app: AppHandle, mut config: AppConfig) -> Result<(), String> 
             return Err("서버 주소는 사용자 정보가 없는 HTTP 또는 HTTPS URL이어야 합니다.".to_string());
         }
         ssh::validate_profile_fields(server)?;
+        if let Some(port) = ssh::tunnel_local_port(server)? && !local_tunnel_ports.insert(port) {
+            return Err("Cloudflare Tunnel의 Mac 로컬 포트는 서버마다 달라야 합니다.".into());
+        }
         links::validate_profile_fields(server)?;
         // 서버별 갱신 주기도 앱 기본값과 같은 범위(1–10초)로 제한합니다.
         if let Some(seconds) = server.extra.get("refreshIntervalSeconds").and_then(Value::as_f64) {
@@ -431,6 +435,7 @@ pub fn run() {
             links::open_container_link,
             external::terminal_apps,
             external::open_terminal_app,
+            external::open_cloudflare_monitor,
             terminal::terminal_open,
             terminal::terminal_write,
             terminal::terminal_resize,

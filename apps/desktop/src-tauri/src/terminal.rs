@@ -287,14 +287,10 @@ fn start_session<R: Runtime>(app: &AppHandle<R>, terminals: &Terminals, owner: &
 pub fn terminal_open(app: AppHandle, window: Window, state: State<'_, Terminals>, request: OpenRequest) -> Result<SessionView, String> {
     let config = read_config(&app)?;
     let profile = config.servers.iter().find(|server| server.id == request.server_id).ok_or_else(|| "서버를 찾지 못했습니다.".to_string())?;
-    let target = ssh::target_for(profile)?;
-    let (args, container_id) = match request.container_id.as_deref() {
-        Some(id) => (ssh::container_shell_args(&target, id)?, Some(id.to_string())),
-        None => (ssh::host_shell_args(&target), None),
-    };
+    let (target, args) = ssh::interactive_shell(profile, request.container_id.as_deref())?;
     let spec = SessionSpec {
         server_id: request.server_id,
-        container_id,
+        container_id: request.container_id,
         container_name: request.container_name.filter(|name| ssh::valid_container_name(name)),
         login: target.login(),
         host: target.host.clone(),

@@ -13,6 +13,8 @@ Ubuntu 홈서버의 시스템 및 Docker 상태를 macOS에서 확인하는 모�
 
 Ubuntu Server·Desktop 및 Proxmox VE 노드에 에이전트를 설치하고 맥북 앱의 **서버 추가**에서 연결할 수 있습니다. 같은 LAN에서는 에이전트의 HTTPS 주소를 사용합니다. [Linux 서버 설치와 맥 앱 연결](docs/deployment.md)
 
+외부 네트워크에서는 **서버 추가 → 연결 방식 → Cloudflare Tunnel**로 모니터링과 SSH에 연결할 수 있습니다. 새 터널과 터미널마다 서버 계정 비밀번호를 입력합니다. [Cloudflare Tunnel 설정](docs/deployment.md#cloudflare-tunnel로-연결)
+
 ### Proxmox 설치 전 맥에서 체험
 
 데모 배포 파일을 열고 **Proxmox 데모 시작.command**를 더블클릭합니다. 같은 폴더의 맥 앱이 열리면 사이드바에서 **Proxmox 데모**를 선택합니다. 실제 서버 등록이나 Proxmox 계정은 필요하지 않습니다. 소스에서 실행할 때는 `agent` 디렉터리에서 `go run ./cmd/proxmox-demo`를 실행한 뒤 맥 앱을 엽니다.

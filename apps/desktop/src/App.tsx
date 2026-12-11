@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
-import { loadConfig, persistConfig } from "./native";
+import { loadConfig, openCloudflareMonitor, persistConfig } from "./native";
 import type { AppConfig, ConnectionState, ContainerMetrics } from "./types";
 import { defaultConfig, TERMINAL_APP_NAMES, TERMINAL_PANEL, withMenuBarDefaults, withTerminalDefaults } from "./types";
 import { buildMenuBarLabel } from "./lib/menubar";
@@ -114,6 +114,7 @@ function MainWindow() {
   }, [rail]);
 
   const activeProfile = useMemo(() => config.servers.find((server) => server.id === config.activeServerId) ?? config.servers[0] ?? null, [config]);
+  const tunnelProfile = activeProfile?.cloudflareSshHost ? activeProfile : null;
   const refreshSeconds = activeProfile?.refreshIntervalSeconds ?? config.refreshIntervalSeconds;
   const monitor = useAgent(activeProfile, refreshSeconds, retryNonce, overviewRange, paused);
   const pulses = useServerPulse(config.servers, activeProfile?.id ?? null);
@@ -157,7 +158,7 @@ function MainWindow() {
 
   const requestPower = useCallback((serverId: string, action: PowerAction) => {
     const server = config.servers.find((item) => item.id === serverId);
-    if (!server) return;
+    if (!server || server.cloudflareSshHost) return;
     if (!server.sshUser?.trim()) { flash("이 서버의 SSH 사용자를 먼저 설정해 주세요. 설정 → 서버에서 입력합니다.", 4500); openSettingsWindow("servers"); return; }
     if (powerActive(power.states[serverId])) { flash("이 서버는 이미 재시동 또는 종료가 진행 중입니다.", 3500); return; }
     setPowerRequest({ serverId, action });
@@ -279,7 +280,7 @@ function MainWindow() {
   }, [page, activateConsole]);
   // 에이전트가 Docker 정보를 한 번 못 읽는 일이 있어도 화면이 비워지지 않게, 잠깐의 비정상 값은 마지막 정상 목록으로 대신합니다.
   const stableSnapshot = useStableDocker(monitor.snapshot, activeProfile?.id ?? null);
-  const sshPorts = useSshPorts({ profile: activeProfile, snapshot: stableSnapshot, active: page === "docker", onEnable: enableSshPorts });
+  const sshPorts = useSshPorts({ profile: activeProfile, snapshot: stableSnapshot, active: page === "docker" && !tunnelProfile, onEnable: enableSshPorts });
   const snapshot = useMemo(() => withSshPorts(stableSnapshot, sshPorts.rows), [stableSnapshot, sshPorts.rows]);
   // 컨테이너의 웹 포트 링크: Tailscale 주소가 기본(설정 → 서버의 ‘링크 주소’로 바꿀 수 있음)
   const openLink = useCallback((_container: ContainerMetrics, link: PortLink) => {
@@ -372,7 +373,7 @@ function MainWindow() {
   const sshTargetOf = (serverId: string) => {
     const server = config.servers.find((item) => item.id === serverId);
     const user = server?.sshUser?.trim();
-    return server && user ? { server, login: `${user}@${server.sshHost?.trim() || hostName(server.baseUrl)}` } : null;
+    return server && user ? { server, login: `${user}@${server.cloudflareSshHost || server.sshHost?.trim() || hostName(server.baseUrl)}` } : null;
   };
   const prefs = withMenuBarDefaults(config.menuBar);
   const openServerTerminal = (serverId: string) => {
@@ -397,9 +398,8 @@ function MainWindow() {
     const hint = !ready ? "SSH 사용자 필요" : busy ? "진행 중" : undefined;
     return [
       ...(withTerminal ? [{ label: panelMode ? "터미널 열기" : `${terminalAppName}에서 터미널 열기`, onSelect: () => openServerTerminal(serverId), hint: ready ? undefined : "SSH 사용자 필요" } as MenuEntry, { type: "sep" } as MenuEntry] : []),
-      { label: `${server.name} 재시동…`, disabled: !ready || busy, hint, onSelect: () => requestPower(serverId, "reboot") },
-      { label: `${server.name} 전원 끄기…`, danger: true, disabled: !ready || busy, hint, onSelect: () => requestPower(serverId, "shutdown") },
-      { type: "sep" },
+      ...(!server.cloudflareSshHost ? [{ label: `${server.name} 재시동…`, disabled: !ready || busy, hint, onSelect: () => requestPower(serverId, "reboot") },
+      { label: `${server.name} 전원 끄기…`, danger: true, disabled: !ready || busy, hint, onSelect: () => requestPower(serverId, "shutdown") }, { type: "sep" }] satisfies MenuEntry[] : []),
       { label: ready ? "서버 설정…" : "SSH 사용자 설정…", onSelect: () => openSettingsWindow("servers") },
     ];
   };
@@ -429,8 +429,9 @@ function MainWindow() {
         search={page === "docker" && !showDockerDetail ? { value: dockerQuery, onChange: setDockerQuery } : undefined}
         ranges={page === "overview" ? { options: OVERVIEW_RANGES, value: overviewRange, onChange: setOverviewRange } : showDockerDetail ? { options: DETAIL_RANGES, value: detailRange, onChange: setDetailRange, dense: true } : undefined}
         terminal={isDesktop() ? (panelMode ? { mode: "panel", appName: "", visible: terminals.visible, sessions: terminals.running, onToggle: terminals.toggle } : { mode: "external", appName: terminalAppName, visible: false, sessions: 0, onToggle: () => void openExternal(activeProfile!.id) }) : undefined}
-        power={isDesktop() ? { busy: powerActive(activePower), onOpen: (anchor) => setMenu({ x: anchor.right - 8, y: anchor.bottom + 6, kind: "power", serverId: activeProfile!.id }) } : undefined}
-        cleanup={isDesktop() && page === "docker" ? { onOpen: () => openCleanup() } : undefined}
+        onOpenTunnel={isDesktop() && tunnelProfile ? () => { void openCloudflareMonitor(tunnelProfile).then(() => flash("터미널에서 서버 계정 비밀번호를 입력하세요.", 5000)).catch(cause => flash(String(cause), 5500)); } : undefined}
+        power={isDesktop() && !tunnelProfile ? { busy: powerActive(activePower), onOpen: (anchor) => setMenu({ x: anchor.right - 8, y: anchor.bottom + 6, kind: "power", serverId: activeProfile!.id }) } : undefined}
+        cleanup={isDesktop() && !tunnelProfile && page === "docker" ? { onOpen: () => openCleanup() } : undefined}
       /> : <header className={`toolbar ${rail ? "has-rail" : ""}`} data-tauri-drag-region>
         {rail && <button className="icon-btn toolbar-expand" aria-label="사이드바 펼치기" title="사이드바 펼치기" onClick={() => setSidebarOverride({ mode: "expanded", compact })}><Icon name="sidebar-expand" size={17}/></button>}
         <div className="toolbar-spacer" data-tauri-drag-region/>
@@ -446,11 +447,11 @@ function MainWindow() {
           <button className="btn btn-primary btn-large" onClick={() => setShowAdd(true)}>서버 추가…</button>
         </div>}
         {hasServer && page === "overview" && <Overview state={monitor.state} snapshot={snapshot} points={monitor.points} range={overviewRange} now={now} lastReceivedAt={monitor.lastReceivedAt} retryAt={monitor.retryAt} compact={compact} onRetry={retry} onOpenDocker={() => navigate("docker")} onOpenContainer={openContainer}/>}
-        {hasServer && page === "docker" && !showDockerDetail && <DockerPage state={monitor.state} snapshot={dockerSnapshot} stale={stale} live={live} query={dockerQuery} onClearQuery={() => setDockerQuery("")} compact={compact} now={now} lastReceivedAt={monitor.lastReceivedAt} retryAt={monitor.retryAt} onSelect={setSelectedContainerId} onRetry={retry} onGoOverview={() => navigate("overview")} serverName={activeProfile!.name} controlEnabled={controlEnabled && !stale} pending={containerActions.pending} onAction={containerActions.run} onTerminal={isDesktop() ? openContainerTerminal : undefined} onLogs={isDesktop() ? openContainerLogs : undefined} portSource={sshPorts.source} links={links} onOpenSettings={() => openSettingsWindow("servers")}/>}
-        {hasServer && page === "docker" && showDockerDetail && <ContainerDetail container={selected} profile={activeProfile!} snapshot={dockerSnapshot} stale={stale} state={monitor.state} live={selected ? live[selected.id] : undefined} range={detailRange} now={now} lastReceivedAt={monitor.lastReceivedAt} retryAt={monitor.retryAt} compact={compact} onRetry={retry} controlEnabled={controlEnabled && !stale} pending={selected ? containerActions.pending[selected.id] : undefined} onAction={containerActions.run} onTerminal={isDesktop() ? openContainerTerminal : undefined} onDelete={isDesktop() ? (container) => openCleanup({ kind: "container", id: container.id, name: container.name }) : undefined} onLogs={isDesktop() ? openContainerLogs : undefined} portSource={sshPorts.source} links={links} onOpenSettings={() => openSettingsWindow("servers")}/>}
+        {hasServer && page === "docker" && !showDockerDetail && <DockerPage state={monitor.state} snapshot={dockerSnapshot} stale={stale} live={live} query={dockerQuery} onClearQuery={() => setDockerQuery("")} compact={compact} now={now} lastReceivedAt={monitor.lastReceivedAt} retryAt={monitor.retryAt} onSelect={setSelectedContainerId} onRetry={retry} onGoOverview={() => navigate("overview")} serverName={activeProfile!.name} controlEnabled={controlEnabled && !stale} pending={containerActions.pending} onAction={containerActions.run} onTerminal={isDesktop() ? openContainerTerminal : undefined} onLogs={isDesktop() && !tunnelProfile ? openContainerLogs : undefined} portSource={sshPorts.source} links={links} onOpenSettings={() => openSettingsWindow("servers")}/>}
+        {hasServer && page === "docker" && showDockerDetail && <ContainerDetail container={selected} profile={activeProfile!} snapshot={dockerSnapshot} stale={stale} state={monitor.state} live={selected ? live[selected.id] : undefined} range={detailRange} now={now} lastReceivedAt={monitor.lastReceivedAt} retryAt={monitor.retryAt} compact={compact} onRetry={retry} controlEnabled={controlEnabled && !stale} pending={selected ? containerActions.pending[selected.id] : undefined} onAction={containerActions.run} onTerminal={isDesktop() ? openContainerTerminal : undefined} onDelete={isDesktop() && !tunnelProfile ? (container) => openCleanup({ kind: "container", id: container.id, name: container.name }) : undefined} onLogs={isDesktop() && !tunnelProfile ? openContainerLogs : undefined} portSource={sshPorts.source} links={links} onOpenSettings={() => openSettingsWindow("servers")}/>}
         </ScrollAnchor>
       </div>
-      {hasServer && page === "docker" && isDesktop() && activeProfile && <DockerConsole serverId={activeProfile.id} serverName={activeProfile.name} login={sshTargetOf(activeProfile.id)?.login ?? null} enabled={activeProfile.dockerConsole === true} containers={snapshot?.docker.containers ?? NO_CONTAINERS} request={consoleRequest} onActivate={() => activateConsole({ focus: true })}/>}
+      {hasServer && page === "docker" && isDesktop() && activeProfile && !tunnelProfile && <DockerConsole serverId={activeProfile.id} serverName={activeProfile.name} login={sshTargetOf(activeProfile.id)?.login ?? null} enabled={activeProfile.dockerConsole === true} containers={snapshot?.docker.containers ?? NO_CONTAINERS} request={consoleRequest} onActivate={() => activateConsole({ focus: true })}/>}
       {hasServer && page !== "proxmox-demo" && isDesktop() && panelMode && <TerminalPanel api={terminals} profile={activeProfile!} compact={compact} fontFamily={terminalSettings.fontFamily} fontSize={terminalSettings.fontSize} onOpenSettings={() => openSettingsWindow("servers")}/>}
     </main>
     {showAdd && <AddServerDialog config={config} onClose={() => setShowAdd(false)} onSaved={(next) => { setConfig(next); void persistConfig(next).catch(() => flash("설정 파일을 저장하지 못했습니다.")); flash("서버를 추가했습니다."); }}/>}

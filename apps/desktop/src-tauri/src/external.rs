@@ -23,7 +23,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
-use crate::{read_config, ssh, AppConfig};
+use crate::{read_config, ssh, AppConfig, ServerProfile};
 
 /// 앱 안의 패널을 쓰는 설정값(외부 앱이 아님)
 pub const PANEL: &str = "panel";
@@ -224,18 +224,32 @@ pub fn open_terminal_app(app: AppHandle, request: ExternalRequest) -> Result<Str
     let location = locate(known).ok_or_else(|| format!("{}을(를) 찾지 못했습니다. 설정 → 터미널에서 다른 프로그램을 골라 주세요.", known.name))?;
 
     let profile = config.servers.iter().find(|server| server.id == request.server_id).ok_or_else(|| "서버를 찾지 못했습니다.".to_string())?;
-    let target = ssh::target_for(profile)?;
-    let (args, title) = match request.container_id.as_deref() {
+    let (target, args) = ssh::interactive_shell(profile, request.container_id.as_deref())?;
+    let title = match request.container_id.as_deref() {
         Some(id) => {
             let name = request.container_name.as_deref().filter(|name| ssh::valid_container_name(name)).unwrap_or(id);
-            (ssh::container_shell_args(&target, id)?, format!("{} · shell · {}", profile.name, name))
+            format!("{} · shell · {}", profile.name, name)
         }
-        None => (ssh::host_shell_args(&target), format!("{} · {}", profile.name, target.login())),
+        None => format!("{} · {}", profile.name, target.login()),
     };
     let owned = known.launch == Launch::OwnedInstance;
     let script = write_script_in(&script_directory(), &render_script(ssh::SSH_PROGRAM, &title, &args, owned))?;
     open_with(known, &location, &script)?;
     Ok(known.name.to_string())
+}
+
+/// 등록 또는 재연결 화면에서 잠시 열리는 모니터링 전용 SSH 세션.
+#[tauri::command(async)]
+pub fn open_cloudflare_monitor(profile: ServerProfile) -> Result<(), String> {
+    let (local_port, args) = ssh::monitor_tunnel(&profile)?;
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, local_port))
+        .map_err(|_| format!("Mac의 포트 {local_port}을(를) 이미 사용 중입니다. 기존 터널 창을 확인하세요."))?;
+    drop(listener);
+    let app = &APPS[0];
+    let location = locate(app).ok_or("macOS Terminal을 찾지 못했습니다.")?;
+    let title = format!("{} · Cloudflare 모니터링", profile.name);
+    let script = write_script_in(&script_directory(), &render_script(ssh::SSH_PROGRAM, &title, &args, false))?;
+    open_with(app, &location, &script)
 }
 
 #[cfg(test)]

@@ -212,7 +212,7 @@ export function StatusPanel() {
 
     <div className="panel-actions" role="menu">
       <button role="menuitem" onClick={() => act("show_main_window")}>대시보드 열기</button>
-      {profile && prefs.showPower && isDesktop() && <>
+      {profile && !profile.cloudflareSshHost && prefs.showPower && isDesktop() && <>
         <div className="panel-menu-sep"/>
         <button role="menuitem" disabled={!sshReady || powering} title={!sshReady ? "SSH 사용자를 설정하면 쓸 수 있습니다(설정 → 서버)" : powering ? "이미 진행 중입니다" : undefined} onClick={() => requestPower("reboot")}><span>{profile.name} {ACTION_NAME.reboot}…</span>{!sshReady && <span className="panel-item-note">SSH 사용자 필요</span>}</button>
         <button role="menuitem" disabled={!sshReady || powering} title={!sshReady ? "SSH 사용자를 설정하면 쓸 수 있습니다(설정 → 서버)" : powering ? "이미 진행 중입니다" : undefined} onClick={() => requestPower("shutdown")}><span>{profile.name} {ACTION_NAME.shutdown}…</span></button>

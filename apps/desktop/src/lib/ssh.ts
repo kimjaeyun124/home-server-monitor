@@ -10,6 +10,9 @@ export const validPowerCommand = (command: string) => validCommandLine(command) 
 
 export const validSshHost = (host: string) => host.length > 0 && host.length <= 253 && !host.startsWith("-") && /^[A-Za-z0-9._:%-]+$/.test(host);
 
+export const validTunnelHost = (host: string) => host.length <= 253 && host.includes(".") && !/^[\d.]+$/.test(host)
+  && host.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
+
 /** 빈 값은 "설정 안 함"으로 보고, 올바르면 정수 포트를 돌려줍니다. 잘못되면 null. */
 export function parseSshPort(value: string): number | undefined | null {
   const text = value.trim();

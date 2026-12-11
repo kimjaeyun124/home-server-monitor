@@ -3,6 +3,8 @@ import type { AppConfig, ServerProfile } from "./types";
 
 const isDesktop = () => "__TAURI_INTERNALS__" in window;
 
+export const openCloudflareMonitor = (profile: ServerProfile) => invoke<void>("open_cloudflare_monitor", { profile });
+
 export async function loadConfig(): Promise<AppConfig> {
   if (!isDesktop()) return { servers: [], activeServerId: null, refreshIntervalSeconds: 2, alerts: { cpuPercent: 90, memoryPercent: 90, diskPercent: 90, enabled: true }, menuBar: { enabled: true, notifyOnDisconnect: true } };
   return invoke<AppConfig>("load_app_config");

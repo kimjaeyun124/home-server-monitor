@@ -5,6 +5,7 @@ const apiBase = (profile: ServerProfile) => profile.baseUrl.replace(/\/+$/, "");
 async function request<T>(profile: ServerProfile, token: string, path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`${apiBase(profile)}${path}`, {
     headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+    ...(profile.cloudflareSshHost ? { redirect: "error", credentials: "omit" } : {}),
     signal,
   });
   if (!response.ok) {
@@ -43,6 +44,9 @@ export async function testAgentConnection(profile: ServerProfile, token: string)
     return { latencyMs, hostname: result.hostname ?? null, checks };
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") throw new Error("연결 시간이 초과되었습니다.");
+    if (profile.cloudflareSshHost && error instanceof TypeError) {
+      throw new Error("터널을 열고 터미널에서 SSH 비밀번호를 입력한 뒤 다시 테스트하세요.");
+    }
     throw error instanceof Error ? error : new Error("서버 연결에 실패했습니다.");
   } finally {
     window.clearTimeout(timeout);
@@ -95,6 +99,7 @@ export async function controlContainer(profile: ServerProfile, token: string, id
     const response = await fetch(`${apiBase(profile)}/api/v1/docker/containers/${encodeURIComponent(id)}/${action}`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      ...(profile.cloudflareSshHost ? { redirect: "error", credentials: "omit" } : {}),
       signal: controller.signal,
     });
     if (response.ok) return;

@@ -13,6 +13,8 @@ export interface ServerProfile {
   sshPort?: number;
   /** SSH 호스트. 비어 있으면 에이전트 주소의 호스트를 씁니다. */
   sshHost?: string;
+  cloudflareSshHost?: string;
+  cloudflareAgentPort?: number;
   /** 컨테이너 셸을 열 때 서버에서 실행하는 docker 명령(기본 docker, 예: sudo docker) */
   dockerCommand?: string;
   /** 에이전트가 포트를 보내지 않는(구버전) 서버에서 SSH로 `docker ps`를 읽어 포트를 보여 줄지. 처음 한 번 사용자가 켜면 true */
