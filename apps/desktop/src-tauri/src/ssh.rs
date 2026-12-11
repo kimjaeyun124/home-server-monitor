@@ -399,6 +399,43 @@ mod tests {
     }
 
     #[test]
+    fn tunnel_profiles_require_a_local_forward_and_an_ssh_dns_name() {
+        let mut settings = profile(json!({
+            "sshUser": "kim", "cloudflareSshHost": "ssh.example.net", "cloudflareAgentPort": 8787
+        }));
+        assert!(validate_profile_fields(&settings).is_err());
+        settings.base_url = "http://127.0.0.1:18788".into();
+        assert_eq!(tunnel_local_port(&settings).unwrap(), Some(18788));
+        assert!(target_for(&settings).is_err(), "비대화형 SSH는 Cloudflare 프로필을 사용하면 안 됩니다.");
+        for bad in ["127.0.0.1", "a%h.example.net", "a;id.example.net", "-a.example.net", "https://ssh.example.net"] {
+            settings.extra.insert("cloudflareSshHost".into(), json!(bad));
+            assert!(validate_profile_fields(&settings).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn tunnel_ssh_uses_only_password_and_does_not_share_sessions() {
+        let output = std::process::Command::new(SSH_PROGRAM)
+            .arg("-G")
+            .args(tunnel_args("/opt/homebrew/bin/cloudflared", "ssh.example.net"))
+            .args(["--", "kim@ssh.example.net"])
+            .output().unwrap();
+        assert!(output.status.success());
+        let options = String::from_utf8(output.stdout).unwrap();
+        for expected in [
+            "proxycommand exec /opt/homebrew/bin/cloudflared access ssh --hostname ssh.example.net",
+            "batchmode no", "passwordauthentication yes", "kbdinteractiveauthentication no",
+            "preferredauthentications password",
+        ] {
+            assert!(options.lines().any(|line| line == expected), "{expected}");
+        }
+        for option in ["pubkeyauthentication", "controlmaster"] {
+            assert!(options.lines().any(|line| line.strip_prefix(option).is_some_and(|value| matches!(value.trim(), "no" | "false"))), "{option}");
+        }
+        assert!(!options.contains("controlpath "));
+    }
+
+    #[test]
     fn hosts_accept_names_and_addresses_only() {
         for good in ["192.168.0.10", "g10", "g10-server.tail6e93fa.ts.net", "nas.local.", "::1", "fe80::1%en0", "2001:db8::10", "my_host.lan"] {
             assert!(valid_host(good), "{good}");
