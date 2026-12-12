@@ -16,12 +16,19 @@ type resources struct {
 	Cores  int    `json:"cores"`
 	Memory int    `json:"memoryMiB"`
 }
+type container struct {
+	Name    string `json:"name"`
+	Image   string `json:"image"`
+	Running bool   `json:"running"`
+}
+
 type guest struct {
 	resources
-	ID      int    `json:"id"`
-	Node    string `json:"node"`
-	Kind    string `json:"kind"`
-	Running bool   `json:"running"`
+	ID         int         `json:"id"`
+	Node       string      `json:"node"`
+	Kind       string      `json:"kind"`
+	Running    bool        `json:"running"`
+	Containers []container `json:"containers,omitempty"`
 }
 type copyRecord struct {
 	resources
@@ -46,14 +53,15 @@ type cluster struct {
 	nextCopy int
 }
 type command struct {
-	Session  string `json:"session"`
-	Revision uint64 `json:"revision"`
-	Action   string `json:"action"`
-	GuestID  int    `json:"guestId"`
-	CopyID   int    `json:"copyId"`
-	Node     string `json:"node"`
-	Kind     string `json:"kind"`
-	Label    string `json:"label"`
+	Session   string `json:"session"`
+	Revision  uint64 `json:"revision"`
+	Action    string `json:"action"`
+	Container string `json:"container"`
+	GuestID   int    `json:"guestId"`
+	CopyID    int    `json:"copyId"`
+	Node      string `json:"node"`
+	Kind      string `json:"kind"`
+	Label     string `json:"label"`
 	resources
 }
 
@@ -63,8 +71,10 @@ func newCluster() *cluster {
 	return &cluster{
 		Session: hex.EncodeToString(instance[:]), Revision: 1, Nodes: []string{"pve-01", "pve-02"},
 		Guests: []guest{
-			{ID: 101, Node: "pve-01", Kind: "VM", Running: true, resources: resources{"home-assistant", 2, 4096}},
-			{ID: 102, Node: "pve-02", Kind: "VM", Running: false, resources: resources{"ubuntu-services", 4, 8192}},
+			{ID: 101, Node: "pve-01", Kind: "VM", Running: true, resources: resources{"home-assistant", 2, 4096},
+				Containers: []container{{"homeassistant", "ghcr.io/home-assistant/home-assistant:stable", true}, {"mosquitto", "eclipse-mosquitto:2", true}, {"node-red", "nodered/node-red:latest", false}}},
+			{ID: 102, Node: "pve-02", Kind: "VM", Running: false, resources: resources{"ubuntu-services", 4, 8192},
+				Containers: []container{{"nginx", "nginx:alpine", true}, {"postgres", "postgres:16", true}}},
 			{ID: 103, Node: "pve-01", Kind: "LXC", Running: true, resources: resources{"media", 2, 2048}},
 		},
 		Copies: []copyRecord{}, Tasks: []task{}, nextID: 104, nextCopy: 1,
@@ -135,6 +145,21 @@ func (c *cluster) apply(cmd command) error {
 
 func (c *cluster) changeGuest(g *guest, cmd command) (string, error) {
 	switch cmd.Action {
+	case "container-start", "container-stop", "container-restart":
+		if !g.Running {
+			return "", errors.New("게스트를 먼저 시작하세요.")
+		}
+		index := slices.IndexFunc(g.Containers, func(item container) bool { return item.Name == cmd.Container })
+		if index < 0 {
+			return "", errors.New("선택한 게스트에서 컨테이너를 찾을 수 없습니다.")
+		}
+		item := &g.Containers[index]
+		if item.Running == (cmd.Action == "container-start") {
+			return "", errors.New("현재 컨테이너 상태에서는 이 작업을 실행할 수 없습니다.")
+		}
+		item.Running = cmd.Action != "container-stop"
+		label := map[string]string{"container-start": "시작", "container-stop": "중지", "container-restart": "재시작"}
+		return "Docker " + item.Name + " " + label[cmd.Action], nil
 	case "start", "stop", "restart":
 		if cmd.Action == "start" && g.Running {
 			return "", errors.New("이미 실행 중입니다.")
