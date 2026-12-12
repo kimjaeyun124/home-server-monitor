@@ -304,7 +304,7 @@ export function ProxmoxDemo() {
             {!data.tasks.length ? (
               <p>완료된 작업이 없습니다.</p>
             ) : (
-              <ol className="pve-history">
+              <ol className="pve-history" aria-label="최근 작업" tabIndex={0}>
                 {data.tasks.map((t, i) => (
                   <li key={data.revision - i}>
                     <span>{t.text}</span>

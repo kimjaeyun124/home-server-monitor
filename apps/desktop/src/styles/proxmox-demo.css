@@ -191,6 +191,11 @@
 .pve-running {
   color: var(--ok);
 }
+@media (prefers-color-scheme: light) {
+  .pve-running {
+    color: color-mix(in srgb, var(--ok) 80%, var(--label));
+  }
+}
 .pve-stopped {
   color: var(--secondary);
 }
@@ -225,6 +230,10 @@
   padding: 0;
   max-height: 230px;
   overflow: auto;
+}
+.pve-history:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
 }
 .pve-history li {
   font-size: 12px;
