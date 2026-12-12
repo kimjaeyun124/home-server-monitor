@@ -59,6 +59,8 @@
 .nav-item.is-selected { background: var(--sel-row); }
 .nav-item > svg { flex: none; color: var(--secondary); }
 .nav-grow { flex: 1; }
+.nav-item:has(.server-meta) { padding-right: 6px; }
+.nav-item .server-meta { text-align: right; word-break: keep-all; text-wrap: balance; }
 
 .sidebar-spacer { flex: 1; }
 .sidebar-footer { padding: 6px 10px; border-top: 1px solid var(--sep); }
