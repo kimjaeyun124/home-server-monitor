@@ -1680,6 +1680,7 @@
     }
     const navigation = data.page || data.node || data.record;
     if (navigation || data.range || data.filter || data.detail) render();
+    if (data.filter) workspace.querySelector('[data-filter][aria-pressed="true"]')?.focus({preventScroll:true});
     if (navigation) {
       window.scrollTo(0,0);
       if (fromSidebar) {
