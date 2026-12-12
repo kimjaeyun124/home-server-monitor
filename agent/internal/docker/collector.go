@@ -257,7 +257,25 @@ func (c *Collector) collectRunningStats(ctx context.Context, now time.Time) map[
 	return result
 }
 
-func (c *Collector) readStats(ctx context.Context, id string) (containertypes.StatsResponse, error) {
+// 매 수집 때마다 큰 memory_stats.stats 맵과 사용하지 않는 블록 I/O 목록을 만들지 않습니다.
+// 구형 엔진에서 사용하는 precpu_stats와 코어별 CPU 사용량은 그대로 읽습니다.
+type dockerCounters struct {
+	CPUStats    containertypes.CPUStats `json:"cpu_stats"`
+	PreCPUStats containertypes.CPUStats `json:"precpu_stats"`
+	MemoryStats struct {
+		Usage uint64 `json:"usage"`
+		Limit uint64 `json:"limit"`
+	} `json:"memory_stats"`
+	Networks map[string]struct {
+		RxBytes uint64 `json:"rx_bytes"`
+		TxBytes uint64 `json:"tx_bytes"`
+	} `json:"networks"`
+	BlkioStats struct {
+		IoServiceBytesRecursive []containertypes.BlkioStatEntry `json:"io_service_bytes_recursive"`
+	} `json:"blkio_stats"`
+}
+
+func (c *Collector) readStats(ctx context.Context, id string) (dockerCounters, error) {
 	readCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	response, err := c.client.ContainerStats(readCtx, id, client.ContainerStatsOptions{Stream: false, IncludePreviousSample: false})
@@ -266,18 +284,18 @@ func (c *Collector) readStats(ctx context.Context, id string) (containertypes.St
 		// compatible endpoint returns a previous sample after a short interval.
 		response, err = c.client.ContainerStats(readCtx, id, client.ContainerStatsOptions{Stream: false, IncludePreviousSample: true})
 		if err != nil {
-			return containertypes.StatsResponse{}, err
+			return dockerCounters{}, err
 		}
 	}
 	defer response.Body.Close()
-	var stats containertypes.StatsResponse
+	var stats dockerCounters
 	if err := json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(&stats); err != nil {
-		return containertypes.StatsResponse{}, err
+		return dockerCounters{}, err
 	}
 	return stats, nil
 }
 
-func (c *Collector) mapStats(id string, stats containertypes.StatsResponse, now time.Time) statsValues {
+func (c *Collector) mapStats(id string, stats dockerCounters, now time.Time) statsValues {
 	values := statsValues{
 		memoryBytes:      uintPtr(stats.MemoryStats.Usage),
 		memoryLimitBytes: uintPtr(stats.MemoryStats.Limit),
@@ -309,13 +327,10 @@ func (c *Collector) mapStats(id string, stats containertypes.StatsResponse, now 
 	}
 
 	current := cpuSample{container: stats.CPUStats.CPUUsage.TotalUsage, system: stats.CPUStats.SystemUsage, readAt: now}
-	previous := c.previousCPU[id]
-	hasPrevious := false
+	previous, hasPrevious := c.previousCPU[id]
 	if stats.PreCPUStats.CPUUsage.TotalUsage > 0 && stats.PreCPUStats.SystemUsage > 0 {
 		previous = cpuSample{container: stats.PreCPUStats.CPUUsage.TotalUsage, system: stats.PreCPUStats.SystemUsage}
 		hasPrevious = true
-	} else {
-		_, hasPrevious = c.previousCPU[id]
 	}
 	if hasPrevious && current.container >= previous.container && current.system > previous.system {
 		cpus := stats.CPUStats.OnlineCPUs
