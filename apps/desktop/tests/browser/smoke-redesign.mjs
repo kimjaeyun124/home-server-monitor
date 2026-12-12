@@ -101,7 +101,7 @@ try {
   // ── 중간 폭: 카드 ─────────────────────────────────────────────
   console.log("중간 폭 (1000×760) · 카드");
   page = await openApp(browser, { width: 1000, height: 760, mock: { control: true } });
-  check("표 대신 카드 목록", !(await page.$eval(".table-wrap", (el) => el.offsetParent !== null)) && (await page.$eval(".stack", (el) => el.offsetParent !== null)));
+  check("표 대신 카드 목록", !(await exists(page, ".table-wrap")) && (await page.$eval(".stack", (el) => el.offsetParent !== null)));
   check("카드 8개", (await count(page, ".stack-row")) === 8);
   check("카드에서 네트워크 · 디스크 줄(stack-line3)이 없음", !(await exists(page, ".stack-line3")));
   const cardTop = await page.$$eval(".stack-top .stack-status", (els) => els.map((el) => el.textContent.trim()));
@@ -143,6 +143,27 @@ try {
   await sleep(250);
   await page.screenshot({ path: shot("docker-wide-dark.png") });
   check("어두운 모드에서도 오류 없음", page.__errors.length === 0, page.__errors.join(" | "));
+  await page.close();
+
+  page = await openApp(browser, { mock: { manyContainers: 292, noLive: true, control: true } });
+  const visible = await count(page, ".dtable-body");
+  check("300개 중 화면 근처의 행만 만들고 표에는 머리글을 포함한 전체 행 수 표시",
+    visible > 0 && visible <= 60 && await exists(page, '.dtable[aria-rowcount="301"]'));
+  check("각 행의 데이터와 작업에 셀 역할 지정", await page.$$eval(".dtable-body", rows =>
+    rows.every(row => row.querySelectorAll('[role="cell"]').length === document.querySelectorAll('[role="columnheader"]').length)));
+  await page.$eval(".main-scroll", el => { el.scrollTop = el.scrollHeight; });
+  const last = '.dtable-body[aria-rowindex="301"]';
+  await page.waitForSelector(last, { visible: true });
+  check("끝까지 내려도 전체 행을 동시에 만들지 않음", await count(page, ".dtable-body") <= 60);
+  await page.focus(last);
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".info-more");
+  await page.click('[aria-label="Docker 목록으로 돌아가기"]');
+  await page.waitForSelector(last, { visible: true });
+  check("상세에서 돌아오면 마지막 행의 위치 유지", await page.$eval(".main-scroll", el => el.scrollHeight - el.scrollTop - el.clientHeight < 2));
+  await typeInto(page, ".search-field input", "vaultwarden");
+  check("화면 밖 컨테이너도 검색 가능", (await count(page, ".dtable-body")) === 1 && (await text(page, ".cell-title")) === "vaultwarden");
+  check("긴 목록에서 페이지 오류 없음", page.__errors.length === 0, page.__errors.join(" | "));
   await page.close();
 
   console.log(`\n화면 높이(scrollHeight): 넓은 창 ${heights.wide.scroll}px(전: 약 924px), 순위 펼침 ${heights.wideRank}px, 중간 폭 카드 ${heights.mid}px(전: 약 1902px), 48개 ${heights.many}px`);
