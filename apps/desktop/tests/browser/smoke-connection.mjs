@@ -6,7 +6,8 @@ function trackConnections() {
   window.WebSocket = class extends window.WebSocket {
     constructor(...args) {
       super(...args);
-      window.sockets.push(this);
+      // 개발 서버의 자동 새로고침 소켓은 에이전트 연결 수에서 제외합니다.
+      if (new URL(args[0]).pathname === "/api/v1/stream") window.sockets.push(this);
     }
   };
   const fetchMock = window.fetch;
