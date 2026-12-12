@@ -104,8 +104,7 @@ export default function Overview({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="컨테이너 전체 보기"
-          hitSlop={12}
-          style={[s.row, { gap: 3 }]}
+          style={[s.row, { minHeight: 44, gap: 3 }]}
           onPress={() => openDocker()}
         >
           <Text style={s.link}>전체 보기</Text>
@@ -132,7 +131,7 @@ export default function Overview({
               <Pressable
                 key={item.id}
                 accessibilityRole="button"
-                accessibilityLabel={item.name + ' 상세 열기'}
+                accessibilityHint="컨테이너 상세 열기"
                 onPress={() => openDocker(item.id)}
                 style={({ pressed }) => [s.listRow, pressed && { backgroundColor: color.tint }]}
               >

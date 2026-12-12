@@ -110,16 +110,15 @@ export default function Trend({
     .join('  ·  ');
   return (
     <View style={[s.card, { gap: 16, flexGrow: 1, justifyContent: 'space-between' }]}>
-      <View style={[s.rowBetween, { flexWrap: 'wrap' }]}>
+      <View style={[s.rowBetween, { minHeight: 44, flexWrap: 'wrap' }]}>
         <Text accessibilityRole="header" style={s.sectionTitle}>
           리소스 사용량
         </Text>
         {selected ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="고정 해제"
-            hitSlop={10}
-            style={s.row}
+            accessibilityLabel={`${clock(Date.parse(selected.timestamp), true)} 고정 해제`}
+            style={[s.row, { minHeight: 44 }]}
             onPress={() => setPin(null)}
           >
             <Text style={s.link}>{clock(Date.parse(selected.timestamp), true)}</Text>

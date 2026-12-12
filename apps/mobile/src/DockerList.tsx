@@ -214,7 +214,8 @@ export default function DockerList({
           >
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={item.name + ' 상세'}
+              accessibilityHint={open ? '상세 접기' : '상세 펼치기'}
+              aria-expanded={open}
               accessibilityState={{ expanded: open }}
               onPress={() => setSelected(open ? null : item.id)}
               style={({ pressed }) => [

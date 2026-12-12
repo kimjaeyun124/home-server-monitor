@@ -83,11 +83,11 @@ function Dashboard({
       <View style={s.rowBetween}>
         <View style={{ flex: 1, gap: 5 }}>
           <Pressable
-            accessibilityLabel={host ? host + ' 서버 전환' : '서버 전환'}
+            accessibilityLabel={[docker && 'Docker', host, '서버 전환'].filter(Boolean).join(' ')}
             accessibilityRole="button"
             hitSlop={6}
             onPress={() => select('서버')}
-            style={s.row}
+            style={[s.row, { minHeight: 44 }]}
           >
             <Text style={s.title} numberOfLines={2}>
               {docker ? 'Docker' : host}
@@ -336,7 +336,7 @@ function Console({ dark, toggle }: { dark: boolean; toggle: () => void }) {
         {!selected && (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="데모 서버 열기"
+            accessibilityHint="데모 서버 열기"
             onPress={() => setTab('개요')}
             style={[s.railItem, { backgroundColor: color.paper }]}
           >
