@@ -43,25 +43,27 @@ type task struct {
 	At   time.Time `json:"at"`
 }
 type cluster struct {
-	Session  string       `json:"session"`
-	Revision uint64       `json:"revision"`
-	Nodes    []string     `json:"nodes"`
-	Guests   []guest      `json:"guests"`
-	Copies   []copyRecord `json:"copies"`
-	Tasks    []task       `json:"tasks"`
-	nextID   int
-	nextCopy int
+	Session        string                `json:"session"`
+	Revision       uint64                `json:"revision"`
+	Nodes          []string              `json:"nodes"`
+	Infrastructure map[string]nodeConfig `json:"infrastructure"`
+	Guests         []guest               `json:"guests"`
+	Copies         []copyRecord          `json:"copies"`
+	Tasks          []task                `json:"tasks"`
+	nextID         int
+	nextCopy       int
 }
 type command struct {
-	Session   string `json:"session"`
-	Revision  uint64 `json:"revision"`
-	Action    string `json:"action"`
-	Container string `json:"container"`
-	GuestID   int    `json:"guestId"`
-	CopyID    int    `json:"copyId"`
-	Node      string `json:"node"`
-	Kind      string `json:"kind"`
-	Label     string `json:"label"`
+	Session   string      `json:"session"`
+	Revision  uint64      `json:"revision"`
+	Action    string      `json:"action"`
+	Container string      `json:"container"`
+	Settings  *nodeConfig `json:"settings"`
+	GuestID   int         `json:"guestId"`
+	CopyID    int         `json:"copyId"`
+	Node      string      `json:"node"`
+	Kind      string      `json:"kind"`
+	Label     string      `json:"label"`
 	resources
 }
 
@@ -70,6 +72,10 @@ func newCluster() *cluster {
 	rand.Read(instance[:])
 	return &cluster{
 		Session: hex.EncodeToString(instance[:]), Revision: 1, Nodes: []string{"pve-01", "pve-02"},
+		Infrastructure: map[string]nodeConfig{
+			"pve-01": defaultNode("192.168.10.11/24", 148),
+			"pve-02": defaultNode("192.168.10.12/24", 96),
+		},
 		Guests: []guest{
 			{ID: 101, Node: "pve-01", Kind: "VM", Running: true, resources: resources{"home-assistant", 2, 4096},
 				Containers: []container{{"homeassistant", "ghcr.io/home-assistant/home-assistant:stable", true}, {"mosquitto", "eclipse-mosquitto:2", true}, {"node-red", "nodered/node-red:latest", false}}},
@@ -110,7 +116,12 @@ func (c *cluster) apply(cmd command) error {
 		return conflict
 	}
 	var description string
-	if cmd.Action == "create" {
+	if cmd.Action == "node-config" {
+		if err := c.configureNode(cmd); err != nil {
+			return err
+		}
+		description = cmd.Node + " · 노드 설정 변경"
+	} else if cmd.Action == "create" {
 		if !slices.Contains(c.Nodes, cmd.Node) || (cmd.Kind != "VM" && cmd.Kind != "LXC") {
 			return errors.New("노드와 게스트 유형을 확인하세요.")
 		}
