@@ -17,6 +17,8 @@ Home Server Monitor는 Linux 홈서버의 시스템 사용량과 Docker 상태�
 
 ## 빠른 시작
 
+**여러 기기에 배포하려면** [Linux 배포본 설치 안내](docs/linux-distribution.md)를 따라 웹을 먼저 설치합니다. 계정과 초대를 준비한 뒤 각 서버에 에이전트를 추가할 수 있습니다. 웹과 에이전트에 서로 다른 CPU용 배포본을 사용해도 됩니다.
+
 Ubuntu Server·Desktop 및 Proxmox VE 노드에 에이전트를 설치하고 맥북 앱의 **서버 추가**에서 연결할 수 있습니다. 같은 LAN에서는 에이전트의 HTTPS 주소를 사용합니다. [Linux 서버 설치와 맥 앱 연결](docs/deployment.md)
 
 외부 네트워크에서는 **서버 추가 → 연결 방식 → Cloudflare Tunnel**로 모니터링과 SSH에 연결할 수 있습니다. 새 터널과 터미널마다 서버 계정 비밀번호를 입력합니다. [Cloudflare Tunnel 설정](docs/deployment.md#cloudflare-tunnel로-연결)
@@ -54,6 +56,20 @@ npm start
 ```
 
 등록한 서버가 없으면 읽기 전용 예시를 표시합니다. 실제 서버는 **서버 → 서버 추가**에서 HTTPS 주소와 에이전트 접근 토큰으로 연결합니다. Docker 작업은 서버에서 허용한 경우에만 가능합니다. 클라우드 검증용 스크립트는 [apps/mobile/check-cloud.sh](apps/mobile/check-cloud.sh)에 있습니다.
+
+### Linux 배포본 만들기
+
+Go 1.26 이상을 설치한 빌드 기기에서 저장소 루트 기준으로 실행합니다. 각 빌드에 새 출력 폴더를 사용하세요.
+
+```sh
+out="releases/linux-$(git rev-parse --short HEAD)"
+./deploy/package-linux.sh "$out"
+./deploy/verify-linux.sh "$out"
+```
+
+출력물은 `home-server-monitor-linux-amd64.tar.gz`, `home-server-monitor-linux-arm64.tar.gz`, `SHA256SUMS`입니다. 대상 기기에 맞는 압축 파일과 체크섬 파일을 함께 전달하세요. 압축 파일에는 웹, 에이전트, 선택형 Docker 프록시, 설치 도구, 예시 설정과 설치 안내가 들어 있습니다. 실제 토큰은 각 서버에서 처음 설치할 때 만듭니다.
+
+검증 도구는 일반 사용자로 실행합니다. 두 배포본의 체크섬과 실행 파일 형식을 확인한 뒤 임시 폴더에서 설치와 재설치를 검사합니다. 빌드 기기와 대상 OS 또는 CPU가 다르면 실행 검증에 빌드 기기용 바이너리를 사용합니다. 운영 전에는 대상 Linux에서 서비스 시작과 실제 통신을 따로 확인하세요.
 
 ### 웹에서 계정으로 서버 공유하기
 

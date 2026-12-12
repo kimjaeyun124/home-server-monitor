@@ -4,6 +4,8 @@
 
 ## 1. 처음 실행하기
 
+Linux 통합 배포본이라면 압축 안의 [설치 안내](../README.md)를 먼저 확인하세요. 설치한 서비스는 `/etc/home-server-monitor-web/`에서 설정을 읽고 `/var/lib/home-server-monitor-web/`에 계정을 저장합니다.
+
 소스에서 실행할 때는 Go 1.26 이상의 환경에서 저장소 루트로 이동합니다.
 
 ```sh
@@ -25,7 +27,7 @@ go run ./cmd/web
 
 웹 서버 실행 환경에 `HSM_AUTH_TOKEN`이 있으면 별도 목록 없이 같은 기기의 `http://127.0.0.1:8787` 에이전트 한 대를 사용합니다. 설정되지 않았으면 등록 서버 0대로 시작합니다. 설치 전에도 팀원을 먼저 초대할 수 있습니다.
 
-여러 에이전트를 사용하려면 `deploy/web-servers.example.json`을 참고해 웹 화면 폴더 바깥에 `servers.json`을 만듭니다. 배포본에는 같은 예시가 `web-servers.example.json`으로 들어 있습니다.
+여러 에이전트를 사용하려면 웹 화면 폴더 바깥에 `servers.json`을 만듭니다. Linux 통합 배포본에서는 `deploy/web-servers.example.json`, 기존 웹 단독 배포본에서는 `web-servers.example.json`을 참고하세요.
 
 ```json
 [
@@ -39,6 +41,8 @@ go run ./cmd/web
 ```sh
 go run ./cmd/web -servers "$HOME/servers.json"
 ```
+
+소스나 Linux 통합 배포본에서 실행 시 `-check`를 추가하면 웹 파일과 주소, 목록, 토큰 설정을 확인하고 종료합니다. 이때 포트를 열거나 계정 데이터를 생성하지 않고 에이전트에도 접속하지 않습니다. 설치된 서비스에서는 `sudo systemctl start home-server-monitor-web-check`로 같은 검사를 실행합니다.
 
 목록을 편집하면 웹 서버를 다시 시작합니다. 에이전트 주소 기준으로 권한이 연결됩니다. 이름이나 순서만 바꾸면 권한이 유지됩니다. 다른 서버를 같은 주소로 교체할 때는 먼저 기존 권한을 회수하세요.
 
