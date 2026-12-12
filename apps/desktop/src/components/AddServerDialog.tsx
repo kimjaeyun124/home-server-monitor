@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { testAgentConnection, type ConnectionTestResult } from "../api";
 import { openCloudflareMonitor, saveServer } from "../native";
 import type { AppConfig, ServerProfile } from "../types";
@@ -35,12 +35,28 @@ export function AddServerDialog({ config, onClose, onSaved }: AddServerDialogPro
   const hostRef = useRef<HTMLInputElement>(null);
   const tunneled = method === "cloudflare";
 
-  useEffect(() => { hostRef.current?.focus(); }, [method]);
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current!;
+    const trigger = document.activeElement === document.body ? document.querySelector<HTMLElement>(".add-server, .rail-add") : null;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      trigger?.focus({ preventScroll: true });
+    };
+  }, []);
+  useLayoutEffect(() => { hostRef.current?.focus(); }, [method]);
+
+  const handleKey = (event: KeyboardEvent<HTMLDialogElement>) => {
+    event.stopPropagation();
+    if (event.key !== "Tab") return;
+    // macOS의 키보드 설정에 따라 WebKit이 버튼을 건너뛰어도 모든 조작에 접근할 수 있게 합니다.
+    const fields = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("input:enabled, select:enabled, button:enabled"));
+    const current = fields.indexOf(event.target as HTMLElement);
+    const next = current < 0 ? (event.shiftKey ? fields.length - 1 : 0) : current + (event.shiftKey ? -1 : 1);
+    event.preventDefault();
+    fields[(next + fields.length) % fields.length]?.focus();
+  };
 
   const buildProfile = (): ServerProfile => {
     if (tunneled) {
@@ -103,7 +119,9 @@ export function AddServerDialog({ config, onClose, onSaved }: AddServerDialogPro
   const missing = tested?.checks.filter((check) => !check.ok).map((check) => `${check.label} 사용 불가`) ?? [];
   const insecure = !tunneled && address.trim() !== "" && !address.trim().toLowerCase().startsWith("https://");
 
-  return <div className="sheet-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+  return <dialog ref={dialogRef} className="sheet-backdrop" aria-label="서버 추가" aria-modal="true"
+    onKeyDown={handleKey} onCancel={(event) => { event.preventDefault(); onClose(); }}
+    onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
     <form className="sheet" aria-label="서버 추가" onSubmit={submit}>
       <div className="sheet-head">
         <h1>서버 추가</h1>
@@ -150,5 +168,5 @@ export function AddServerDialog({ config, onClose, onSaved }: AddServerDialogPro
         <button type="submit" className="btn btn-primary" disabled={busy || !ready}>{busy ? "저장 중…" : "추가"}</button>
       </div>
     </form>
-  </div>;
+  </dialog>;
 }
