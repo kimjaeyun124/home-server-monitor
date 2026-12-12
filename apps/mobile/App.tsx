@@ -11,7 +11,7 @@ import {
   useColorScheme,
   View,
 } from 'react-native';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   LayoutDashboard,
   Boxes,
@@ -94,7 +94,7 @@ function Dashboard({
             onPress={() => select('서버')}
             style={s.row}
           >
-            <Text style={s.title} numberOfLines={1}>
+            <Text style={s.title} numberOfLines={2}>
               {docker ? 'Docker' : host}
             </Text>
             <ChevronDown size={18} color={color.muted} />
@@ -185,9 +185,15 @@ function Dashboard({
 
 function Console({ dark, toggle }: { dark: boolean; toggle: () => void }) {
   const { s, color } = useUI();
-  const { width, height, fontScale } = useWindowDimensions();
-  const wide = width >= 720 && height >= 500;
-  const split = width >= (wide ? 920 : 710) && fontScale <= 1.25;
+  const screen = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const width = screen.width - insets.left - insets.right;
+  const height = screen.height - insets.top - insets.bottom;
+  // 분할 화면과 가로 회전에서도 본문에 남는 폭으로 열 수를 결정합니다.
+  const scale = Math.max(1, screen.fontScale);
+  const wide = width >= 720 * scale && height >= 460 * scale;
+  const railWidth = Math.round((width < 920 ? 178 : 202) * scale);
+  const split = width - (wide ? railWidth : 0) >= 710 * scale;
   const theme = (
     <IconButton label={dark ? '라이트 모드' : '다크 모드'} icon={dark ? Sun : Moon} onPress={toggle} />
   );
@@ -277,7 +283,7 @@ function Console({ dark, toggle }: { dark: boolean; toggle: () => void }) {
     </View>
   );
   const rail = (
-    <View style={[s.rail, width < 920 && { width: 174, paddingHorizontal: 10 }]}>
+    <View style={[s.rail, { width: railWidth }, width < 920 && { paddingHorizontal: 10 }]}>
       <View style={{ paddingLeft: 6, marginBottom: 28 }}>
         <Brand />
       </View>
@@ -299,7 +305,22 @@ function Console({ dark, toggle }: { dark: boolean; toggle: () => void }) {
             </Text>
           </Pressable>
         ))}
-        {!selected && <Text style={[s.muted, { padding: 12 }]}>데모 사용 중</Text>}
+        {!selected && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="데모 서버 열기"
+            onPress={() => setTab('개요')}
+            style={[s.railItem, { backgroundColor: color.paper }]}
+          >
+            <Server size={17} color={color.muted} />
+            <View style={{ flex: 1, gap: 3 }}>
+              <Text style={s.name} numberOfLines={1}>
+                ubuntu-home
+              </Text>
+              <Text style={[s.small, { color: color.blue }]}>데모 서버</Text>
+            </View>
+          </Pressable>
+        )}
       </ScrollView>
       <Button label="서버 추가" secondary icon={Plus} onPress={add} />
     </View>

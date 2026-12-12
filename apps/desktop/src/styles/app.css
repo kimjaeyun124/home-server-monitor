@@ -46,7 +46,7 @@
 .server-row:hover { background: var(--fill); }
 .server-row > svg { flex: none; color: var(--secondary); }
 .server-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
-.server-name { font-weight: 500; }
+.server-name { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .server-sub { overflow: hidden; color: var(--secondary); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .server-meta { color: var(--secondary); font-size: 11px; }
 
@@ -120,8 +120,8 @@
 .toolbar-expand { margin-left: -6px; }
 .toolbar-back { width: 28px; }
 .toolbar-settings { position: absolute; top: 13px; right: 12px; z-index: 2; }
-.toolbar-title { display: flex; flex-direction: column; min-width: 0; }
-.toolbar-name { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.toolbar-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; max-width: min(45%, 42ch); }
+.toolbar-name { overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .toolbar-sub { overflow: hidden; color: var(--secondary); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .toolbar-spacer { flex: 1; }
 
@@ -138,6 +138,18 @@
 .search-field input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--label); font-size: 12px; }
 
 /* 스크롤 위치 보정은 useScrollGuard · ScrollAnchor가 직접 합니다(WebKit에는 없고, 있는 엔진에서도 이중으로 보정되지 않도록 끕니다). */
+/* 좁은 창에서는 검색·기간 선택만 두 번째 줄에 두고 창 제어 단추의 위치는 고정합니다. */
+@media (max-width: 900px) {
+  .toolbar { gap: 8px 6px; padding-left: 14px; }
+  .toolbar-title { flex: 1; max-width: none; }
+  .toolbar-title + .toolbar-spacer { flex: 0; }
+  .toolbar > .search-field, .toolbar > .segmented {
+    order: 1; flex: 1 0 100%; min-width: 0; min-height: 30px;
+  }
+  .toolbar > .segmented button { flex: 1; padding-inline: 4px; white-space: nowrap; }
+}
+.search-field:focus-within { box-shadow: 0 0 0 2px var(--accent); }
+
 .main-scroll { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overflow-anchor: none; }
 
 /* ============ 공용 ============ */
@@ -147,7 +159,7 @@
  * 데이터가 갱신될 때마다 스크롤 위치를 0으로 날렸습니다. :where()라서 선택자의 우선순위는 예전 @container 규칙과 같습니다.
  */
 .content { display: flex; flex-direction: column; padding: 18px 24px 28px; }
-.content-body { display: flex; flex-direction: column; gap: 30px; }
+.content-body { display: flex; flex-direction: column; gap: 24px; }
 .content-body.is-detail { gap: 22px; }
 .content-banner { margin: -4px 0 18px; }
 .grow { flex: 1; }
@@ -188,14 +200,24 @@
 .state-actions .btn { padding: 4px 14px; }
 
 /* ============ 그래프 ============ */
-.metric-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 36px; row-gap: 26px; }
+.metric-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 :where(.main-scroll.cw-le-700) .metric-grid { grid-template-columns: minmax(0, 1fr); }
 :where(.main-scroll.cw-ge-1500) .metric-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.metric { min-width: 0; padding-top: 12px; border-top: 1px solid var(--sep); }
+.metric {
+  min-width: 0; padding: 16px; border: 1px solid var(--sep); border-radius: 14px;
+  background: var(--group-bg); font-variant-numeric: tabular-nums;
+}
+.metric[data-metric="memory"] { --accent: #8954d6; --area: rgba(137, 84, 214, 0.11); }
+@media (prefers-color-scheme: dark) {
+  .metric[data-metric="memory"] { --accent: #b692ff; --area: rgba(182, 146, 255, 0.14); }
+}
+.metric-main h2 { display: flex; align-items: center; gap: 7px; }
+.metric-main h2::before { content: ""; width: 12px; height: 3px; border-radius: 2px; background: var(--accent); }
+.metric:has(.chart.is-stale) h2::before { background: var(--secondary); }
 .metric-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
-.metric-main { display: flex; flex-direction: column; gap: 2px; }
-.metric-main h2, .block-head h2 { color: var(--secondary); font-size: 12px; font-weight: 600; }
-.metric-value { display: flex; align-items: baseline; gap: 4px; }
+.metric-main { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.metric-main h2, .block-head h2 { color: var(--label); font-size: 13px; letter-spacing: 0.01em; font-weight: 600; }
+.metric-value { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 4px; }
 .metric-number { font-size: 24px; font-weight: 600; letter-spacing: -0.3px; }
 .metric-unit { color: var(--secondary); font-size: 14px; }
 .metric-value2 { margin-left: 6px; color: var(--secondary); font-size: 13px; }
@@ -211,12 +233,12 @@
 .chart-body { display: flex; gap: 8px; }
 .chart-plot { position: relative; flex: 1; min-width: 0; height: var(--chart-h); }
 .chart-plot svg { display: block; width: 100%; height: var(--chart-h); overflow: visible; clip-path: inset(-3px 0 -3px 0); }
-.chart-grid { stroke: var(--grid); vector-effect: non-scaling-stroke; }
+.chart-grid { stroke-dasharray: 3 4; stroke: var(--sep); vector-effect: non-scaling-stroke; }
 .chart-base { stroke: var(--sep); vector-effect: non-scaling-stroke; }
 .chart-area { fill: var(--area); stroke: none; }
 .chart.is-stale .chart-area { fill: var(--fill); }
 .chart-threshold { stroke: var(--orange); stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
-.chart-line { fill: none; stroke-width: 1.5; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.chart-line { fill: none; stroke-width: 1.8; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .chart-line-primary { stroke: var(--accent); }
 .chart-line-secondary { stroke: var(--secondary); }
 .chart.is-stale .chart-line-primary { stroke: var(--secondary); }
@@ -260,9 +282,10 @@
 .block-note { color: var(--secondary); font-size: 11px; }
 .block-links { display: flex; align-items: baseline; gap: 14px; }
 
-.volume-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); column-gap: 36px; row-gap: 18px; }
+.volume-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); column-gap: 36px; row-gap: 18px; }
 .volume { display: flex; flex-direction: column; gap: 6px; }
-.volume-line { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.volume-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.volume-line > span { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .volume-name { font-weight: 500; }
 .volume-mount { margin-left: 4px; color: var(--secondary); font-size: 11px; }
 .bar { height: 6px; overflow: hidden; border-radius: 3px; background: var(--fill); }
@@ -427,7 +450,7 @@
 .stack { display: none; border-top: 1px solid var(--sep); }
 :where(.main-scroll.cw-le-900) .list .table-wrap { display: none; }
 :where(.main-scroll.cw-le-900) .list .stack { display: block; }
-.stack-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-left: 16px; }
+.stack-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-left: 16px; }
 .stack-ports { min-width: 0; }
 .stack-row {
   display: flex; flex-direction: column; gap: 9px; width: 100%; padding: 14px 6px;
@@ -438,6 +461,7 @@
 .stack-status { flex: none; max-width: 55%; overflow: hidden; color: var(--secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .stack-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; width: 100%; padding-left: 16px; }
 .stack-metric { display: flex; align-items: center; gap: 8px; }
+:where(.main-scroll.cw-le-420) .stack-metrics { grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .stack-label { width: 36px; color: var(--secondary); font-size: 11px; }
 .spark.is-flex { flex: 1; width: auto; min-width: 0; height: 16px; }
 .mini-bar.is-flex { flex: 1; width: auto; }

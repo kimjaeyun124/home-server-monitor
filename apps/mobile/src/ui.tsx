@@ -158,6 +158,11 @@ export function Meter({ value, tint }: { value?: number | null; tint?: string })
 export function pct(n?: number | null) {
   return n == null ? '—' : Math.round(n) + '%';
 }
+// Docker의 원본 값은 코어별 사용률의 합입니다. Mac과 같은 호스트 기준으로 표시합니다.
+export function containerCPU(value: number | null | undefined, cores: number | null | undefined) {
+  if (value == null || !Number.isFinite(value)) return '—';
+  return (cores && cores > 0 ? value / cores : value).toFixed(1) + '%';
+}
 export function bytes(n?: number | null) {
   if (n == null) return '—';
   if (n < 1024) return Math.round(n) + ' B';
@@ -194,15 +199,15 @@ function styles(color: typeof light) {
       alignItems: 'center',
       justifyContent: 'center',
     },
-    brandName: { fontSize: 18, fontWeight: '700', color: color.text },
-    title: { fontSize: 27, letterSpacing: -0.45, fontWeight: '700', flexShrink: 1, color: color.text },
+    brandName: { flexShrink: 1, fontSize: 17, fontWeight: '700', color: color.text },
+    title: { fontSize: 27, letterSpacing: -0.2, fontWeight: '700', flexShrink: 1, color: color.text },
     sectionTitle: { fontSize: 17, fontWeight: '700', color: color.text, flexShrink: 1 },
     name: { fontSize: 15, fontWeight: '600', color: color.text, flexShrink: 1 },
     muted: { fontSize: 14, lineHeight: 21, color: color.muted },
     small: { fontSize: 12, lineHeight: 18, color: color.muted },
     value: {
       fontSize: 30,
-      letterSpacing: -0.6,
+      letterSpacing: -0.35,
       fontVariant: ['tabular-nums'],
       fontWeight: '600',
       color: color.text,
@@ -213,7 +218,7 @@ function styles(color: typeof light) {
       backgroundColor: color.card,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: color.line,
-      borderRadius: 20,
+      borderRadius: 16,
       minWidth: 0,
     },
     row: { flexDirection: 'row', gap: 9, alignItems: 'center' },
@@ -246,7 +251,7 @@ function styles(color: typeof light) {
       justifyContent: 'center',
       gap: 8,
     },
-    buttonText: { fontSize: 15, fontWeight: '600' },
+    buttonText: { flexShrink: 1, textAlign: 'center', fontSize: 15, fontWeight: '600' },
     secondary: { backgroundColor: color.tint },
     iconButton: { height: 44, width: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
     track: { height: 6, overflow: 'hidden', borderRadius: 4, backgroundColor: color.track },
@@ -278,7 +283,7 @@ function styles(color: typeof light) {
       minHeight: 54,
       borderRadius: 10,
     },
-    tabText: { color: color.muted, fontSize: 12, fontWeight: '600' },
+    tabText: { flexShrink: 1, textAlign: 'center', color: color.muted, fontSize: 12, fontWeight: '600' },
     bottom: {
       flexDirection: 'row',
       backgroundColor: color.card,
@@ -288,7 +293,6 @@ function styles(color: typeof light) {
       paddingVertical: 4,
     },
     rail: {
-      width: 200,
       backgroundColor: color.card,
       borderRightWidth: 1,
       borderColor: color.line,

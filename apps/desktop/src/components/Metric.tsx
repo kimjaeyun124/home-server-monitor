@@ -45,7 +45,7 @@ interface MetricSectionProps {
 export function MetricSection({ spec, from, to, height, stale, startLabel, labelWidth = 44 }: MetricSectionProps) {
   const showExtras = !spec.placeholder || !!spec.keepHeader;
   const legend = spec.legend && showExtras;
-  return <section className="metric" aria-label={spec.title}>
+  return <section className="metric" data-metric={spec.key} aria-label={spec.title}>
     <div className="metric-head">
       <div className="metric-main">
         <h2>{spec.title}</h2>

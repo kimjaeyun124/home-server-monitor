@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, Text, View, useWindowDimensions } from 'react-native';
 import { Cpu, MemoryStick, PinOff, Clock } from 'lucide-react-native';
 import Svg, { Circle, Defs, LinearGradient, Line, Path, Stop } from 'react-native-svg';
 import type { Sample, Snapshot } from './agent';
@@ -24,6 +24,8 @@ export default function Trend({
 }) {
   const { s, color } = useUI();
   const [width, setWidth] = useState(0);
+  const { fontScale } = useWindowDimensions();
+  const narrow = width > 0 && width < 228 * Math.max(1, fontScale);
   const [pin, setPin] = useState<string | null>(null);
   const end = Date.parse(data.collectedAt);
   const from = end - duration;
@@ -98,7 +100,7 @@ export default function Trend({
     .join('  ·  ');
   return (
     <View style={[s.card, { gap: 16, flexGrow: 1, justifyContent: 'space-between' }]}>
-      <View style={s.rowBetween}>
+      <View style={[s.rowBetween, { flexWrap: 'wrap' }]}>
         <Text accessibilityRole="header" style={s.sectionTitle}>
           리소스 사용량
         </Text>
@@ -120,7 +122,7 @@ export default function Trend({
           </View>
         )}
       </View>
-      <View style={s.row}>
+      <View style={[s.row, narrow && { flexDirection: 'column', alignItems: 'stretch', gap: 14 }]}>
         {[
           { label: 'CPU', icon: Cpu, ink: color.blue, value: currentCPU, note: note || '정보 없음' },
           {
@@ -134,15 +136,22 @@ export default function Trend({
           <View
             key={m.label}
             style={{
-              flex: 1,
-              gap: 4,
-              borderLeftWidth: i ? 1 : 0,
+              flex: narrow ? undefined : 1,
+              gap: 5,
+              borderLeftWidth: i && !narrow ? 1 : 0,
               borderColor: color.line,
-              paddingLeft: i ? 16 : 0,
+              paddingLeft: i && !narrow ? 16 : 0,
             }}
           >
             <View style={[s.row, { gap: 6 }]}>
-              <m.icon size={17} color={m.ink} />
+              <View
+                style={[
+                  s.tile,
+                  { width: 26, height: 26, borderRadius: 8, backgroundColor: i ? color.lilac : color.tint },
+                ]}
+              >
+                <m.icon size={16} color={m.ink} />
+              </View>
               <Text style={[s.caption, { color: m.ink }]}>{m.label}</Text>
             </View>
             <Text style={s.value}>{pct(m.value)}</Text>
@@ -217,9 +226,9 @@ export default function Trend({
               )}
             </Pressable>
             <View style={s.rowBetween}>
-              {[from, from + duration / 2, end].map((t) => (
+              {(narrow ? [from, end] : [from, from + duration / 2, end]).map((t) => (
                 <Text key={t} style={[s.small, { fontSize: 11 }]}>
-                  {clock(t, true)}
+                  {clock(t, !narrow)}
                 </Text>
               ))}
             </View>
