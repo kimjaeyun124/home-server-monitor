@@ -2,7 +2,7 @@
 .app-window {
   position: relative;
   display: flex;
-  min-width: 520px;
+  min-width: min(520px, 100%);
   height: 100vh;
   overflow: hidden;
   border: 1px solid var(--frame);
