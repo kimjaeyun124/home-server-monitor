@@ -1111,7 +1111,20 @@
   function applyAppearance() {
     try { localStorage.setItem(appearanceKey,JSON.stringify(appearance)); }
     catch { feedback('이 창에 적용했습니다. 브라우저 저장소를 사용할 수 없습니다.'); }
-    render();
+    // WebKit에서 목록과 터미널을 교체하면 읽던 위치와 입력 중인 내용이 사라집니다.
+    root.dataset.theme = appearance.theme;
+    root.dataset.density = appearance.density;
+    renderToolbar(getServer());
+    globalThis.lucide?.createIcons({root:document.getElementById('theme-trigger'), attrs:{width:16,height:16}});
+    const form = workspace.querySelector('#hsm-appearance-form');
+    if (form) {
+      for (const [name,value] of Object.entries(appearance)) {
+        const field = form.elements.namedItem(name);
+        if (!field) continue;
+        if (field.type === 'checkbox') field.checked = value;
+        else field.value = value;
+      }
+    }
   }
 
   function logTask(label, detail, sourceNode) {
@@ -1393,7 +1406,7 @@
       case 'search': openSearch(); break;
       case 'theme':
         appearance.theme = appearance.theme === 'dark' || (appearance.theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'light' : 'dark';
-        applyAppearance(); document.getElementById('theme-trigger').focus(); break;
+        applyAppearance(); document.getElementById('theme-trigger').focus({preventScroll:true}); break;
       case 'reset-appearance':
         Object.assign(appearance,defaultAppearance);
         applyAppearance(); workspace.querySelector('[data-open="reset-appearance"]')?.focus(); break;
