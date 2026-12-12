@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import {
   actionNames,
   demoRequest,
@@ -72,13 +72,14 @@ export function ProxmoxDemo() {
       .slice()
       .reverse() ?? [];
   const unavailable = busy || !!error;
-  function review(action: Action, target?: Guest, record?: CopyRecord) {
+  function review(action: Action, target?: Guest, record?: CopyRecord, container?: string) {
     if (!data || unavailable) return;
     setDialogError("");
     setSelection({
       action,
       guest: target,
       record,
+      container,
       node: node || data.nodes[0],
       session: data.session,
       revision: data.revision,
@@ -144,23 +145,54 @@ export function ProxmoxDemo() {
               </div>
               <div className="pve-list">
                 {guests.map((g) => (
-                  <button
-                    key={g.id}
-                    className={guest?.id === g.id ? "is-current" : ""}
-                    aria-pressed={guest?.id === g.id}
-                    onClick={() => setSelectedId(g.id)}
-                  >
-                    <Icon name={g.kind === "VM" ? "tab-server" : "cube"} size={17} />
-                    <span>
-                      <strong>{g.name}</strong>
-                      <small>
-                        {g.kind} {g.id} · {g.node}
-                      </small>
-                    </span>
-                    <span className={g.running ? "pve-running" : "pve-stopped"}>
-                      {g.running ? "실행 중" : "정지"}
-                    </span>
-                  </button>
+                  <Fragment key={g.id}>
+                    <button
+                      className={guest?.id === g.id ? "is-current" : ""}
+                      aria-pressed={guest?.id === g.id}
+                      onClick={() => setSelectedId(g.id)}
+                    >
+                      <Icon name={g.kind === "VM" ? "tab-server" : "cube"} size={17} />
+                      <span>
+                        <strong>{g.name}</strong>
+                        <small>
+                          {g.kind} {g.id} · {g.node}
+                        </small>
+                      </span>
+                      <span className={g.running ? "pve-running" : "pve-stopped"}>
+                        {g.running ? "실행 중" : "정지"}
+                      </span>
+                    </button>
+                    {!!g.containers?.length && (
+                      <details className="pve-docker">
+                        <summary>
+                          <Icon name="chevron-right" />
+                          <Icon name="cube" size={14} />
+                          Docker
+                          <span>{g.running ? `${g.containers.filter((item) => item.running).length}/${g.containers.length} 실행 중` : "VM 정지"}</span>
+                        </summary>
+                        {g.containers.map((item) => (
+                          <div className="pve-container" key={item.name}>
+                            <div>
+                              <strong>{item.name}</strong>
+                              <small title={item.image}>{item.image}</small>
+                            </div>
+                            {g.running && (
+                              <div className="pve-actions">
+                                <span className={item.running ? "pve-running" : "pve-stopped"}>{item.running ? "실행 중" : "정지"}</span>
+                                {(item.running ? (["container-restart", "container-stop"] as const) : (["container-start"] as const)).map((action) => (
+                                  <button key={action} className="btn btn-sm" disabled={unavailable}
+                                    aria-label={`${item.name} ${actionNames[action]}`}
+                                    onClick={() => review(action, g, undefined, item.name)}>
+                                    {actionNames[action].replace("컨테이너 ", "")}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </details>
+                    )}
+                  </Fragment>
                 ))}
               </div>
             </section>

@@ -127,6 +127,38 @@
   flex: 1;
   min-width: 0;
 }
+.pve-docker {
+  margin: 0 0 4px 16px;
+  min-width: 0;
+  border-left: 1px solid var(--sep);
+  padding-left: 8px;
+}
+.pve-docker summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 6px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+}
+.pve-docker summary::-webkit-details-marker { display: none; }
+.pve-docker[open] summary > svg:first-child { transform: rotate(90deg); }
+.pve-docker summary span {
+  margin-left: auto;
+  color: var(--secondary);
+  font-size: 11px;
+  font-weight: 400;
+}
+.pve-container {
+  display: grid;
+  gap: 6px;
+  padding: 9px 0 9px 12px;
+  border-top: 1px solid var(--sep);
+}
+.pve-container small { overflow-wrap: anywhere; }
+.pve-container .pve-actions { align-items: center; }
+.pve-container .pve-actions span { margin-right: auto; }
 .pve-demo strong {
   display: block;
   overflow-wrap: anywhere;

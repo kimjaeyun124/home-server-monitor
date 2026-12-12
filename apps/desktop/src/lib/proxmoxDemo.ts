@@ -1,5 +1,6 @@
 export type Resources = { name: string; cores: number; memoryMiB: number };
-export type Guest = Resources & { id: number; node: string; kind: "VM" | "LXC"; running: boolean };
+export type GuestContainer = { name: string; image: string; running: boolean };
+export type Guest = Resources & { containers?: GuestContainer[]; id: number; node: string; kind: "VM" | "LXC"; running: boolean };
 export type CopyRecord = Resources & {
   id: number;
   guestId: number;
@@ -16,6 +17,7 @@ export type Inventory = {
   tasks: { text: string; at: string }[];
 };
 export type Action =
+  "container-start" | "container-stop" | "container-restart" |
   "create" | "configure" | "start" | "stop" | "restart" | "snapshot" | "rollback" | "backup" | "restore";
 export type Command = Partial<Resources> & {
   action: Action;
@@ -24,8 +26,12 @@ export type Command = Partial<Resources> & {
   kind?: Guest["kind"];
   label?: string;
   copyId?: number;
+  container?: string;
 };
 export const actionNames: Record<Action, string> = {
+  "container-start": "컨테이너 시작",
+  "container-stop": "컨테이너 중지",
+  "container-restart": "컨테이너 재시작",
   create: "게스트 생성",
   configure: "설정 변경",
   start: "시작",

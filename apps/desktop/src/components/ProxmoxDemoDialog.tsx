@@ -12,6 +12,7 @@ export type DemoSelection = {
   action: Action;
   guest?: Guest;
   record?: CopyRecord;
+  container?: string;
   node: string;
   session: string;
   revision: number;
@@ -54,6 +55,7 @@ export function ProxmoxDemoDialog({
       action,
       guestId: guest?.id,
       copyId: record?.id,
+      container: selection.container,
       ...(create ? { node, kind } : {}),
       ...(edit ? { name: name.trim(), cores: Number(cores), memoryMiB: Number(memory) } : {}),
       ...(labelRequired ? { label: label.trim() } : {}),
@@ -76,6 +78,7 @@ export function ProxmoxDemoDialog({
             {guest.node} / {guest.kind} {guest.id} · {guest.name}
           </p>
         )}
+        {selection.container && <p>이 게스트의 Docker 컨테이너 ‘{selection.container}’에만 적용합니다.</p>}
         {action === "restore" && (
           <p>백업 ‘{record?.label}’의 설정으로 같은 노드에 정지된 새 게스트를 만듭니다.</p>
         )}
