@@ -234,6 +234,9 @@
 .chart { --chart-h: 120px; --label-w: 44px; }
 .chart-body { display: flex; gap: 8px; }
 .chart-plot { position: relative; flex: 1; min-width: 0; height: var(--chart-h); }
+.chart-plot[role="button"] { cursor: crosshair; }
+.chart-plot:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.chart-plot[aria-pressed="true"] .chart-cursor { background: var(--accent); opacity: 1; }
 .chart-plot svg { display: block; width: 100%; height: var(--chart-h); overflow: visible; clip-path: inset(-3px 0 -3px 0); }
 .chart-grid { stroke-dasharray: 3 4; stroke: var(--sep); vector-effect: non-scaling-stroke; }
 .chart-base { stroke: var(--sep); vector-effect: non-scaling-stroke; }

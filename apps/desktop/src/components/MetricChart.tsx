@@ -25,6 +25,8 @@ interface MetricChartProps {
   formatValue: (value: number, line: ChartLine) => string;
 }
 
+interface Reading { time: number; values: string[] }
+
 const W = 600;
 const H = 120;
 
@@ -63,6 +65,7 @@ function clockText(t: number, span: number): string {
 export function MetricChart({ lines, from, to, min, max, ticks, height, fill = false, threshold = null, stale = false, labelWidth = 44, startLabel, ariaLabel, formatValue }: MetricChartProps) {
   const plotRef = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<number | null>(null);
+  const [pinned, setPinned] = useState<Reading | null>(null);
   const span = Math.max(1, to - from);
   const gapMs = Math.max(45_000, span / 12);
 
@@ -107,27 +110,67 @@ export function MetricChart({ lines, from, to, min, max, ticks, height, fill = f
   const nearest = (line: ChartLine, t: number): ChartPoint | null => {
     let best: ChartPoint | null = null, distance = Infinity;
     for (const point of line.points) {
-      if (point.v == null) continue;
+      if (point.v == null || !Number.isFinite(point.v) || point.t < from || point.t > to) continue;
       const delta = Math.abs(point.t - t);
       if (delta < distance) { distance = delta; best = point; }
     }
     return best && distance <= gapMs ? best : null;
   };
 
-  const onMove = (event: React.MouseEvent) => {
-    const box = plotRef.current?.getBoundingClientRect();
-    if (!box || box.width === 0) return;
-    setHover(Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)));
+  // 고정한 시각의 값만 복사합니다. 새 표본이 도착해도 선택한 데이터가 바뀌지 않습니다.
+  const readingAt = (time: number): Reading | null => {
+    let anchor: number | undefined;
+    const values: string[] = [];
+    for (const line of lines) {
+      const point = nearest(line, time);
+      if (point?.v == null) continue;
+      anchor ??= point.t;
+      values.push((lines.length > 1 ? line.name + " " : "") + formatValue(point.v, line));
+    }
+    return anchor == null ? null : { time: anchor, values };
   };
 
-  const hoverT = hover == null ? null : from + hover * span;
-  const hoverRows = hoverT == null ? [] : lines.map((line) => ({ line, point: nearest(line, hoverT) })).filter((row) => row.point);
-  const hoverAnchor = hoverRows.length ? hoverRows[0].point!.t : hoverT;
-  const hoverPercent = hoverAnchor == null ? 0 : Math.min(100, Math.max(0, ((hoverAnchor - from) / span) * 100));
+  const position = (event: React.MouseEvent) => {
+    const box = plotRef.current!.getBoundingClientRect();
+    return Math.min(1, Math.max(0, (event.clientX - box.left) / Math.max(1, box.width)));
+  };
+  const selection = pinned && pinned.time >= from && pinned.time <= to ? pinned : null;
+  const reading = selection ?? (hover == null ? null : readingAt(from + hover * span));
+  const hoverPercent = reading ? ((reading.time - from) / span) * 100 : 0;
+  const choose = (next: Reading | null) => {
+    setHover(null);
+    setPinned(next);
+  };
+  const step = (backward: boolean, current?: number) => {
+    for (let i = backward ? primary.length - 1 : 0; i >= 0 && i < primary.length; i += backward ? -1 : 1) {
+      const { t, v } = primary[i];
+      if (v == null || !Number.isFinite(v) || t < from || t > to) continue;
+      if (current == null || (backward ? t < current : t > current)) return readingAt(t);
+    }
+    return null;
+  };
+  const onKey = (event: React.KeyboardEvent) => {
+    if (event.key === "Escape") choose(null);
+    else if (event.key === "Enter" || event.key === " ") {
+      if (!event.repeat) choose(selection ? null : reading ?? step(true));
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      const next = step(event.key === "ArrowLeft", reading?.time);
+      if (next) choose(next);
+    } else return;
+    event.preventDefault();
+  };
 
   return <div className={`chart ${stale ? "is-stale" : ""}`} style={{ "--chart-h": `${height}px`, "--label-w": `${labelWidth}px` } as React.CSSProperties}>
     <div className="chart-body">
-      <div className="chart-plot" ref={plotRef} onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
+      <div className="chart-plot" ref={plotRef} role="button" tabIndex={0}
+        aria-pressed={!!selection} aria-label={ariaLabel + (selection ? " · " + clockText(selection.time, span) + " " + selection.values.join(", ") : " · 측정 시점 고정")}
+        aria-keyshortcuts="ArrowLeft ArrowRight Enter Space Escape" onKeyDown={onKey}
+        onMouseMove={(event) => { if (!selection) setHover(position(event)); }}
+        onMouseLeave={() => setHover(null)}
+        onClick={(event) => {
+          const next = event.detail === 0 ? reading ?? step(true) : readingAt(from + position(event) * span);
+          choose(selection && (event.detail === 0 || selection.time === next?.time) ? null : next);
+        }}>
         <svg role="img" aria-label={ariaLabel} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
           <line className="chart-grid" x1="0" y1="0.5" x2={W} y2="0.5"/>
           <line className="chart-grid" x1="0" y1="60" x2={W} y2="60"/>
@@ -138,11 +181,11 @@ export function MetricChart({ lines, from, to, min, max, ticks, height, fill = f
           {endPercent != null && <line className="chart-gap-end" x1={(endPercent / 100) * W} y1="0" x2={(endPercent / 100) * W} y2={H}/>}
         </svg>
         {gapPercent > 0 && <div className="chart-nodata" style={{ width: `${gapPercent}%` }}>기록 없음</div>}
-        {hoverT != null && hoverRows.length > 0 && <>
+        {reading && <>
           <i className="chart-cursor" style={{ left: `${hoverPercent}%` }}/>
           <div className={`chart-tip ${hoverPercent > 62 ? "is-left" : ""}`} style={{ left: `${hoverPercent}%` }} role="presentation">
-            <span>{clockText(hoverAnchor!, span)}</span>
-            {hoverRows.map(({ line, point }) => <strong key={line.name}>{hoverRows.length > 1 ? `${line.name} ` : ""}{formatValue(point!.v as number, line)}</strong>)}
+            <span>{clockText(reading.time, span)}{selection && " · 고정"}</span>
+            {reading.values.map((value, index) => <strong key={index}>{value}</strong>)}
           </div>
         </>}
       </div>

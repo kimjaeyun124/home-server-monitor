@@ -61,7 +61,7 @@ export function MetricSection({ spec, from, to, height, stale, startLabel, label
       </div>}
       {spec.stats && showExtras && <div className="metric-stats">{spec.stats}</div>}
     </div>
-    {spec.chart && !spec.placeholder && <MetricChart
+    {spec.chart && !spec.placeholder && <MetricChart key={startLabel}
       lines={spec.chart.lines} from={from} to={to} min={spec.chart.min} max={spec.chart.max} ticks={spec.chart.ticks}
       height={height} fill={spec.chart.fill} threshold={spec.chart.threshold} stale={stale} labelWidth={labelWidth}
       startLabel={startLabel} ariaLabel={spec.chart.ariaLabel} formatValue={spec.chart.formatValue}/>}
