@@ -35,7 +35,7 @@ export function PortChips({ container, budget = 112, links }: { container: Conta
   }
   const shown = chips.slice(0, count);
   const hidden = chips.slice(count);
-  return <span className="port-chips" aria-label={`포트 ${chips.map((chip) => chip.text).join(", ")}`}>
+  return <span className="port-chips" role="group" aria-label={`포트 ${chips.map((chip) => chip.text).join(", ")}`}>
     {shown.map((chip, index) => {
       const link = links && chip.port ? portAccess(container, chip.port, links.host).link : null;
       if (!link || !links) return <span key={index} className={`port-chip is-${chip.kind}`} title={chip.title}>{chip.text}</span>;

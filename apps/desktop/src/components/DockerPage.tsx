@@ -267,7 +267,7 @@ export function DockerPage({ state, snapshot, stacked, live, query, onClearQuery
       {!stacked && visible.length > 0 && <div className="table-wrap"><div className={`dtable ${hasActions ? "has-actions" : ""}`} role="table" aria-label="컨테이너 표" aria-rowcount={visible.length + 1}>
         <div className="dtable-row dtable-head" role="row" aria-rowindex={1}>
           {headers.map((header, index) => <span key={index} role="columnheader" aria-sort={header.key && header.key === sortKey ? (sortDir === "asc" ? "ascending" : "descending") : header.key ? "none" : undefined} style={{ textAlign: header.align }}>
-            {header.key ? <button className={`sort-btn ${header.key === sortKey ? "is-active" : ""}`} onClick={() => toggleSort(header.key!)}>{header.label}<span aria-hidden="true">{header.key === sortKey ? (sortDir === "asc" ? "↑" : "↓") : ""}</span></button> : header.hidden ? <span className="sr-only">{header.label}</span> : header.label}
+            {header.key ? <button className={`sort-btn ${header.key === sortKey ? "is-active" : ""}`} onClick={() => toggleSort(header.key!)}>{header.label}{header.key === sortKey && <Icon name="chevron-down"/>}</button> : header.hidden ? <span className="sr-only">{header.label}</span> : header.label}
           </span>)}
         </div>
         {renderRows((row, index) => {
