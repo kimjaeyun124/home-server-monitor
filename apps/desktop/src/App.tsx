@@ -119,7 +119,14 @@ function MainWindow() {
   const refreshSeconds = activeProfile?.refreshIntervalSeconds ?? config.refreshIntervalSeconds;
   const monitor = useAgent(activeProfile, refreshSeconds, retryNonce, overviewRange, paused);
   const pulses = useServerPulse(config.servers, activeProfile?.id ?? null);
-  const live = useContainerLive(monitor.snapshot, activeProfile?.id ?? null);
+  const [hidden, setHidden] = useState(() => document.hidden);
+  useEffect(() => {
+    const update = () => setHidden(document.hidden);
+    document.addEventListener("visibilitychange", update);
+    update();
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  const live = useContainerLive(monitor.snapshot, activeProfile?.id ?? null, !hidden);
   // 연결 중단 시에는 매초 재시도 시간을 표시하고 정상일 때는 측정 간격에 맞춥니다.
   const clockMs = monitor.state === "connected" ? Math.min(5, Math.max(1, refreshSeconds)) * 1000 : 1000;
   const tick = useNow(clockMs, !!activeProfile && !paused && page !== "proxmox-demo");
@@ -365,7 +372,8 @@ function MainWindow() {
   // 갱신 중에도 스크롤 위치를 지키고, 화면(서버 · 페이지 · 컨테이너)마다 마지막으로 보던 위치를 기억합니다.
   const scrollRef = useRef<HTMLDivElement>(null);
   const stackedDocker = useContentWidth(scrollRef);
-  const anchorApi = useScrollGuard(scrollRef, `${activeProfile?.id ?? ""}|${page}|${showDockerDetail ? selectedContainerId : ""}`);
+  const viewKey = `${activeProfile?.id ?? ""}|${page}|${showDockerDetail ? selectedContainerId : ""}`;
+  const anchorApi = useScrollGuard(scrollRef, viewKey);
 
   let title: string = activeProfile?.name ?? "";
   let subtitle = activePower ? powerTitle(activePower) : statusLine(monitor.state, !!snapshot, refreshSeconds, paused, monitor.lastReceivedAt, now);
@@ -443,7 +451,7 @@ function MainWindow() {
         <button className="icon-btn toolbar-settings" aria-label="설정 (⌘,)" title="설정 (⌘,)" onClick={() => openSettingsWindow()}><Icon name="gear" size={15}/></button>
       </header>}
       <div className="main-scroll" ref={scrollRef}>
-        <ScrollAnchor api={anchorApi}>
+        <ScrollAnchor api={anchorApi} hidden={hidden} viewKey={viewKey}>
         {page === "proxmox-demo" && <ProxmoxDemo/>}
         {!hasServer && page !== "proxmox-demo" && <div className="empty-state">
           <ServerGlyph/>

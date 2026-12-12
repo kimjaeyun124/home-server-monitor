@@ -4,6 +4,8 @@ import type { AnchorApi } from "../lib/useScrollGuard";
 
 interface ScrollAnchorProps {
   api: RefObject<AnchorApi | null>;
+  hidden: boolean;
+  viewKey: string;
   children?: ReactNode;
 }
 
@@ -13,6 +15,11 @@ interface ScrollAnchorProps {
  * DOM에 요소를 더하지 않으며 자식을 그대로 돌려줍니다.
  */
 export class ScrollAnchor extends Component<ScrollAnchorProps, object, AnchorSnapshot | null> {
+  // 숨김 중에는 스크롤 보정과 본문 그래프 갱신을 건너뜁니다. 서버·화면 전환과 복귀는 즉시 반영합니다.
+  shouldComponentUpdate(next: ScrollAnchorProps): boolean {
+    return !next.hidden || next.viewKey !== this.props.viewKey;
+  }
+
   getSnapshotBeforeUpdate(): AnchorSnapshot | null {
     return this.props.api.current?.capture() ?? null;
   }

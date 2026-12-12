@@ -23,7 +23,7 @@ function rate(current: number | null, previous: number | null, seconds: number):
 }
 
 /** 스냅샷이 들어올 때마다 컨테이너별 표본을 쌓아 스파크라인과 초당 전송량을 계산합니다. */
-export function useContainerLive(snapshot: AgentSnapshot | null, profileId: string | null): Record<string, ContainerLive> {
+export function useContainerLive(snapshot: AgentSnapshot | null, profileId: string | null, visible: boolean): Record<string, ContainerLive> {
   const store = useRef(new Map<string, LivePoint[]>());
   const [live, setLive] = useState<Record<string, ContainerLive>>({});
 
@@ -51,13 +51,15 @@ export function useContainerLive(snapshot: AgentSnapshot | null, profileId: stri
         list = [];
       }
       store.current.set(container.id, list);
+      // 숨긴 동안에도 표본을 쌓아 복귀 후 그래프와 전송률이 이어지게 합니다.
+      if (!visible) continue;
       const a = list[list.length - 2], b = list[list.length - 1];
       const seconds = a && b ? (b.t - a.t) / 1000 : 0;
       next[container.id] = { points: list, rates: { rx: a && b ? rate(b.rx, a.rx, seconds) : null, tx: a && b ? rate(b.tx, a.tx, seconds) : null, rd: a && b ? rate(b.rd, a.rd, seconds) : null, wr: a && b ? rate(b.wr, a.wr, seconds) : null } };
     }
     for (const id of store.current.keys()) if (!seen.has(id)) store.current.delete(id);
-    setLive(next);
-  }, [snapshot?.collectedAt, snapshot?.docker.available]);
+    if (visible) setLive(next);
+  }, [snapshot?.collectedAt, snapshot?.docker.available, visible]);
 
   return live;
 }
