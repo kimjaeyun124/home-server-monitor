@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -21,9 +22,17 @@ import (
 
 func loopback(host string) bool { return host == "localhost" || net.ParseIP(host).IsLoopback() }
 
+func validPort(u *url.URL) bool {
+	if u.Port() == "" {
+		return !strings.HasSuffix(u.Host, ":")
+	}
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	return err == nil && port > 0
+}
+
 func publicOrigin(raw string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSuffix(raw, "/"))
-	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery ||
+	if err != nil || u.Hostname() == "" || !validPort(u) || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery ||
 		!(u.Scheme == "https" || u.Scheme == "http" && loopback(u.Hostname())) {
 		return nil, errors.New("공개 웹 주소는 경로 없는 HTTPS 주소 또는 로컬 HTTP 주소를 사용하세요")
 	}
@@ -74,7 +83,11 @@ func run() error {
 	dir := flag.String("data", "", "계정 보관용 전용 폴더")
 	webRoot := flag.String("assets", "../apps/web", "웹 화면 파일이 있는 폴더")
 	servers := flag.String("servers", "", "에이전트 목록 JSON 파일")
+	check := flag.Bool("check", false, "서버 연결과 데이터 생성 없이 설정과 웹 파일 검사")
 	flag.Parse()
+	if flag.NArg() != 0 || *port < 1 || *port > 65535 {
+		return errors.New("실행 옵션을 확인하세요. 웹 포트는 1~65535 사이여야 합니다")
+	}
 	addr := fmt.Sprintf("127.0.0.1:%d", *port)
 	if *origin == "" {
 		*origin = "http://" + addr
@@ -82,13 +95,6 @@ func run() error {
 	u, err := publicOrigin(*origin)
 	if err != nil {
 		return err
-	}
-	if *dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		*dir = filepath.Join(home, ".local", "share", "home-server-monitor", "web")
 	}
 	targets, err := loadServers(*servers)
 	if err != nil {
@@ -100,7 +106,21 @@ func run() error {
 		if err != nil {
 			return err
 		}
+		if len(b) == 0 {
+			return fmt.Errorf("빈 웹 파일입니다: %s", name)
+		}
 		assets["/"+name] = b
+	}
+	if *check {
+		fmt.Printf("설정 검사 통과 · 웹 포트 %d · 등록 서버 %d대 (연결 생략)\n", *port, len(targets))
+		return nil
+	}
+	if *dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		*dir = filepath.Join(home, ".local", "share", "home-server-monitor", "web")
 	}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -36,7 +37,7 @@ func loadServers(file string) ([]target, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err = json.Unmarshal(data, &targets); err != nil {
+		if err = json.Unmarshal(data, &targets); err != nil || targets == nil {
 			return nil, errors.New("서버 목록 JSON을 확인하세요")
 		}
 	} else if os.Getenv("HSM_AUTH_TOKEN") != "" {
@@ -46,15 +47,15 @@ func loadServers(file string) ([]target, error) {
 	for i := range targets {
 		t := &targets[i]
 		u, err := url.Parse(strings.TrimSpace(t.URL))
-		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery ||
+		if err != nil || u.Hostname() == "" || !validPort(u) || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery ||
 			(u.Path != "" && u.Path != "/") || !(u.Scheme == "https" || u.Scheme == "http" && loopback(u.Hostname())) {
-			return nil, errors.New("에이전트 주소는 HTTPS 또는 이 기기의 HTTP 기본 주소여야 합니다")
+			return nil, fmt.Errorf("서버 목록 %d번째 주소는 HTTPS 또는 이 기기의 HTTP 기본 주소여야 합니다. 포트도 확인하세요", i+1)
 		}
 		t.URL = u.Scheme + "://" + strings.ToLower(u.Host)
 		t.Name = strings.TrimSpace(t.Name)
 		t.token = strings.TrimSpace(os.Getenv(t.TokenEnv))
 		if t.Name == "" || len(t.token) < 32 || len(t.token) > 512 || strings.ContainsAny(t.token, "\r\n") {
-			return nil, errors.New("서버 이름과 에이전트 토큰 환경 변수를 확인하세요")
+			return nil, fmt.Errorf("서버 목록 %d번째 이름과 에이전트 토큰 환경 변수를 확인하세요", i+1)
 		}
 		// 목록 순서나 이름을 바꾸어도 권한을 유지하고 새 주소에는 기존 권한을 넘기지 않습니다.
 		t.id = hex.EncodeToString(digest(t.URL)[:16])
