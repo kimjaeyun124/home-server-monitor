@@ -2,6 +2,8 @@ package collector
 
 import (
 	"context"
+	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -11,7 +13,7 @@ import (
 	"github.com/shirou/gopsutil/v4/host"
 	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
-	"github.com/shirou/gopsutil/v4/net"
+	gnet "github.com/shirou/gopsutil/v4/net"
 	"github.com/shirou/gopsutil/v4/sensors"
 	"home-server-monitor/agent/internal/model"
 )
@@ -53,11 +55,15 @@ func (c *System) Collect(ctx context.Context) model.SystemMetrics {
 		Disks:       []model.DiskMetrics{},
 	}
 
-	if info, err := host.InfoWithContext(ctx); err == nil {
-		metrics.Hostname = nonEmpty(info.Hostname)
-		osName := strings.TrimSpace(strings.Join([]string{info.Platform, info.PlatformVersion}, " "))
-		metrics.OperatingSystem = nonEmpty(osName)
-		metrics.KernelVersion = nonEmpty(info.KernelVersion)
+	// 전체 호스트 조회에 포함되는 프로세스 수, 가상화 환경, 호스트 ID 등은 전송하지 않습니다.
+	if hostname, err := os.Hostname(); err == nil {
+		metrics.Hostname = nonEmpty(hostname)
+	}
+	if platform, _, version, err := host.PlatformInformationWithContext(ctx); err == nil {
+		metrics.OperatingSystem = nonEmpty(strings.TrimSpace(platform + " " + version))
+	}
+	if kernel, err := host.KernelVersionWithContext(ctx); err == nil {
+		metrics.KernelVersion = nonEmpty(kernel)
 	}
 	if uptime, err := host.UptimeWithContext(ctx); err == nil {
 		metrics.UptimeSeconds = &uptime
@@ -113,20 +119,15 @@ func (c *System) collectMemory(ctx context.Context, result *model.MemoryMetrics)
 }
 
 func (c *System) collectNetworks(ctx context.Context, now time.Time, result *[]model.NetworkMetrics) {
-	counters, err := net.IOCountersWithContext(ctx, true)
+	counters, err := gnet.IOCountersWithContext(ctx, true)
 	if err != nil {
 		return
 	}
-	interfaces := map[string]bool{}
-	if stats, err := net.InterfacesWithContext(ctx); err == nil {
-		for _, item := range stats {
-			isUp := false
-			for _, flag := range item.Flags {
-				if strings.EqualFold(flag, "up") || strings.EqualFold(flag, "flagup") {
-					isUp = true
-				}
-			}
-			interfaces[item.Name] = isUp
+	// Docker 가상 장치마다 주소 목록을 만들지 않고 연결 여부만 읽습니다.
+	interfaces := make(map[string]bool, len(counters))
+	if devices, err := net.Interfaces(); err == nil {
+		for _, device := range devices {
+			interfaces[device.Name] = device.Flags&net.FlagUp != 0
 		}
 	}
 	for _, counter := range counters {
@@ -134,16 +135,17 @@ func (c *System) collectNetworks(ctx context.Context, now time.Time, result *[]m
 		if name == "lo" || strings.HasPrefix(name, "docker") || strings.HasPrefix(name, "br-") || strings.HasPrefix(name, "veth") || strings.HasPrefix(name, "virbr") {
 			continue
 		}
-		metric := model.NetworkMetrics{Name: counter.Name, IsUp: interfaces[counter.Name], ReceivedBytes: &counter.BytesRecv, SentBytes: &counter.BytesSent}
+		received, sent := counter.BytesRecv, counter.BytesSent
+		metric := model.NetworkMetrics{Name: counter.Name, IsUp: interfaces[counter.Name], ReceivedBytes: &received, SentBytes: &sent}
 		if previous, ok := c.lastNetwork[counter.Name]; ok {
 			elapsed := now.Sub(previous.readAt).Seconds()
-			if elapsed > 0 && counter.BytesRecv >= previous.received && counter.BytesSent >= previous.sent {
-				metric.ReceiveBytesPerSecond = floatPtr(float64(counter.BytesRecv-previous.received) / elapsed)
-				metric.SendBytesPerSecond = floatPtr(float64(counter.BytesSent-previous.sent) / elapsed)
+			if elapsed > 0 && received >= previous.received && sent >= previous.sent {
+				metric.ReceiveBytesPerSecond = floatPtr(float64(received-previous.received) / elapsed)
+				metric.SendBytesPerSecond = floatPtr(float64(sent-previous.sent) / elapsed)
 			}
 		}
 		(*result) = append(*result, metric)
-		c.lastNetwork[counter.Name] = networkCounter{received: counter.BytesRecv, sent: counter.BytesSent, readAt: now}
+		c.lastNetwork[counter.Name] = networkCounter{received: received, sent: sent, readAt: now}
 	}
 }
 
