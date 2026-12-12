@@ -10,7 +10,7 @@ import {
   Network,
 } from 'lucide-react-native';
 import type { Snapshot, Sample } from './agent';
-import { Section, Meter, bytes, pct, useUI } from './ui';
+import { Section, Meter, bytes, pct, containerCPU, useUI } from './ui';
 import Trend from './Trend';
 
 export default function Overview({
@@ -29,7 +29,7 @@ export default function Overview({
   const disks = system.disks ?? [];
   const interfaces = (system.networks ?? []).filter((n) => n.isUp);
   const containers = docker.containers ?? [];
-  const running = containers.filter((c) => c.state === 'running').length;
+  const running = containers.reduce((count, c) => count + Number(c.state === 'running'), 0);
   const seconds = system.uptimeSeconds;
   const uptime =
     seconds == null
@@ -116,18 +116,18 @@ export default function Overview({
         <Text style={s.muted}>Docker 상태를 확인할 수 없습니다.</Text>
       ) : (
         <>
-          <View style={[s.row, { flexWrap: 'wrap', gap: 16 }]}>
-            <View style={[s.row, { gap: 5 }]}>
+          <View style={[s.row, { flexWrap: 'wrap', gap: 8 }]}>
+            <View style={[s.row, s.chip, { gap: 5, backgroundColor: color.mint }]}>
               <CircleCheck size={16} color={color.green} />
-              <Text style={s.caption}>실행 중 {running}</Text>
+              <Text style={[s.caption, { color: color.green }]}>실행 중 {running}</Text>
             </View>
-            <View style={[s.row, { gap: 5 }]}>
+            <View style={[s.row, s.chip, { gap: 5, backgroundColor: color.paper }]}>
               <CirclePause size={16} color={color.muted} />
               <Text style={s.caption}>미실행 {containers.length - running}</Text>
             </View>
           </View>
           {containers.slice(0, 3).map((item) => (
-            <View key={item.id} style={s.rowBetween}>
+            <View key={item.id} style={[s.rowBetween, { minHeight: 26 }]}>
               <View style={[s.row, { flex: 1 }]}>
                 <Box size={17} color={color.muted} />
                 <Text style={s.name} numberOfLines={1}>
@@ -136,7 +136,7 @@ export default function Overview({
               </View>
               <Text style={s.small}>
                 {item.state === 'running'
-                  ? pct(item.cpuPercent) + ' CPU'
+                  ? containerCPU(item.cpuPercent, system.cpu.logicalCores) + ' CPU'
                   : item.state === 'exited'
                     ? '중지됨'
                     : item.state}
@@ -164,7 +164,7 @@ export default function Overview({
   const chart = <Trend data={data} samples={samples} roomy={split} />;
   return split ? (
     <View style={{ flexDirection: 'row', gap: 16 }}>
-      <View style={{ flex: 1.65, gap: 16 }}>
+      <View style={{ flex: 1.5, gap: 16 }}>
         {chart}
         {summary}
       </View>

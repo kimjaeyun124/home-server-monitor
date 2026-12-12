@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Pressable, Text, TextInput, View } from 'react-native';
 import { Box, ChevronDown, ChevronRight, Play, RotateCw, Square, Search, X } from 'lucide-react-native';
 import { control, type ContainerAction, type Profile, type Snapshot } from './agent';
-import { Button, Notice, Section, bytes, pct, useUI, IconButton } from './ui';
+import { Button, Notice, Section, bytes, containerCPU, useUI, IconButton } from './ui';
 
 const verbs = { start: '시작', stop: '중지', restart: '재시작' };
 export default function DockerList({
@@ -120,7 +120,7 @@ export default function DockerList({
                   {
                     paddingHorizontal: 12,
                     justifyContent: 'center',
-                    minHeight: 42,
+                    minHeight: 44,
                     borderRadius: 12,
                     backgroundColor: filter === title ? color.primary : color.card,
                   },
@@ -168,7 +168,7 @@ export default function DockerList({
                   accessibilityLabel={item.name + ' 상세'}
                   accessibilityState={{ expanded: open }}
                   onPress={() => setSelected(open ? null : item.id)}
-                  style={[s.listRow, { paddingTop: 14, paddingBottom: 2 }]}
+                  style={[s.listRow, { minHeight: 68 }]}
                 >
                   <View style={s.iconTile}>
                     <Box color={color.blue} size={18} />
@@ -181,7 +181,11 @@ export default function DockerList({
                       {running ? '실행 중' : item.state === 'exited' ? '중지됨' : item.state}
                     </Text>
                   </View>
-                  {!open && running && <Text style={s.small}>{pct(item.cpuPercent)} CPU</Text>}
+                  {!open && running && (
+                    <Text style={s.digits}>
+                      {containerCPU(item.cpuPercent, data.system.cpu.logicalCores)} CPU
+                    </Text>
+                  )}
                   {open ? (
                     <ChevronDown size={17} color={color.muted} />
                   ) : (
@@ -202,7 +206,8 @@ export default function DockerList({
                       {item.image}
                     </Text>
                     <Text style={s.small}>
-                      CPU {pct(item.cpuPercent)} · 메모리 {bytes(item.memoryBytes)}
+                      CPU {containerCPU(item.cpuPercent, data.system.cpu.logicalCores)} · 메모리{' '}
+                      {bytes(item.memoryBytes)}
                     </Text>
                     {!!item.ports?.length && (
                       <Text style={s.small}>
