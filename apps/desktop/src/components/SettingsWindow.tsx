@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { deleteServerCredential, loadConfig, openCloudflareMonitor, persistConfig } from "../native";
 import type { AlertSettings, AppConfig, MenuBarItemId, MenuBarSettings, ServerProfile } from "../types";
-import { DEFAULT_REBOOT_COMMAND, DEFAULT_SHUTDOWN_COMMAND, DEFAULT_TERMINAL_FONT, defaultConfig, MENU_BAR_ITEMS, TERMINAL_APP_NAMES, TERMINAL_PANEL, withMenuBarDefaults, withTerminalDefaults } from "../types";
+import { SERVER_PLATFORMS, DEFAULT_REBOOT_COMMAND, DEFAULT_SHUTDOWN_COMMAND, DEFAULT_TERMINAL_FONT, defaultConfig, MENU_BAR_ITEMS, TERMINAL_APP_NAMES, TERMINAL_PANEL, withMenuBarDefaults, withTerminalDefaults } from "../types";
 import type { TerminalSettings } from "../types";
 import { parseSshPort, validCommandLine, validPowerCommand, validSshHost, validSshUser } from "../lib/ssh";
 import { resolveLinkHost, validLinkHost } from "../lib/links";
@@ -68,6 +68,7 @@ function ServerSettings({ server, config, onChange, onRemove, onError }: { serve
   return <>
   <Group title={server.name} note={`${server.baseUrl} · 접근 토큰은 Keychain에 저장됩니다.`}>
     <Row label="이름" htmlFor={`name-${server.id}`} align="field"><CommitInput id={`name-${server.id}`} value={server.name} onCommit={(value) => onChange({ ...server, name: value.trim() || hostName(server.baseUrl) })}/></Row>
+    <Row label="OS 유형"><PopupSelect label={`${server.name} OS 유형`} value={server.platform ?? ""} options={SERVER_PLATFORMS} onChange={(value) => onChange({ ...server, platform: value || undefined })}/></Row>
     <Row label="갱신 주기"><PopupSelect label={`${server.name} 갱신 주기`} value={server.refreshIntervalSeconds ?? config.refreshIntervalSeconds} onChange={(value) => onChange({ ...server, refreshIntervalSeconds: Number(value) })} options={REFRESH_OPTIONS}/></Row>
     <Row label="메뉴 막대에 표시"><Switch label={`${server.name} 메뉴 막대에 표시`} checked={server.showsInMenuBar !== false} onChange={(checked) => onChange({ ...server, showsInMenuBar: checked })}/></Row>
     <Row label="서버 삭제"><button type="button" className={`btn btn-sm ${confirming ? "btn-danger" : ""}`} onClick={ask}>{confirming ? "한 번 더 누르면 삭제" : "삭제…"}</button></Row>

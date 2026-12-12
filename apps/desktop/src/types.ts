@@ -1,4 +1,16 @@
+export const SERVER_PLATFORMS = [
+  { value: "", label: "미지정" },
+  { value: "ubuntu-server", label: "Ubuntu Server" },
+  { value: "ubuntu-desktop", label: "Ubuntu Desktop" },
+  { value: "proxmox", label: "Proxmox VE" },
+  { value: "debian", label: "Debian" },
+  { value: "linux", label: "기타 Linux" },
+  { value: "other", label: "기타" },
+];
+
 export interface ServerProfile {
+  /** 등록할 때 선택한 표시용 유형. 기능은 에이전트가 보고한 정보를 따릅니다. */
+  platform?: string;
   id: string;
   name: string;
   baseUrl: string;

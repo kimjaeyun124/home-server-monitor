@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { AgentSnapshot, ConnectionState, HistoryPoint } from "../types";
+import { SERVER_PLATFORMS, type AgentSnapshot, type ConnectionState, type HistoryPoint } from "../types";
 import { diskLabel, hostCpuPercent, sortContainers, summarizeDocker } from "../lib/docker";
 import { containerKind, containerStatusLabel, containerStatusSub, formatDisk, formatDuration, formatMemory, formatPercentValue, formatRate, formatRateText, niceCeil, tickLabel } from "../lib/format";
 import { RANGE_MS, RANGE_LABEL } from "../lib/ranges";
@@ -9,6 +9,7 @@ import { MetricSection, type MetricSpec } from "./Metric";
 import type { ChartPoint } from "./MetricChart";
 
 interface OverviewProps {
+  platform?: string;
   state: ConnectionState;
   snapshot: AgentSnapshot | null;
   points: HistoryPoint[];
@@ -33,7 +34,7 @@ function rateScale(maxBytes: number): { top: number; unit: "MB/s" | "KB/s"; divi
 /** 개요의 Docker 표에 보여 주는 최대 줄 수 */
 const OVERVIEW_DOCKER_ROWS = 5;
 
-export function Overview({ state, snapshot, points, range, now, lastReceivedAt, retryAt, compact, onRetry, onOpenDocker, onOpenContainer }: OverviewProps) {
+export function Overview({ platform, state, snapshot, points, range, now, lastReceivedAt, retryAt, compact, onRetry, onOpenDocker, onOpenContainer }: OverviewProps) {
   const isLoading = !snapshot && state !== "disconnected";
   const isDisconnected = state === "disconnected";
   const stale = isDisconnected;
@@ -42,6 +43,7 @@ export function Overview({ state, snapshot, points, range, now, lastReceivedAt, 
   const from = to - (RANGE_MS[range] ?? RANGE_MS["5m"]);
   const height = compact ? 96 : 120;
   const system = snapshot?.system;
+  const platformLabel = platform && SERVER_PLATFORMS.find((option) => option.value === platform)?.label;
 
   const series = useMemo(() => {
     const cpu: ChartPoint[] = [], temp: ChartPoint[] = [], mem: ChartPoint[] = [];
@@ -124,7 +126,7 @@ export function Overview({ state, snapshot, points, range, now, lastReceivedAt, 
     <ConnectionBanner disconnected={isDisconnected} hasSnapshot={!!snapshot} lastReceivedAt={lastReceivedAt} retryAt={retryAt} now={now} onRetry={onRetry}/>
     <div className="content-body" style={{ opacity: isDisconnected && snapshot ? 0.62 : 1 }}>
       {system && <div className="overview-host">
-        <span>{system.operatingSystem || system.hostname}</span>
+        <span>{platformLabel || system.operatingSystem || system.hostname}{platformLabel && system.operatingSystem && !system.operatingSystem.startsWith(platformLabel) && ` · ${system.operatingSystem}`}</span>
         <span>{stale ? "마지막 확인 시 " : ""}가동 시간 <strong>{formatDuration(system.uptimeSeconds)}</strong></span>
       </div>}
       <div className="metric-grid">

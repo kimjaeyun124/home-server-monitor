@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { testAgentConnection, type ConnectionTestResult } from "../api";
 import { openCloudflareMonitor, saveServer } from "../native";
-import type { AppConfig, ServerProfile } from "../types";
+import { SERVER_PLATFORMS, type AppConfig, type ServerProfile } from "../types";
 import { Group, PopupSelect, Row, Switch } from "./Controls";
 import { Icon } from "./Icons";
 import { parseSshPort, validSshUser, validTunnelHost } from "../lib/ssh";
@@ -16,6 +16,7 @@ const REFRESH_OPTIONS = [1, 2, 5, 10].map((seconds) => ({ value: seconds, label:
 const CONNECTION_OPTIONS = [{ value: "direct", label: "직접 연결" }, { value: "cloudflare", label: "Cloudflare Tunnel" }];
 
 export function AddServerDialog({ config, onClose, onSaved }: AddServerDialogProps) {
+  const [platform, setPlatform] = useState("");
   const [name, setName] = useState("");
   const [address, setAddress] = useState("");
   const [method, setMethod] = useState("direct");
@@ -69,7 +70,7 @@ export function AddServerDialog({ config, onClose, onSaved }: AddServerDialogPro
       if (!local || local < 1024 || !remote) throw new Error("Mac 로컬 포트는 1024–65535, 에이전트 포트는 1–65535로 입력해 주세요.");
       const baseUrl = `http://127.0.0.1:${local}`;
       if (config.servers.some((server) => server.baseUrl === baseUrl)) throw new Error("등록된 서버가 이 Mac 로컬 포트를 사용 중입니다.");
-      return { id: crypto.randomUUID(), name: name.trim() || host, baseUrl, tokenStored: true,
+      return { id: crypto.randomUUID(), platform: platform || undefined, name: name.trim() || host, baseUrl, tokenStored: true,
         sshUser: user, cloudflareSshHost: host, cloudflareAgentPort: remote, refreshIntervalSeconds: Number(refresh), showsInMenuBar: inMenuBar };
     }
     const raw = address.trim();
@@ -83,7 +84,7 @@ export function AddServerDialog({ config, onClose, onSaved }: AddServerDialogPro
     const sshPortNumber = parseSshPort(sshPort) ?? 22;
     if (user && parseSshPort(sshPort) === null) throw new Error("SSH 포트는 1–65535 사이여야 합니다.");
     return {
-      id: crypto.randomUUID(), name: name.trim() || parsed.hostname, baseUrl, tokenStored: true, refreshIntervalSeconds: Number(refresh), showsInMenuBar: inMenuBar,
+      id: crypto.randomUUID(), platform: platform || undefined, name: name.trim() || parsed.hostname, baseUrl, tokenStored: true, refreshIntervalSeconds: Number(refresh), showsInMenuBar: inMenuBar,
       ...(user ? { sshUser: user, ...(sshPortNumber !== 22 ? { sshPort: sshPortNumber } : {}) } : {}),
     };
   };
@@ -125,10 +126,11 @@ export function AddServerDialog({ config, onClose, onSaved }: AddServerDialogPro
     <form className="sheet" aria-label="서버 추가" onSubmit={submit}>
       <div className="sheet-head">
         <h1>서버 추가</h1>
-        <p>서버에서 실행 중인 메트릭 에이전트의 주소와 토큰을 입력합니다.</p>
+        <p>{platform === "proxmox" ? "Proxmox 호스트의 모니터링 에이전트 주소와 토큰을 입력하세요. VM 관리는 별도 데모에서 지원합니다." : "서버에서 실행 중인 메트릭 에이전트의 주소와 토큰을 입력하세요."}</p>
       </div>
 
       <Group>
+        <Row label="OS 유형"><PopupSelect label="OS 유형" value={platform} options={SERVER_PLATFORMS} onChange={setPlatform}/></Row>
         <Row label="연결 방식"><PopupSelect label="연결 방식" value={method} options={CONNECTION_OPTIONS} onChange={value => { setMethod(value); setTested(null); setError(""); }}/></Row>
         <Row label="이름" htmlFor="f-name" align="field"><input id="f-name" value={name} onChange={(event) => setName(event.target.value)} autoComplete="off"/></Row>
         {tunneled ? <Row label="Cloudflare SSH 도메인" htmlFor="f-tunnel-host" align="field"><input id="f-tunnel-host" ref={hostRef} value={tunnelHost} placeholder="ssh.example.net" onChange={(event) => { setTunnelHost(event.target.value); setTunnelOpened(false); setTested(null); }} autoComplete="off" spellCheck={false} required/></Row>
