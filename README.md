@@ -1,13 +1,18 @@
 # Home Server Monitor
 
-Ubuntu 홈서버의 시스템 및 Docker 상태를 macOS에서 확인하는 모니터링 앱입니다. 화면은 Claude Design 캔버스 **G10 Monitor**(메인 윈도우 · 사이드바/레일 · Docker · 상태 화면 · 서버 추가 시트 · 설정 · 메뉴 막대 패널)를 기준으로 구현했습니다. 디자인의 SSH 터미널 패널(서버 셸 · 컨테이너 셸), 분리 터미널 창, 서버 재시동은 구현했고, 요청에 따라 서버 전원 끄기와 Docker 컨테이너 시작·종료·재시작·포트 표시, **Docker 정리(컨테이너 · 이미지 · 볼륨 삭제)**, 그리고 Docker 화면 아래 입력줄에서 `ps` · `logs` · `restart` 같은 **docker 명령을 SSH로 바로 보내는 기능**을 더했습니다(포트를 보내지 않는 구버전 에이전트에서는 SSH로 읽어 옵니다). Docker 화면은 한눈에 보도록 요약 한 줄(상태 필터 포함) · 여섯 칸 표 · 접어 둘 수 있는 사용량 순위로 정리했고, 개요 · 컨테이너 상세 · 설정도 보조 수치와 긴 안내문을 덜어 단순하게 만들었습니다. 서버를 재시동하는 동안에도 Docker 목록이 비지 않고 마지막으로 본 목록을 흐리게 보여 줍니다. 컨테이너가 게시한 웹 포트는 누르면 **Tailscale 주소를 기본**으로 브라우저에서 열립니다. 터미널은 기본 맥북 터미널(Terminal)이나 Ghostty 같은 외부 터미널 앱으로 열도록 했고, 앱 안의 패널도 선택할 수 있습니다. 앱 이름은 **Home Server Monitor**로 정했습니다.
+Home Server Monitor는 Linux 홈서버의 시스템 사용량과 Docker 상태를 확인하는 도구입니다. Go 에이전트, macOS 앱, 폰·태블릿 앱, 웹 콘솔 데모를 이 저장소의 `main`에서 함께 관리합니다. 각 앱은 필요한 도구만 설치해 독립적으로 실행할 수 있습니다.
 
 ## 구성
 
-- `apps/desktop`: React, TypeScript, Vite, Tauri 2 macOS 앱
-- `agent`: Gin 기반 Go 에이전트와 제한된 Docker API Unix 소켓 프록시
-- `docs`: 아키텍처, HTTP/WebSocket API, Ubuntu 배포 절차
-- `deploy`: systemd 서비스 파일과 환경 파일 예시
+| 위치 | 역할 | 사용 환경 |
+| --- | --- | --- |
+| [agent](agent) | 시스템·Docker 지표 수집, API, Docker 소켓 프록시 | Linux, Go |
+| [apps/desktop](apps/desktop) | 대시보드, 메뉴 막대, SSH 터미널, Docker 관리 | macOS, React·Tauri 2 |
+| [apps/mobile](apps/mobile) | 대시보드, Docker 목록 및 상태 제어 | iOS·iPadOS·Android, Expo·React Native |
+| [apps/web](apps/web) | Proxmox, Linux, Docker, DNS 관리 화면을 체험하는 정적 데모 | 브라우저 |
+| [deploy](deploy) · [docs](docs) | systemd 서비스, 설정 예시, API 및 설치 안내 | 서버 운영 |
+
+모바일 앱이 참조하는 공통 타입은 [apps/desktop/src/types.ts](apps/desktop/src/types.ts)에 있습니다. 저장소 전체를 내려받으면 모바일 개발에 Mac 앱의 빌드 도구를 설치할 필요가 없습니다.
 
 ## 빠른 시작
 
@@ -23,6 +28,8 @@ Ubuntu Server·Desktop 및 Proxmox VE 노드에 에이전트를 설치하고 맥
 
 ### macOS 앱
 
+메뉴 막대에서 CPU와 메모리 사용량을 확인하고, 대시보드에서 서버 재시동·종료와 Docker 컨테이너 제어, 이미지·볼륨 정리를 할 수 있습니다. 서버 및 컨테이너 셸은 기본으로 외부 터미널에서 열리며 앱 내 패널 또는 분리 창도 사용할 수 있습니다. Docker 하단 입력줄에서 `ps`, `logs`, `restart` 같은 명령을 SSH로 전송합니다. 게시된 웹 포트를 열 때는 기본으로 Tailscale 주소를 사용합니다.
+
 ```sh
 cd apps/desktop
 npm ci
@@ -34,6 +41,28 @@ npm run tauri dev
 ```sh
 npm run tauri build
 ```
+
+### 폰·태블릿 앱
+
+저장소 루트에서 아래 명령을 실행하고 개발 서버에서 사용할 기기를 선택합니다. 네이티브 개발 빌드는 `npm run ios` 또는 `npm run android`로 시작합니다.
+
+```sh
+cd apps/mobile
+npm ci
+npm start
+```
+
+등록한 서버가 없으면 읽기 전용 예시를 표시합니다. 실제 서버는 **서버 → 서버 추가**에서 HTTPS 주소와 에이전트 접근 토큰으로 연결합니다. Docker 작업은 서버에서 허용한 경우에만 가능합니다. 클라우드 검증용 스크립트는 [apps/mobile/check-cloud.sh](apps/mobile/check-cloud.sh)에 있습니다.
+
+### 웹 콘솔 데모
+
+웹 콘솔의 원본은 [apps/web](apps/web)입니다. 별도 빌드 없이 저장소 루트에서 다음 명령으로 실행하고 [로컬 콘솔](http://127.0.0.1:8080/)을 엽니다.
+
+```sh
+python3 -m http.server 8080 --bind 127.0.0.1 --directory apps/web
+```
+
+웹 화면에 표시되는 서버, 터미널, Cloudflare DNS는 데모 데이터로 동작합니다. 여기서 수행한 작업은 실제 서버나 Cloudflare 계정에 전송되지 않습니다.
 
 ### Go 실행 파일 빌드
 
