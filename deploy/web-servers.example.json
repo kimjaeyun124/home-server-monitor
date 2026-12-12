@@ -1,0 +1,12 @@
+[
+  {
+    "name": "Ubuntu Home",
+    "url": "http://127.0.0.1:8787",
+    "tokenEnv": "HSM_AUTH_TOKEN"
+  },
+  {
+    "name": "Media Server",
+    "url": "https://media-agent.example.net",
+    "tokenEnv": "HSM_MEDIA_TOKEN"
+  }
+]

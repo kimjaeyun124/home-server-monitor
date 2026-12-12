@@ -1,6 +1,6 @@
 # Home Server Monitor
 
-Home Server Monitor는 Linux 홈서버의 시스템 사용량과 Docker 상태를 확인하는 도구입니다. Go 에이전트, macOS 앱, 폰·태블릿 앱, 웹 콘솔 데모를 이 저장소의 `main`에서 함께 관리합니다. 각 앱은 필요한 도구만 설치해 독립적으로 실행할 수 있습니다.
+Home Server Monitor는 Linux 홈서버의 시스템 사용량과 Docker 상태를 확인하는 도구입니다. Go 에이전트, macOS 앱, 폰·태블릿 앱, 계정 기반 웹 콘솔과 정적 데모를 이 저장소의 `main`에서 함께 관리합니다. 각 앱은 필요한 도구만 설치해 독립적으로 실행할 수 있습니다.
 
 ## 구성
 
@@ -9,7 +9,8 @@ Home Server Monitor는 Linux 홈서버의 시스템 사용량과 Docker 상태�
 | [agent](agent) | 시스템·Docker 지표 수집, API, Docker 소켓 프록시 | Linux, Go |
 | [apps/desktop](apps/desktop) | 대시보드, 메뉴 막대, SSH 터미널, Docker 관리 | macOS, React·Tauri 2 |
 | [apps/mobile](apps/mobile) | 대시보드, Docker 목록 및 상태 제어 | iOS·iPadOS·Android, Expo·React Native |
-| [apps/web](apps/web) | Proxmox, Linux, Docker, DNS 관리 화면을 체험하는 정적 데모 | 브라우저 |
+| [agent/cmd/web](agent/cmd/web) | 사용자 계정, 일회용 초대, 서버별 접근 제어와 에이전트 연결 | Go · SQLite |
+| [apps/web](apps/web) | 공유 서버와 팀 관리 화면, 별도 Proxmox·Linux·Docker·DNS 데모 | 브라우저 |
 | [deploy](deploy) · [docs](docs) | systemd 서비스, 설정 예시, API 및 설치 안내 | 서버 운영 |
 
 모바일 앱이 참조하는 공통 타입은 [apps/desktop/src/types.ts](apps/desktop/src/types.ts)에 있습니다. 저장소 전체를 내려받으면 모바일 개발에 Mac 앱의 빌드 도구를 설치할 필요가 없습니다.
@@ -53,6 +54,17 @@ npm start
 ```
 
 등록한 서버가 없으면 읽기 전용 예시를 표시합니다. 실제 서버는 **서버 → 서버 추가**에서 HTTPS 주소와 에이전트 접근 토큰으로 연결합니다. Docker 작업은 서버에서 허용한 경우에만 가능합니다. 클라우드 검증용 스크립트는 [apps/mobile/check-cloud.sh](apps/mobile/check-cloud.sh)에 있습니다.
+
+### 웹에서 계정으로 서버 공유하기
+
+```sh
+cd agent
+go run ./cmd/web
+```
+
+첫 실행 시 출력되는 `owner-setup.txt` 경로를 확인하고, 파일에 있는 링크를 30분 안에 열어 소유자 계정을 만듭니다. 이후 [로컬 웹 콘솔](http://127.0.0.1:8080/)에 로그인하고 **팀 관리 → 구성원 초대**에서 서버별 권한을 선택합니다. 에이전트를 나중에 연결할 경우 팀원을 미리 초대하고 연결 후 권한을 지정할 수 있습니다.
+
+기본 주소는 이 기기에서만 사용할 수 있습니다. 팀원과 다른 기기에서 사용하려면 [공유 콘솔 실행 및 외부 HTTPS 설정](docs/web-sharing.md)을 참고하세요.
 
 ### 웹 콘솔 데모
 
