@@ -47,14 +47,26 @@ interface DockerPageProps {
   stale?: StaleInfo | null;
 }
 
-function downsample(values: number[], count: number): number[] {
-  if (values.length <= count) return values;
-  return Array.from({ length: count }, (_, index) => values[Math.round((index / (count - 1)) * (values.length - 1))]);
-}
-
-function sparkPath(values: number[]): string {
-  if (values.length < 2) return "";
-  const points = downsample(values, 40);
+function sparkPath(samples: ContainerLive["points"], cores: number | null): string {
+  // 결측치를 제외한 순서로 양 끝까지 균등하게 고릅니다. 전체 기록을 별도 배열로 복사하지 않습니다.
+  let valid = 0;
+  for (const sample of samples) if (sample.cpu != null) valid++;
+  if (valid < 2) return "";
+  const count = Math.min(valid, 40);
+  const points: number[] = [];
+  let cursor = 0, ordinal = 0;
+  for (let i = 0; i < count; i++) {
+    const target = Math.round((i / (count - 1)) * (valid - 1));
+    if (valid === samples.length) {
+      points.push(samples[target].cpu! / (cores || 1));
+      continue;
+    }
+    while (cursor < samples.length) {
+      const cpu = samples[cursor++].cpu;
+      if (cpu == null) continue;
+      if (ordinal++ === target) { points.push(cpu / (cores || 1)); break; }
+    }
+  }
   // 거의 놀고 있는 컨테이너의 작은 흔들림이 꽉 찬 스파이크처럼 보이지 않도록, 눈금 최댓값은 호스트의 4% 밑으로 내려가지 않게 합니다.
   const max = Math.max(Math.max(...points) * 1.15, 4);
   return points.map((value, index) => `${index ? "L" : "M"}${((index / (points.length - 1)) * 100).toFixed(1)} ${(19 - (value / max) * 18).toFixed(1)}`).join(" ");
@@ -152,16 +164,12 @@ export function DockerPage({ state, snapshot, stacked, live, query, onClearQuery
   const rows = useMemo(() => visible.map((item) => {
     const running = item.state === "running";
     const liveItem = live[item.id];
-    const cpuValues: number[] = [];
-    if (running && liveItem) {
-      for (const point of liveItem.points) if (point.cpu != null) cpuValues.push(cores ? point.cpu / cores : point.cpu);
-    }
     const limit = memoryLimit(item, hostTotal);
     const base = limit ?? hostTotal ?? item.memoryBytes ?? 1;
     const memPct = running && item.memoryBytes != null ? Math.min(100, (item.memoryBytes / base) * 100) : 0;
     return {
       item, running, kind: containerKind(item), cpu: running ? formatPercentValue(hostCpuPercent(item, cores), 1) : "—",
-      spark: running ? sparkPath(cpuValues) : "", mem: running ? formatMemory(item.memoryBytes) : "—", memLimit: running && limit ? `/ ${formatMemory(limit)}` : "",
+      spark: running && liveItem ? sparkPath(liveItem.points, cores) : "", mem: running ? formatMemory(item.memoryBytes) : "—", memLimit: running && limit ? `/ ${formatMemory(limit)}` : "",
       memPct, memWarn: running && limit != null && (item.memoryBytes ?? 0) / limit >= 0.9,
       status: containerStatusLabel(item), sub: containerStatusSub(item),
     };
