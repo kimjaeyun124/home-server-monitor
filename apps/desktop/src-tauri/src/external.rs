@@ -490,7 +490,8 @@ mod tests {
             for round in 1..=3 {
                 let marker = directory.join(format!("{}-{round}.txt", app.id));
                 let program = directory.join(format!("fake-ssh-{}-{round}", app.id));
-                fs::write(&program, format!("#!/bin/sh\n{{ echo \"term_program=$TERM_PROGRAM\"; echo \"term=$TERM\"; echo \"tty=$(tty)\"; echo \"agent=${{SSH_AUTH_SOCK:+set}}\"; for a in \"$@\"; do echo \"arg=$a\"; done; }} > {marker}\nsleep 1\nexit 0\n", marker = shell_quote(marker.to_str().unwrap()))).unwrap();
+                // tty 조회 중에도 출력 파일은 이미 생성되므로, 기록을 마친 뒤에만 검사에 노출합니다.
+                fs::write(&program, format!("#!/bin/sh\n{{ echo \"term_program=$TERM_PROGRAM\"; echo \"term=$TERM\"; echo \"tty=$(tty)\"; echo \"agent=${{SSH_AUTH_SOCK:+set}}\"; for a in \"$@\"; do echo \"arg=$a\"; done; }} > {marker}.tmp && /bin/mv {marker}.tmp {marker}\nsleep 1\nexit 0\n", marker = shell_quote(marker.to_str().unwrap()))).unwrap();
                 fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
                 let args: Vec<String> = ["-p", "22", "--", "kim@192.168.0.10", "docker exec -it 0123456789ab sh -c 'echo hi'"].iter().map(|text| text.to_string()).collect();
                 let owned = app.launch == Launch::OwnedInstance;
