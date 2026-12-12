@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { loadConfig, openCloudflareMonitor, persistConfig } from "./native";
@@ -201,30 +201,32 @@ function MainWindow() {
   }, [terminalIntent, activeProfile?.id, terminals]);
 
   // ⌘W: 터미널에 입력 포커스가 있고 탭이 있으면 그 탭을 닫고, 아니면 창을 닫습니다(메인 창은 숨김).
+  const onCloseRequest = useEffectEvent(() => {
+    if (terminals.visible && terminals.activeId != null && document.activeElement?.closest(".terminal-panel")) void terminals.close(terminals.activeId);
+    else void invoke("close_window").catch(() => undefined);
+  });
   useEffect(() => {
     if (!isDesktop()) return;
     let off: (() => void) | undefined;
     let cancelled = false;
-    void listen("close-request", () => {
-      if (terminals.visible && terminals.activeId != null && document.activeElement?.closest(".terminal-panel")) void terminals.close(terminals.activeId);
-      else void invoke("close_window").catch(() => undefined);
-    }).then((fn) => { if (cancelled) fn(); else off = fn; });
+    void listen("close-request", () => { if (!cancelled) onCloseRequest(); }).then((fn) => { if (cancelled) fn(); else off = fn; });
     return () => { cancelled = true; off?.(); };
-  }, [terminals]);
+  }, []);
 
+  const onShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (page === "proxmox-demo" && (event.ctrlKey || (event.metaKey && event.key.toLowerCase() === "t"))) return;
+    if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "`") { event.preventDefault(); if (activeProfile) { if (panelMode) terminals.toggle(); else void openExternal(activeProfile.id); } return; }
+    if (panelMode && event.ctrlKey && !event.metaKey && event.key === "Tab" && terminals.visible) { event.preventDefault(); terminals.cycle(event.shiftKey ? -1 : 1); return; }
+    if (!event.metaKey || event.altKey) return;
+    if (!event.shiftKey && event.key === "n") { event.preventDefault(); setShowAdd(true); }
+    if (!event.shiftKey && event.key === ",") { event.preventDefault(); openSettingsWindow(); }
+    if (panelMode && !event.shiftKey && event.key.toLowerCase() === "t" && activeProfile) { event.preventDefault(); void terminals.start(); }
+  });
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (page === "proxmox-demo" && (event.ctrlKey || (event.metaKey && event.key.toLowerCase() === "t"))) return;
-      if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "`") { event.preventDefault(); if (activeProfile) { if (panelMode) terminals.toggle(); else void openExternal(activeProfile.id); } return; }
-      if (panelMode && event.ctrlKey && !event.metaKey && event.key === "Tab" && terminals.visible) { event.preventDefault(); terminals.cycle(event.shiftKey ? -1 : 1); return; }
-      if (!event.metaKey || event.altKey) return;
-      if (!event.shiftKey && event.key === "n") { event.preventDefault(); setShowAdd(true); }
-      if (!event.shiftKey && event.key === ",") { event.preventDefault(); openSettingsWindow(); }
-      if (panelMode && !event.shiftKey && event.key.toLowerCase() === "t" && activeProfile) { event.preventDefault(); void terminals.start(); }
-    };
+    const onKey = (event: KeyboardEvent) => onShortcut(event);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeProfile, terminals, panelMode, openExternal, page]);
+  }, []);
 
   const updateConfig = useCallback((next: AppConfig) => { setConfig(next); void persistConfig(next).catch((error) => flash(error instanceof Error ? error.message : "설정을 저장하지 못했습니다.")); }, [flash]);
   const navigate = useCallback((next: Page) => { setPage(next); setSelectedContainerId(null); }, []);
