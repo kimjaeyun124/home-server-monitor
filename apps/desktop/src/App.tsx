@@ -152,10 +152,12 @@ function MainWindow() {
   }, [reloadConfig]);
 
   const terminalSettings = withTerminalDefaults(config.terminal);
-  // 터미널은 기본적으로 외부 앱(기본 Terminal · Ghostty)의 새 창에서 열고, 설정에서 "이 앱 안의 패널"을 고르면 하단 패널을 씁니다.
-  const panelMode = terminalSettings.app === TERMINAL_PANEL;
+  // 별도 설정이 없으면 터널의 SSH 비밀번호는 앱 안에서 OpenSSH 프롬프트에 입력합니다.
+  const prefersPanel = (tunneled: boolean) => terminalSettings.app === TERMINAL_PANEL || (tunneled && !config.terminal?.app);
+  const panelDefault = prefersPanel(!!tunnelProfile);
   const terminalAppName = TERMINAL_APP_NAMES[terminalSettings.app] ?? terminalSettings.app;
-  const terminals = useTerminals({ profile: activeProfile, windowLabel: "main", scope: "panel", autoOpen: panelMode && terminalSettings.autoOpen, hostLabel: hostLabelFor(activeProfile?.name ?? ""), notify: flash });
+  const terminals = useTerminals({ profile: activeProfile, windowLabel: "main", scope: "panel", autoOpen: panelDefault && terminalSettings.autoOpen, hostLabel: hostLabelFor(activeProfile?.name ?? ""), notify: flash });
+  const panelMode = panelDefault || terminals.visible;
   const power = usePower();
   const activePower = activeProfile ? power.states[activeProfile.id] ?? null : null;
   const powerValue = useMemo(() => ({ state: activePower, dismiss: () => { if (activeProfile) power.dismiss(activeProfile.id); } }), [activePower, activeProfile, power.dismiss]);
@@ -389,12 +391,15 @@ function MainWindow() {
     return server && user ? { server, login: `${user}@${server.cloudflareSshHost || server.sshHost?.trim() || hostName(server.baseUrl)}` } : null;
   };
   const prefs = withMenuBarDefaults(config.menuBar);
-  const openServerTerminal = (serverId: string) => {
+  const openServerTerminal = (serverId: string, inside: boolean) => {
     const server = config.servers.find((item) => item.id === serverId);
     if (!server) return;
     if (!server.sshUser?.trim()) { flash("이 서버의 SSH 사용자를 먼저 설정해 주세요. 설정 → 서버에서 입력합니다.", 4500); openSettingsWindow("servers"); return; }
-    if (!panelMode) { void openExternal(serverId); return; }
-    if (serverId === activeProfile?.id) void terminals.show();
+    if (!inside) { void openExternal(serverId); return; }
+    if (serverId === activeProfile?.id) {
+      if (page === "proxmox-demo") setPage("overview");
+      void terminals.show();
+    }
     else { setTerminalIntent(serverId); selectServer(serverId); }
   };
   const openContainerTerminal = useCallback((container: { id: string; name: string }) => {
@@ -410,7 +415,11 @@ function MainWindow() {
     const busy = powerActive(power.states[serverId]);
     const hint = !ready ? "SSH 사용자 필요" : busy ? "진행 중" : undefined;
     return [
-      ...(withTerminal ? [{ label: panelMode ? "터미널 열기" : `${terminalAppName}에서 터미널 열기`, onSelect: () => openServerTerminal(serverId), hint: ready ? undefined : "SSH 사용자 필요" } as MenuEntry, { type: "sep" } as MenuEntry] : []),
+      ...(withTerminal ? [
+        { label: "앱 안에서 SSH 열기", onSelect: () => openServerTerminal(serverId, true), hint: ready ? undefined : "SSH 사용자 필요" },
+        ...(!prefersPanel(!!server.cloudflareSshHost) ? [{ label: `${terminalAppName}에서 SSH 열기`, onSelect: () => openServerTerminal(serverId, false), disabled: !ready }] : []),
+        { type: "sep" },
+      ] satisfies MenuEntry[] : []),
       ...(!server.cloudflareSshHost ? [{ label: `${server.name} 재시동…`, disabled: !ready || busy, hint, onSelect: () => requestPower(serverId, "reboot") },
       { label: `${server.name} 전원 끄기…`, danger: true, disabled: !ready || busy, hint, onSelect: () => requestPower(serverId, "shutdown") }, { type: "sep" }] satisfies MenuEntry[] : []),
       { label: ready ? "서버 설정…" : "SSH 사용자 설정…", onSelect: () => openSettingsWindow("servers") },

@@ -104,7 +104,7 @@ export function TerminalPanel({ api, profile, compact, fontFamily, fontSize, onO
     <div className="terminal-head">
       <TerminalTabs api={api} variant="dock"/>
       <span className="terminal-grow"/>
-      {active && <span className="terminal-endpoint">SSH · {active.host}:{active.port}</span>}
+      {active && <span className="terminal-endpoint" title={profile.cloudflareSshHost ? "SSH가 요청하면 서버 비밀번호를 입력하고 Enter를 누르세요. 입력 문자는 표시되지 않습니다." : undefined}>{profile.cloudflareSshHost ? "Cloudflare SSH" : "SSH"} · {active.host}:{active.port}</span>}
       <button className="terminal-action" aria-label="터미널 분리 — 별도 창으로 열기" title="터미널을 별도 창으로 분리" disabled={api.sessions.length === 0} onClick={() => void api.detach()}><Icon name="detach" size={14}/>분리</button>
       <button className="terminal-collapse" aria-label="터미널 패널 숨기기" title="패널 숨기기 (⌃`) — 세션은 계속 유지됩니다" onClick={api.hide}><Icon name="collapse" size={12}/></button>
     </div>
