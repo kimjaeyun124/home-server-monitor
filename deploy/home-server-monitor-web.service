@@ -1,0 +1,28 @@
+[Unit]
+Description=Home Server Monitor web console
+After=network.target
+
+[Service]
+Type=simple
+User=home-server-monitor-web
+Group=home-server-monitor-web
+EnvironmentFile=/etc/home-server-monitor-web/web.env
+StateDirectory=home-server-monitor-web
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/lib/home-server-monitor-web/start.sh -servers /etc/home-server-monitor-web/servers.json -data /var/lib/home-server-monitor-web
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

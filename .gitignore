@@ -18,3 +18,13 @@ agent/*.sqlite3-wal
 !.env.example
 .DS_Store
 *.log
+
+# Private installation files
+agent.env
+web.env
+servers.json
+owner-setup.txt
+accounts.sqlite3
+accounts.sqlite3-*
+metrics.sqlite3
+metrics.sqlite3-*

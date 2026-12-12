@@ -1,0 +1,14 @@
+[Unit]
+Description=Check Home Server Monitor web settings offline
+
+[Service]
+Type=oneshot
+User=home-server-monitor-web
+Group=home-server-monitor-web
+EnvironmentFile=/etc/home-server-monitor-web/web.env
+ExecStart=/usr/local/lib/home-server-monitor-web/start.sh -servers /etc/home-server-monitor-web/servers.json -check
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX
