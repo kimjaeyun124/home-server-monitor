@@ -61,7 +61,8 @@ export function useAgent(profile: ServerProfile | null, refreshIntervalSeconds: 
       setState("idle"); setSnapshot(null); setHistory([]); setLive([]); liveRef.current = []; setError(null); setRetryAt(null); setLastReceivedAt(null);
       return;
     }
-    let disposed = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     let socket: WebSocket | null = null;
     let retryTimer = 0;
     let historyTimer = 0;
@@ -70,7 +71,7 @@ export function useAgent(profile: ServerProfile | null, refreshIntervalSeconds: 
     let lastUiUpdate = 0;
 
     const acceptSnapshot = (next: AgentSnapshot) => {
-      if (disposed) return;
+      if (signal.aborted) return;
       lastUiUpdate = performance.now();
       setSnapshot(next);
       setLastReceivedAt(Date.now());
@@ -81,10 +82,10 @@ export function useAgent(profile: ServerProfile | null, refreshIntervalSeconds: 
       setError(null); setRetryAt(null); setState("connected");
     };
     const refreshHistory = async () => {
-      if (!token || disposed) return;
+      if (!token || signal.aborted) return;
       try {
-        const response = await getHistory(profile, token, rangeRef.current);
-        if (disposed || pausedRef.current) return;
+        const response = await getHistory(profile, token, rangeRef.current, signal);
+        if (signal.aborted || pausedRef.current) return;
         setHistory(response.points);
         const lastTime = response.points.length ? Date.parse(response.points[response.points.length - 1].timestamp) : 0;
         liveRef.current = liveRef.current.filter((point) => Date.parse(point.timestamp) > lastTime);
@@ -92,7 +93,7 @@ export function useAgent(profile: ServerProfile | null, refreshIntervalSeconds: 
       } catch { /* 기록을 못 받아도 실시간 값은 계속 보여줍니다. */ }
     };
     const scheduleReconnect = () => {
-      if (disposed) return;
+      if (signal.aborted) return;
       retryCount += 1;
       // 1회 실패는 일시 지연으로 보고 상태를 바꾸지 않습니다. 2회 연속 stale, 3회 연속 disconnected.
       if (retryCount >= 3) setState("disconnected");
@@ -102,38 +103,50 @@ export function useAgent(profile: ServerProfile | null, refreshIntervalSeconds: 
       retryTimer = window.setTimeout(connect, delay);
     };
     const connect = async () => {
-      if (disposed) return;
+      if (signal.aborted) return;
       setRetryAt(null);
       setState((current) => current === "connected" || current === "stale" || current === "disconnected" ? current : "connecting");
       try {
         if (!token) token = await readServerCredential(profile.id);
-        acceptSnapshot(await getSnapshot(profile, token));
+        // 키체인과 이미 완료된 응답은 취소할 수 없으므로 다음 작업을 시작하기 전에 확인합니다.
+        if (signal.aborted) return;
+        const initial = await getSnapshot(profile, token, signal);
+        if (signal.aborted) return;
+        acceptSnapshot(initial);
         await refreshHistory();
+        if (signal.aborted) return;
         window.clearInterval(historyTimer);
         historyTimer = window.setInterval(() => { void refreshHistory(); }, 10_000);
-        const ticket = await getWebSocketTicket(profile, token);
+        const ticket = await getWebSocketTicket(profile, token, signal);
+        if (signal.aborted) return;
         socket = createAgentWebSocket(profile, ticket);
-        socket.onopen = () => { retryCount = 0; setState("connected"); setError(null); setRetryAt(null); };
+        socket.onopen = () => { if (signal.aborted) return; retryCount = 0; setState("connected"); setError(null); setRetryAt(null); };
         socket.onmessage = (event) => {
           // 서버가 UI보다 자주 보낼 때 버릴 스냅샷은 JSON 객체로 만들지 않습니다.
-          if (disposed || pausedRef.current || performance.now() - lastUiUpdate < refreshIntervalSeconds * 1000) return;
+          if (signal.aborted || pausedRef.current || performance.now() - lastUiUpdate < refreshIntervalSeconds * 1000) return;
           try {
             const message = JSON.parse(String(event.data)) as { type?: string; data?: AgentSnapshot } | AgentSnapshot;
             const data = "data" in message && message.data ? message.data : message as AgentSnapshot;
             if (data.system && data.docker) acceptSnapshot(data);
           } catch { setError("서버에서 읽을 수 없는 실시간 데이터를 받았습니다."); }
         };
-        socket.onerror = () => setError("실시간 연결이 끊겼습니다. 다시 연결을 시도합니다.");
+        socket.onerror = () => { if (!signal.aborted) setError("실시간 연결이 끊겼습니다. 다시 연결을 시도합니다."); };
         socket.onclose = () => scheduleReconnect();
       } catch (cause) {
-        if (disposed) return;
+        if (signal.aborted) return;
         setError(cause instanceof Error ? cause.message : "서버에 연결할 수 없습니다.");
         scheduleReconnect();
       }
     };
     refreshHistoryRef.current = refreshHistory;
     void connect();
-    return () => { disposed = true; refreshHistoryRef.current = null; window.clearTimeout(retryTimer); window.clearInterval(historyTimer); socket?.close(); };
+    return () => {
+      controller.abort();
+      refreshHistoryRef.current = null;
+      window.clearTimeout(retryTimer);
+      window.clearInterval(historyTimer);
+      socket?.close();
+    };
   }, [profile?.id, profile?.baseUrl, refreshIntervalSeconds, retryNonce]);
 
   // 기록 범위만 바뀔 때는 연결을 다시 맺지 않고 기록만 다시 받습니다.

@@ -57,8 +57,8 @@ export const getSnapshot = (profile: ServerProfile, token: string, signal?: Abor
 export const getHistory = (profile: ServerProfile, token: string, range: string, signal?: AbortSignal) => request<HistoryResponse>(profile, token, `/api/v1/history?range=${encodeURIComponent(range)}`, signal);
 export const getContainerHistory = (profile: ServerProfile, token: string, id: string, range: string, signal?: AbortSignal) => request<ContainerHistoryResponse>(profile, token, `/api/v1/docker/containers/${encodeURIComponent(id)}/history?range=${encodeURIComponent(range)}`, signal);
 
-export async function getWebSocketTicket(profile: ServerProfile, token: string): Promise<string> {
-  const result = await request<{ ticket: string }>(profile, token, "/api/v1/auth/ws-ticket");
+export async function getWebSocketTicket(profile: ServerProfile, token: string, signal?: AbortSignal): Promise<string> {
+  const result = await request<{ ticket: string }>(profile, token, "/api/v1/auth/ws-ticket", signal);
   return result.ticket;
 }
 
