@@ -257,3 +257,26 @@ func TestSetupTimeoutAndServerAddresses(t *testing.T) {
 		}
 	}
 }
+
+func TestInviteBeforeServerInstallation(t *testing.T) {
+	s, code := fixture(t)
+	s.targets = nil
+	h, owner := setup(t, s, code)
+	result := expect(t, h, owner, "invites", `{"name":"early","access":{}}`, 200)
+	var link struct{ URL string }
+	if err := json.Unmarshal(result.Body.Bytes(), &link); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, h, nil, "registration", credentials("early", strings.TrimPrefix(link.URL, testOrigin+"/#join=")), 200)
+	guest := signIn(t, h, "early")
+	// 서버를 추가한 다음 프로세스를 다시 시작해도 이전 사용자가 자동으로 권한을 얻지 않아야 합니다.
+	restarted := newWeb(s.db, s.origin, []target{{id: "new", Name: "Lab"}}).handler(nil)
+	expect(t, restarted, guest, "servers/new/snapshot", "", 403)
+	if strings.Contains(expect(t, restarted, guest, "me", "", 200).Body.String(), "Lab") {
+		t.Fatal("새 서버가 자동으로 공유됨")
+	}
+	expect(t, restarted, owner, "members/2/access", `{"access":{"new":"viewer"}}`, 200)
+	if !strings.Contains(expect(t, restarted, guest, "me", "", 200).Body.String(), "Lab") {
+		t.Fatal("지정한 서버가 표시되지 않음")
+	}
+}
