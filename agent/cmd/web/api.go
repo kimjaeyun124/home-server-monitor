@@ -235,7 +235,8 @@ func (s *web) invite(w http.ResponseWriter, r *http.Request, a account) {
 		fail(w, 400, "아이디는 영문 소문자 또는 숫자로 시작해 3~32자로 입력하세요.")
 		return
 	}
-	if len(in.Access) == 0 || !s.validGrants(in.Access) {
+	// 서버를 설치하기 전에도 팀을 만들 수 있습니다. 새 서버의 권한은 항상 별도 지정합니다.
+	if !s.validGrants(in.Access) || (len(s.targets) > 0 && len(in.Access) == 0) {
 		fail(w, 400, "공유할 서버와 권한을 선택하세요.")
 		return
 	}

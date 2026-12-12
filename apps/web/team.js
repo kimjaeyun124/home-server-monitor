@@ -195,7 +195,7 @@
     modal(person ? '권한 관리' : '구성원 초대', `<form data-form="${person?'edit':'invite'}" data-person="${person?.id||''}">
        ${person?`<div class="who">${avatar(person.name)}<strong>${esc(person.name)}</strong></div>`:username + idGuide}
        <div class="permission-picker"><strong>서버별 권한</strong>
-       ${rows || '<p>등록된 서버가 없습니다. 웹 서버에 에이전트 목록을 먼저 설정하세요.</p>'}</div>
+       ${rows || '<p>등록된 서버가 없습니다. 서버를 연결한 후 공유할 권한을 지정하세요. 그전에는 접근 권한이 부여되지 않습니다.</p>'}</div>
        <p class="muted">${person?'저장하면 다음 요청부터 반영됩니다.':'한 번만 사용할 수 있는 링크가 생성되며 24시간 뒤 만료됩니다.'}</p>
        ${more}${errorBox}<footer>${button('close','취소')}${submit(person?'변경 저장':'초대 링크 만들기')}</footer></form>`);
   }
@@ -318,7 +318,7 @@
       const access={};
       for (const s of user.servers) if(data[s.id]) access[s.id]=data[s.id];
       if(action==='invite') {
-        if(!Object.keys(access).length) throw new Error('공유할 서버에서 조회자 또는 운영자를 선택하세요.');
+        if(user.servers.length && !Object.keys(access).length) throw new Error('공유할 서버에서 조회자 또는 운영자를 선택하세요.');
         const result=await api('invites',{name:data.name,access});
         pending=true;
         showInvite(result);
