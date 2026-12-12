@@ -15,6 +15,7 @@ cd apps/desktop/tests/browser && npm install && npm run all
 
 | 스크립트 | 확인하는 것 |
 | --- | --- |
+| `smoke-mac-features.mjs` | 개요의 가동 시간, 그래프 시점 고정 및 키보드 이동, OS 유형 저장, 컨테이너 시작 확인 |
 | `smoke-connection.mjs` | 기록과 연결 티켓이 늦게 도착할 때 서버 전환 및 재연결 |
 | `smoke-redesign.mjs` | Docker 화면: 요약 줄 · 표 칸 · 작업 단추 호버 · 정렬 · 필터 · 검색 · 접이식 순위 · 카드 배치 · 상태별 화면 · 다크 모드 |
 | `smoke-console.mjs` | 명령 입력줄: 출력 모으기 · 자동 완성 · 읽기/변경/위험/막힘 · 스트리밍 · 중지 · 기록 · 필터 · 켜기 안내 · 설정 스위치 |
