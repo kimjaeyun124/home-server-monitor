@@ -69,7 +69,7 @@ export function MetricChart({ lines, from, to, min, max, ticks, height, fill = f
   const geometry = useMemo(() => {
     const x = (t: number) => ((t - from) / span) * W;
     const y = (v: number) => H - Math.min(1, Math.max(0, (v - min) / (max - min || 1))) * H;
-    return lines.map((line) => {
+    const series = lines.map((line, lineIndex) => {
       const segments: Array<Array<[number, number]>> = [];
       let current: Array<[number, number]> = [];
       let previous = -Infinity;
@@ -80,15 +80,26 @@ export function MetricChart({ lines, from, to, min, max, ticks, height, fill = f
         previous = point.t;
       }
       if (current.length) segments.push(current);
-      const paths = segments.map((segment) => monotonePath(segment)).filter(Boolean);
-      const areas = segments.filter((segment) => segment.length > 1).map((segment) => `${monotonePath(segment)} L${segment[segment.length - 1][0].toFixed(1)} ${H} L${segment[0][0].toFixed(1)} ${H} Z`);
+      const paths: string[] = [], areas: string[] = [];
+      for (const segment of segments) {
+        if (segment.length < 2) continue;
+        const path = monotonePath(segment);
+        paths.push(path);
+        if (fill && lineIndex === 0) areas.push(`${path} L${segment[segment.length - 1][0].toFixed(1)} ${H} L${segment[0][0].toFixed(1)} ${H} Z`);
+      }
       return { line, paths, areas };
     });
-  }, [lines, from, span, min, max, gapMs]);
+    return { areas: series[0]?.areas ?? [], strokes: series.reverse() };
+  }, [lines, from, span, min, max, gapMs, fill]);
 
-  const primary = lines[0]?.points.filter((point) => point.v != null) ?? [];
-  const firstT = primary.length ? primary[0].t : null;
-  const lastT = primary.length ? primary[primary.length - 1].t : null;
+  const primary = lines[0]?.points ?? [];
+  const firstT = primary.find((point) => point.v != null)?.t ?? null;
+  let lastT: number | null = null;
+  if (stale) {
+    for (let i = primary.length - 1; i >= 0; i--) {
+      if (primary[i].v != null) { lastT = primary[i].t; break; }
+    }
+  }
   const gapPercent = firstT != null && firstT > from + span * 0.04 ? Math.min(100, ((firstT - from) / span) * 100) : 0;
   const endPercent = stale && lastT != null && lastT < to - span * 0.05 ? ((lastT - from) / span) * 100 : null;
   const thresholdY = threshold ? H - Math.min(1, Math.max(0, (threshold.value - min) / (max - min || 1))) * H : 0;
@@ -121,9 +132,9 @@ export function MetricChart({ lines, from, to, min, max, ticks, height, fill = f
           <line className="chart-grid" x1="0" y1="0.5" x2={W} y2="0.5"/>
           <line className="chart-grid" x1="0" y1="60" x2={W} y2="60"/>
           <line className="chart-base" x1="0" y1="119.5" x2={W} y2="119.5"/>
-          {fill && geometry[0]?.areas.map((area, index) => <path key={index} className="chart-area" d={area}/>)}
+          {fill && geometry.areas.map((area, index) => <path key={index} className="chart-area" d={area}/>)}
           {threshold && <line className="chart-threshold" x1="0" y1={thresholdY} x2={W} y2={thresholdY} style={{ strokeOpacity: stale ? Math.min(threshold.opacity, 0.3) : threshold.opacity }}/>}
-          {[...geometry].reverse().map(({ line, paths }) => paths.map((d, index) => <path key={`${line.name}-${index}`} className={`chart-line chart-line-${line.role}`} d={d}/>))}
+          {geometry.strokes.map(({ line, paths }) => paths.map((d, index) => <path key={`${line.name}-${index}`} className={`chart-line chart-line-${line.role}`} d={d}/>))}
           {endPercent != null && <line className="chart-gap-end" x1={(endPercent / 100) * W} y1="0" x2={(endPercent / 100) * W} y2={H}/>}
         </svg>
         {gapPercent > 0 && <div className="chart-nodata" style={{ width: `${gapPercent}%` }}>기록 없음</div>}

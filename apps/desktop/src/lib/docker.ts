@@ -52,10 +52,9 @@ export function summarizeDocker(snapshot: AgentSnapshot | null): DockerSummary {
 }
 
 /** "6/8 · 문제 1" */
-export function dockerMetaText(snapshot: AgentSnapshot | null): string {
+export function dockerMetaText(snapshot: AgentSnapshot | null, summary = summarizeDocker(snapshot)): string {
   if (!snapshot) return "";
   if (!snapshot.docker.available) return "연결 안 됨";
-  const summary = summarizeDocker(snapshot);
   return summary.problem ? `${summary.running}/${summary.total} · 문제 ${summary.problem}` : `${summary.running}/${summary.total}`;
 }
 

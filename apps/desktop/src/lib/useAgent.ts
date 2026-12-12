@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createAgentWebSocket, getHistory, getSnapshot, getWebSocketTicket } from "../api";
 import { readServerCredential } from "../native";
 import type { AgentSnapshot, ConnectionState, HistoryPoint, ServerProfile } from "../types";
@@ -69,16 +69,15 @@ export function useAgent(profile: ServerProfile | null, refreshIntervalSeconds: 
     let token = "";
     let lastUiUpdate = 0;
 
-    const acceptSnapshot = (next: AgentSnapshot, force = false) => {
+    const acceptSnapshot = (next: AgentSnapshot) => {
       if (disposed) return;
-      if (!force && pausedRef.current) return;
-      const now = performance.now();
-      if (!force && now - lastUiUpdate < refreshIntervalSeconds * 1000) return;
-      lastUiUpdate = now;
+      lastUiUpdate = performance.now();
       setSnapshot(next);
       setLastReceivedAt(Date.now());
-      liveRef.current = [...liveRef.current, livePoint(next)].slice(-LIVE_LIMIT);
-      setLive(liveRef.current);
+      const samples = liveRef.current.slice(1 - LIVE_LIMIT);
+      samples.push(livePoint(next));
+      liveRef.current = samples;
+      setLive(samples);
       setError(null); setRetryAt(null); setState("connected");
     };
     const refreshHistory = async () => {
@@ -108,7 +107,7 @@ export function useAgent(profile: ServerProfile | null, refreshIntervalSeconds: 
       setState((current) => current === "connected" || current === "stale" || current === "disconnected" ? current : "connecting");
       try {
         if (!token) token = await readServerCredential(profile.id);
-        acceptSnapshot(await getSnapshot(profile, token), true);
+        acceptSnapshot(await getSnapshot(profile, token));
         await refreshHistory();
         window.clearInterval(historyTimer);
         historyTimer = window.setInterval(() => { void refreshHistory(); }, 10_000);
@@ -116,6 +115,8 @@ export function useAgent(profile: ServerProfile | null, refreshIntervalSeconds: 
         socket = createAgentWebSocket(profile, ticket);
         socket.onopen = () => { retryCount = 0; setState("connected"); setError(null); setRetryAt(null); };
         socket.onmessage = (event) => {
+          // 서버가 UI보다 자주 보낼 때 버릴 스냅샷은 JSON 객체로 만들지 않습니다.
+          if (disposed || pausedRef.current || performance.now() - lastUiUpdate < refreshIntervalSeconds * 1000) return;
           try {
             const message = JSON.parse(String(event.data)) as { type?: string; data?: AgentSnapshot } | AgentSnapshot;
             const data = "data" in message && message.data ? message.data : message as AgentSnapshot;
@@ -138,7 +139,13 @@ export function useAgent(profile: ServerProfile | null, refreshIntervalSeconds: 
   // 기록 범위만 바뀔 때는 연결을 다시 맺지 않고 기록만 다시 받습니다.
   useEffect(() => { void refreshHistoryRef.current?.(); }, [historyRange]);
 
-  const lastHistory = history.length ? Date.parse(history[history.length - 1].timestamp) : 0;
-  const points = live.length ? [...history, ...live.filter((point) => Date.parse(point.timestamp) > lastHistory)] : history;
+  const points = useMemo(() => {
+    if (!live.length) return history;
+    if (!history.length) return live;
+    const lastHistory = Date.parse(history[history.length - 1].timestamp);
+    const merged = history.slice();
+    for (const point of live) if (Date.parse(point.timestamp) > lastHistory) merged.push(point);
+    return merged;
+  }, [history, live]);
   return { state, snapshot, points, error, lastReceivedAt, retryAt };
 }

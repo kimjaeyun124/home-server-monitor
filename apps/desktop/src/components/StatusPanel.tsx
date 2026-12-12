@@ -53,7 +53,6 @@ export function StatusPanel() {
   const [config, setConfig] = useState<AppConfig>(defaultConfig);
   const [chooser, setChooser] = useState<"none" | "servers" | "items">("none");
   const rootRef = useRef<HTMLDivElement>(null);
-  const now = useNow(1000);
 
   const reload = useCallback(() => { void loadConfig().then(setConfig).catch(() => undefined); }, []);
   useEffect(() => { reload(); }, [reload]);
@@ -69,6 +68,7 @@ export function StatusPanel() {
   const refresh = profile?.refreshIntervalSeconds ?? config.refreshIntervalSeconds;
   const monitor = useAgent(profile, refresh, 0, "5m", false);
   const snapshot = monitor.snapshot;
+  const now = useNow(1000, !!snapshot);
   const disconnected = monitor.state === "disconnected";
   const items = visiblePanelItems(config);
 
@@ -112,7 +112,11 @@ export function StatusPanel() {
     return () => window.removeEventListener("scroll", reset, true);
   }, []);
 
-  const recent = useMemo(() => monitor.points.filter((point) => Date.parse(point.timestamp) >= (snapshot ? Date.parse(snapshot.collectedAt) : now) - WINDOW), [monitor.points, snapshot, now]);
+  const recent = useMemo(() => {
+    if (!snapshot) return [];
+    const cutoff = Date.parse(snapshot.collectedAt) - WINDOW;
+    return monitor.points.filter((point) => Date.parse(point.timestamp) >= cutoff);
+  }, [monitor.points, snapshot]);
   const series = (pick: (point: HistoryPoint) => number | null) => recent.map(pick);
 
   const select = (id: string) => { setChooser("none"); void persistConfig({ ...config, activeServerId: id }).then(reload).catch(() => undefined); };

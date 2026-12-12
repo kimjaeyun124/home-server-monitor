@@ -60,14 +60,16 @@ const NO_CONTAINERS: ContainerMetrics[] = [];
 
 restoreRailWidth();
 
-function useWindowWidth(): number {
-  const [width, setWidth] = useState(() => window.innerWidth);
+function useCompactWindow(): boolean {
+  const [compact, setCompact] = useState(() => window.innerWidth < COMPACT_BREAKPOINT);
   useEffect(() => {
-    const onResize = () => setWidth(window.innerWidth);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    const query = window.matchMedia(`(max-width: ${COMPACT_BREAKPOINT - 1}px)`);
+    const update = () => setCompact(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
   }, []);
-  return width;
+  return compact;
 }
 
 /** 설정 창을 엽니다. `tab`을 주면 그 탭(servers · menubar · terminal …)으로 바로 이동합니다. */
@@ -101,8 +103,7 @@ function MainWindow() {
   const previousConnection = useRef<ConnectionState>("idle");
   const previousContainers = useRef(new Map<string, string>());
 
-  const width = useWindowWidth();
-  const compact = width < COMPACT_BREAKPOINT;
+  const compact = useCompactWindow();
   const sidebarMode: SidebarMode = sidebarOverride && sidebarOverride.compact === compact ? sidebarOverride.mode : compact ? "rail" : "expanded";
   const rail = sidebarMode === "rail";
 
@@ -119,9 +120,11 @@ function MainWindow() {
   const monitor = useAgent(activeProfile, refreshSeconds, retryNonce, overviewRange, paused);
   const pulses = useServerPulse(config.servers, activeProfile?.id ?? null);
   const live = useContainerLive(monitor.snapshot, activeProfile?.id ?? null);
-  const tick = useNow(1000);
+  // 연결 중단 시에는 매초 재시도 시간을 표시하고 정상일 때는 측정 간격에 맞춥니다.
+  const clockMs = monitor.state === "connected" ? Math.min(5, Math.max(1, refreshSeconds)) * 1000 : 1000;
+  const tick = useNow(clockMs, !!activeProfile && !paused && page !== "proxmox-demo");
   const frozen = useRef(tick);
-  if (!paused) frozen.current = tick;
+  if (!paused) frozen.current = Math.max(tick, monitor.lastReceivedAt ?? 0);
   const now = frozen.current;
 
   const noticeTimer = useRef(0);
@@ -290,8 +293,8 @@ function MainWindow() {
   const links = useMemo<LinkContext>(() => ({ host: activeProfile ? resolveLinkHost(activeProfile) : null, onOpen: openLink }), [activeProfile, openLink]);
   const containerActions = useContainerActions(activeProfile, snapshot, flash);
   const controlEnabled = snapshot?.docker.controlEnabled === true;
-  const summary = summarizeDocker(snapshot);
-  const dockerMeta = dockerMetaText(snapshot);
+  const summary = useMemo(() => summarizeDocker(snapshot), [snapshot]);
+  const dockerMeta = dockerMetaText(snapshot, summary);
   // 서버를 재시동하는 동안(엔진 응답 없음)이나 앱을 켰는데 서버에 아직 못 닿을 때는, 목록을 비우지 않고 마지막으로 본 목록을 흐리게 보여 줍니다.
   const lastKnown = useLastKnownDocker(activeProfile?.id ?? null, snapshot);
   const connectingNow = monitor.state === "connecting" || monitor.state === "idle";
@@ -359,7 +362,7 @@ function MainWindow() {
   const showDockerDetail = page === "docker" && selectedContainerId != null;
   // 갱신 중에도 스크롤 위치를 지키고, 화면(서버 · 페이지 · 컨테이너)마다 마지막으로 보던 위치를 기억합니다.
   const scrollRef = useRef<HTMLDivElement>(null);
-  useContentWidth(scrollRef);
+  const stackedDocker = useContentWidth(scrollRef);
   const anchorApi = useScrollGuard(scrollRef, `${activeProfile?.id ?? ""}|${page}|${showDockerDetail ? selectedContainerId : ""}`);
 
   let title: string = activeProfile?.name ?? "";
@@ -447,7 +450,7 @@ function MainWindow() {
           <button className="btn btn-primary btn-large" onClick={() => setShowAdd(true)}>서버 추가…</button>
         </div>}
         {hasServer && page === "overview" && <Overview state={monitor.state} snapshot={snapshot} points={monitor.points} range={overviewRange} now={now} lastReceivedAt={monitor.lastReceivedAt} retryAt={monitor.retryAt} compact={compact} onRetry={retry} onOpenDocker={() => navigate("docker")} onOpenContainer={openContainer}/>}
-        {hasServer && page === "docker" && !showDockerDetail && <DockerPage state={monitor.state} snapshot={dockerSnapshot} stale={stale} live={live} query={dockerQuery} onClearQuery={() => setDockerQuery("")} compact={compact} now={now} lastReceivedAt={monitor.lastReceivedAt} retryAt={monitor.retryAt} onSelect={setSelectedContainerId} onRetry={retry} onGoOverview={() => navigate("overview")} serverName={activeProfile!.name} controlEnabled={controlEnabled && !stale} pending={containerActions.pending} onAction={containerActions.run} onTerminal={isDesktop() ? openContainerTerminal : undefined} onLogs={isDesktop() && !tunnelProfile ? openContainerLogs : undefined} portSource={sshPorts.source} links={links} onOpenSettings={() => openSettingsWindow("servers")}/>}
+        {hasServer && page === "docker" && !showDockerDetail && <DockerPage state={monitor.state} snapshot={dockerSnapshot} stale={stale} live={live} query={dockerQuery} onClearQuery={() => setDockerQuery("")} stacked={stackedDocker} now={now} lastReceivedAt={monitor.lastReceivedAt} retryAt={monitor.retryAt} onSelect={setSelectedContainerId} onRetry={retry} onGoOverview={() => navigate("overview")} serverName={activeProfile!.name} controlEnabled={controlEnabled && !stale} pending={containerActions.pending} onAction={containerActions.run} onTerminal={isDesktop() ? openContainerTerminal : undefined} onLogs={isDesktop() && !tunnelProfile ? openContainerLogs : undefined} portSource={sshPorts.source} links={links} onOpenSettings={() => openSettingsWindow("servers")}/>}
         {hasServer && page === "docker" && showDockerDetail && <ContainerDetail container={selected} profile={activeProfile!} snapshot={dockerSnapshot} stale={stale} state={monitor.state} live={selected ? live[selected.id] : undefined} range={detailRange} now={now} lastReceivedAt={monitor.lastReceivedAt} retryAt={monitor.retryAt} compact={compact} onRetry={retry} controlEnabled={controlEnabled && !stale} pending={selected ? containerActions.pending[selected.id] : undefined} onAction={containerActions.run} onTerminal={isDesktop() ? openContainerTerminal : undefined} onDelete={isDesktop() && !tunnelProfile ? (container) => openCleanup({ kind: "container", id: container.id, name: container.name }) : undefined} onLogs={isDesktop() && !tunnelProfile ? openContainerLogs : undefined} portSource={sshPorts.source} links={links} onOpenSettings={() => openSettingsWindow("servers")}/>}
         </ScrollAnchor>
       </div>

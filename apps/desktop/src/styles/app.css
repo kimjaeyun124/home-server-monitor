@@ -447,9 +447,7 @@
 .is-dim { color: var(--secondary); }
 
 /* 카드 목록(좁은 폭) */
-.stack { display: none; border-top: 1px solid var(--sep); }
-:where(.main-scroll.cw-le-900) .list .table-wrap { display: none; }
-:where(.main-scroll.cw-le-900) .list .stack { display: block; }
+.stack { border-top: 1px solid var(--sep); }
 .stack-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-left: 16px; }
 .stack-ports { min-width: 0; }
 .stack-row {

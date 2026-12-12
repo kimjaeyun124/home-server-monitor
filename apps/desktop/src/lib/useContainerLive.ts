@@ -39,20 +39,23 @@ export function useContainerLive(snapshot: AgentSnapshot | null, profileId: stri
     const seen = new Set<string>();
     for (const container of snapshot.docker.containers) {
       seen.add(container.id);
-      const list = store.current.get(container.id) ?? [];
+      let list = store.current.get(container.id) ?? [];
       if (container.state === "running") {
         const last = list[list.length - 1];
-        if (!last || last.t < t) list.push({ t, cpu: container.cpuPercent, mem: container.memoryBytes, rx: container.networkReceivedBytes, tx: container.networkSentBytes, rd: container.blockReadBytes, wr: container.blockWriteBytes });
-      } else {
-        list.length = 0;
+        if (!last || last.t < t) {
+          // 이전 화면이 가진 배열은 그대로 두고 새 표본을 추가할 배열만 한 번 만듭니다.
+          list = list.slice(1 - LIMIT);
+          list.push({ t, cpu: container.cpuPercent, mem: container.memoryBytes, rx: container.networkReceivedBytes, tx: container.networkSentBytes, rd: container.blockReadBytes, wr: container.blockWriteBytes });
+        }
+      } else if (list.length) {
+        list = [];
       }
-      if (list.length > LIMIT) list.splice(0, list.length - LIMIT);
       store.current.set(container.id, list);
       const a = list[list.length - 2], b = list[list.length - 1];
       const seconds = a && b ? (b.t - a.t) / 1000 : 0;
-      next[container.id] = { points: [...list], rates: { rx: a && b ? rate(b.rx, a.rx, seconds) : null, tx: a && b ? rate(b.tx, a.tx, seconds) : null, rd: a && b ? rate(b.rd, a.rd, seconds) : null, wr: a && b ? rate(b.wr, a.wr, seconds) : null } };
+      next[container.id] = { points: list, rates: { rx: a && b ? rate(b.rx, a.rx, seconds) : null, tx: a && b ? rate(b.tx, a.tx, seconds) : null, rd: a && b ? rate(b.rd, a.rd, seconds) : null, wr: a && b ? rate(b.wr, a.wr, seconds) : null } };
     }
-    for (const id of [...store.current.keys()]) if (!seen.has(id)) store.current.delete(id);
+    for (const id of store.current.keys()) if (!seen.has(id)) store.current.delete(id);
     setLive(next);
   }, [snapshot?.collectedAt, snapshot?.docker.available]);
 

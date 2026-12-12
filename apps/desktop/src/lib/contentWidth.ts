@@ -1,4 +1,4 @@
-import { useLayoutEffect, type RefObject } from "react";
+import { useLayoutEffect, useState, type RefObject } from "react";
 
 /**
  * 폭에 따라 칸 수를 바꾸는 배치(app.css의 `.main-scroll.cw-le-N` · `.main-scroll.cw-ge-N`)의 기준.
@@ -22,13 +22,16 @@ export function applyContentWidthClasses(element: HTMLElement): number {
 }
 
 /** 첫 화면을 그리기 전에 클래스를 붙이고(레이아웃 효과), 이후 폭이 바뀔 때마다 갱신합니다. */
-export function useContentWidth(ref: RefObject<HTMLElement | null>): void {
+export function useContentWidth(ref: RefObject<HTMLElement | null>): boolean {
+  const [stackedDocker, setStackedDocker] = useState(false);
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    applyContentWidthClasses(element);
-    const observer = new ResizeObserver(() => { applyContentWidthClasses(element); });
+    const measure = () => setStackedDocker(applyContentWidthClasses(element) <= 900);
+    measure();
+    const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
   }, [ref]);
+  return stackedDocker;
 }

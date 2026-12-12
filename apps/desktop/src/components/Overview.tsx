@@ -44,14 +44,17 @@ export function Overview({ state, snapshot, points, range, now, lastReceivedAt, 
   const system = snapshot?.system;
 
   const series = useMemo(() => {
-    const t = (point: HistoryPoint) => Date.parse(point.timestamp);
-    return {
-      cpu: points.map((point): ChartPoint => ({ t: t(point), v: point.cpuPercent })),
-      temp: points.map((point): ChartPoint => ({ t: t(point), v: point.temperatureCelsius ?? null })),
-      mem: points.map((point): ChartPoint => ({ t: t(point), v: point.memoryPercent })),
-      rx: points.map((point): ChartPoint => ({ t: t(point), v: point.networkReceiveBytesPerSecond })),
-      tx: points.map((point): ChartPoint => ({ t: t(point), v: point.networkSendBytesPerSecond })),
-    };
+    const cpu: ChartPoint[] = [], temp: ChartPoint[] = [], mem: ChartPoint[] = [];
+    const rx: ChartPoint[] = [], tx: ChartPoint[] = [];
+    for (const point of points) {
+      const t = Date.parse(point.timestamp);
+      cpu.push({ t, v: point.cpuPercent });
+      temp.push({ t, v: point.temperatureCelsius ?? null });
+      mem.push({ t, v: point.memoryPercent });
+      rx.push({ t, v: point.networkReceiveBytesPerSecond });
+      tx.push({ t, v: point.networkSendBytesPerSecond });
+    }
+    return { cpu, temp, mem, rx, tx };
   }, [points]);
 
   const specs = useMemo<MetricSpec[]>(() => {
@@ -60,8 +63,11 @@ export function Overview({ state, snapshot, points, range, now, lastReceivedAt, 
     const memTotal = system?.memory.totalBytes ?? null;
     const memUsed = system?.memory.usedBytes ?? null;
     const noData = !snapshot;
-    const count = (list: ChartPoint[]) => list.filter((point) => point.v != null).length;
-    const placeholderFor = (list: ChartPoint[]): MetricSpec["placeholder"] => isLoading ? "loading" : noData ? "empty" : count(list) < 2 ? "loading" : undefined;
+    const hasPair = (list: ChartPoint[]) => {
+      let count = 0;
+      return list.some((point) => point.v != null && ++count >= 2);
+    };
+    const placeholderFor = (list: ChartPoint[]): MetricSpec["placeholder"] => isLoading ? "loading" : noData ? "empty" : !hasPair(list) ? "loading" : undefined;
     const noDataText = { emptyTitle: "데이터 없음", emptyBody: "서버에 연결되면 표시됩니다." };
 
     const cpu: MetricSpec = {
@@ -70,7 +76,7 @@ export function Overview({ state, snapshot, points, range, now, lastReceivedAt, 
       chart: { lines: [{ name: "CPU", role: "primary", points: series.cpu }], min: 0, max: 100, ticks: ["100%", "50%", "0%"], fill: true, formatValue: (value) => `${value.toFixed(1)}%`, ariaLabel: "CPU 사용률 그래프" },
     };
 
-    const sensorMissing = !!snapshot && tempNow == null && count(series.temp) === 0;
+    const sensorMissing = !!snapshot && tempNow == null && !series.temp.some((point) => point.v != null);
     const temperature: MetricSpec = {
       key: "temp", title: "CPU 온도", value: tempNow == null ? "—" : String(Math.round(tempNow)), unit: "°C",
       placeholder: sensorMissing ? "empty" : placeholderFor(series.temp),
@@ -91,7 +97,10 @@ export function Overview({ state, snapshot, points, range, now, lastReceivedAt, 
     const hasRate = networks.some((item) => item.receiveBytesPerSecond != null);
     const rxNow = hasRate ? networks.reduce((sum, item) => sum + (item.receiveBytesPerSecond ?? 0), 0) : null;
     const txNow = hasRate ? networks.reduce((sum, item) => sum + (item.sendBytesPerSecond ?? 0), 0) : null;
-    const visibleMax = Math.max(0, ...[...series.rx, ...series.tx].filter((point) => point.v != null && point.t >= from).map((point) => point.v as number));
+    let visibleMax = 0;
+    for (const line of [series.rx, series.tx]) {
+      for (const point of line) if (point.t >= from && point.v != null) visibleMax = Math.max(visibleMax, point.v);
+    }
     const scale = rateScale(visibleMax);
     const rxText = formatRate(rxNow);
     const network: MetricSpec = {
@@ -105,7 +114,7 @@ export function Overview({ state, snapshot, points, range, now, lastReceivedAt, 
 
   const disks = system?.disks ?? [];
   const docker = snapshot?.docker;
-  const summary = summarizeDocker(snapshot);
+  const summary = useMemo(() => summarizeDocker(snapshot), [snapshot]);
   const rows = useMemo(() => docker?.available ? sortContainers(docker.containers, "status", "desc", summary.cores) : [], [docker, summary.cores]);
   /** 개요에는 문제 있는 것부터 몇 개만 보여 주고, 나머지는 Docker 화면에서 봅니다. */
   const shown = rows.slice(0, OVERVIEW_DOCKER_ROWS);

@@ -22,7 +22,7 @@ interface DockerPageProps {
   live: Record<string, ContainerLive>;
   query: string;
   onClearQuery: () => void;
-  compact: boolean;
+  stacked: boolean;
   now: number;
   lastReceivedAt: number | null;
   retryAt: number | null;
@@ -86,7 +86,7 @@ function rankingRows(containers: ContainerMetrics[], key: "cpu" | "mem", cores: 
   return rows;
 }
 
-export function DockerPage({ state, snapshot, live, query, onClearQuery, now, lastReceivedAt, retryAt, onSelect, onRetry, onGoOverview, serverName, controlEnabled, pending, onAction, onTerminal, onLogs, portSource, links, onOpenSettings, stale = null }: DockerPageProps) {
+export function DockerPage({ state, snapshot, stacked, live, query, onClearQuery, now, lastReceivedAt, retryAt, onSelect, onRetry, onGoOverview, serverName, controlEnabled, pending, onAction, onTerminal, onLogs, portSource, links, onOpenSettings, stale = null }: DockerPageProps) {
   const controlOn = controlEnabled && !stale; // 마지막 목록을 보여 주는 동안은 에이전트로 시작 · 종료 · 재시작을 보낼 수 없습니다.
   const hasActions = controlOn || !!onTerminal || !!onLogs;
   const [filter, setFilter] = useState<Filter>("all");
@@ -96,7 +96,7 @@ export function DockerPage({ state, snapshot, live, query, onClearQuery, now, la
   useEffect(() => { try { window.localStorage.setItem(RANKING_KEY, rankOpen ? "1" : "0"); } catch { /* 저장하지 못해도 이번 실행에서는 적용됩니다. */ } }, [rankOpen]);
 
   const docker = snapshot?.docker;
-  const summary = summarizeDocker(snapshot);
+  const summary = useMemo(() => summarizeDocker(snapshot), [snapshot]);
   const cores = summary.cores;
   const hostTotal = summary.hostMemoryTotal;
   const isLoading = !snapshot && state !== "disconnected";
@@ -121,8 +121,8 @@ export function DockerPage({ state, snapshot, live, query, onClearQuery, now, la
     return sortContainers(filtered, sortKey, sortDir, cores);
   }, [containers, query, filter, sortKey, sortDir, cores]);
 
-  const cpuRank = useMemo(() => rankingRows(containers, "cpu", cores, hostTotal), [containers, cores, hostTotal]);
-  const memRank = useMemo(() => rankingRows(containers, "mem", cores, hostTotal), [containers, cores, hostTotal]);
+  const cpuRank = useMemo(() => rankOpen ? rankingRows(containers, "cpu", cores, hostTotal) : [], [rankOpen, containers, cores, hostTotal]);
+  const memRank = useMemo(() => rankOpen ? rankingRows(containers, "mem", cores, hostTotal) : [], [rankOpen, containers, cores, hostTotal]);
 
   const dockerCpu = summary.cpuHost;
   const otherCpu = dockerCpu != null && summary.hostCpu != null ? Math.max(0, summary.hostCpu - dockerCpu) : null;
@@ -149,10 +149,13 @@ export function DockerPage({ state, snapshot, live, query, onClearQuery, now, la
     onKeyDown: (event: React.KeyboardEvent) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onSelect(id); } },
   });
 
-  const rowData = (item: ContainerMetrics) => {
+  const rows = useMemo(() => visible.map((item) => {
     const running = item.state === "running";
     const liveItem = live[item.id];
-    const cpuValues = (liveItem?.points ?? []).map((point) => point.cpu == null ? null : cores ? point.cpu / cores : point.cpu).filter((value): value is number => value != null);
+    const cpuValues: number[] = [];
+    if (running && liveItem) {
+      for (const point of liveItem.points) if (point.cpu != null) cpuValues.push(cores ? point.cpu / cores : point.cpu);
+    }
     const limit = memoryLimit(item, hostTotal);
     const base = limit ?? hostTotal ?? item.memoryBytes ?? 1;
     const memPct = running && item.memoryBytes != null ? Math.min(100, (item.memoryBytes / base) * 100) : 0;
@@ -160,10 +163,9 @@ export function DockerPage({ state, snapshot, live, query, onClearQuery, now, la
       item, running, kind: containerKind(item), cpu: running ? formatPercentValue(hostCpuPercent(item, cores), 1) : "—",
       spark: running ? sparkPath(cpuValues) : "", mem: running ? formatMemory(item.memoryBytes) : "—", memLimit: running && limit ? `/ ${formatMemory(limit)}` : "",
       memPct, memWarn: running && limit != null && (item.memoryBytes ?? 0) / limit >= 0.9,
-      up: containerUptimeText(item, now), status: containerStatusLabel(item), sub: containerStatusSub(item),
+      status: containerStatusLabel(item), sub: containerStatusSub(item),
     };
-  };
-  const rows = visible.map(rowData);
+  }), [visible, live, cores, hostTotal]);
 
   return <div className="content">
     <ConnectionBanner disconnected={isDisconnected && !isOffline} stale={stale} hasSnapshot={!!snapshot} lastReceivedAt={lastReceivedAt} retryAt={retryAt} now={now} onRetry={onRetry}/>
@@ -207,31 +209,37 @@ export function DockerPage({ state, snapshot, live, query, onClearQuery, now, la
 
       {portSource && <PortsNotice source={portSource} now={now} onOpenSettings={onOpenSettings ?? (() => undefined)}/>}
 
-      {rows.length > 0 && <div className="table-wrap"><div className={`dtable ${hasActions ? "has-actions" : ""}`} role="table" aria-label="컨테이너 표">
+      {!stacked && rows.length > 0 && <div className="table-wrap"><div className={`dtable ${hasActions ? "has-actions" : ""}`} role="table" aria-label="컨테이너 표">
         <div className="dtable-row dtable-head" role="row">
           {headers.map((header, index) => <span key={index} role="columnheader" aria-sort={header.key && header.key === sortKey ? (sortDir === "asc" ? "ascending" : "descending") : header.key ? "none" : undefined} style={{ textAlign: header.align }}>
             {header.key ? <button className={`sort-btn ${header.key === sortKey ? "is-active" : ""}`} onClick={() => toggleSort(header.key!)}>{header.label}<span aria-hidden="true">{header.key === sortKey ? (sortDir === "asc" ? "↑" : "↓") : ""}</span></button> : header.hidden ? <span className="sr-only">{header.label}</span> : header.label}
           </span>)}
         </div>
-        {rows.map((row) => <div key={row.item.id} className="dtable-row dtable-body" role="row" tabIndex={0} aria-label={`${row.item.name}, ${row.status}, 상세 보기`} {...openRow(row.item.id)}>
-          <span className="cell-name"><span className="cell-title">{row.item.name}</span><span className="cell-image">{row.item.image}</span></span>
-          <span className="cell-status"><span className="cell-state"><StatusDot kind={row.kind === "running" ? "green" : row.kind === "problem" ? "orange" : "hollow"}/>{row.status}<span className="cell-sub">{row.sub}</span></span>{row.up !== "—" && <span className="cell-uptime">{row.up}</span>}</span>
-          <span className="cell-ports"><PortChips container={row.item} links={links}/></span>
-          <span className="cell-cpu"><Spark className="spark" path={row.spark}/><span className={`cell-num ${row.running ? "" : "is-dim"}`}>{row.cpu}</span></span>
-          <span className="cell-mem"><span className="mini-bar"><span className={row.memWarn ? "is-warning" : ""} style={{ width: `${row.memPct}%` }}/></span><span className={`cell-mem-text ${row.running ? "" : "is-dim"}`}>{row.mem} <small>{row.memLimit}</small></span></span>
-          {hasActions && <span className="cell-actions"><ContainerActions variant="row" container={row.item} enabled={controlOn} pending={pending[row.item.id]} onRun={onAction} onTerminal={onTerminal} onLogs={onLogs}/></span>}
-          <Icon name="row-chevron" size={8}/>
-        </div>)}
+        {rows.map((row) => {
+          const up = containerUptimeText(row.item, now);
+          return <div key={row.item.id} className="dtable-row dtable-body" role="row" tabIndex={0} aria-label={`${row.item.name}, ${row.status}, 상세 보기`} {...openRow(row.item.id)}>
+            <span className="cell-name"><span className="cell-title">{row.item.name}</span><span className="cell-image">{row.item.image}</span></span>
+            <span className="cell-status"><span className="cell-state"><StatusDot kind={row.kind === "running" ? "green" : row.kind === "problem" ? "orange" : "hollow"}/>{row.status}<span className="cell-sub">{row.sub}</span></span>{up !== "—" && <span className="cell-uptime">{up}</span>}</span>
+            <span className="cell-ports"><PortChips container={row.item} links={links}/></span>
+            <span className="cell-cpu"><Spark className="spark" path={row.spark}/><span className={`cell-num ${row.running ? "" : "is-dim"}`}>{row.cpu}</span></span>
+            <span className="cell-mem"><span className="mini-bar"><span className={row.memWarn ? "is-warning" : ""} style={{ width: `${row.memPct}%` }}/></span><span className={`cell-mem-text ${row.running ? "" : "is-dim"}`}>{row.mem} <small>{row.memLimit}</small></span></span>
+            {hasActions && <span className="cell-actions"><ContainerActions variant="row" container={row.item} enabled={controlOn} pending={pending[row.item.id]} onRun={onAction} onTerminal={onTerminal} onLogs={onLogs}/></span>}
+            <Icon name="row-chevron" size={8}/>
+          </div>;
+        })}
       </div></div>}
 
-      {rows.length > 0 && <div className="stack">{rows.map((row) => <div key={row.item.id} className="stack-row" role="button" tabIndex={0} aria-label={`${row.item.name}, ${row.status}, 상세 보기`} {...openRow(row.item.id)}>
-        <span className="stack-top"><StatusDot kind={row.kind === "running" ? "green" : row.kind === "problem" ? "orange" : "hollow"}/><span className="stack-name">{row.item.name}</span><span className="stack-status">{[`${row.status} ${row.sub}`.trim(), row.up !== "—" ? row.up : ""].filter(Boolean).join(" · ")}</span></span>
-        <span className="stack-metrics">
-          <span className="stack-metric"><span className="stack-label">CPU</span><Spark className="spark is-flex" path={row.spark}/><span className={`cell-num ${row.running ? "" : "is-dim"}`}>{row.cpu}</span></span>
-          <span className="stack-metric"><span className="stack-label">메모리</span><span className="mini-bar is-flex"><span className={row.memWarn ? "is-warning" : ""} style={{ width: `${row.memPct}%` }}/></span><span className={`cell-num is-wide ${row.running ? "" : "is-dim"}`}>{row.mem}</span></span>
-        </span>
-        {(hasActions || (row.item.ports?.length ?? 0) > 0 || row.item.networkMode === "host") && <span className="stack-foot"><span className="stack-ports"><PortChips container={row.item} budget={260} links={links}/></span>{hasActions && <ContainerActions variant="row" container={row.item} enabled={controlOn} pending={pending[row.item.id]} onRun={onAction} onTerminal={onTerminal} onLogs={onLogs}/>}</span>}
-      </div>)}</div>}
+      {stacked && rows.length > 0 && <div className="stack">{rows.map((row) => {
+        const up = containerUptimeText(row.item, now);
+        return <div key={row.item.id} className="stack-row" role="button" tabIndex={0} aria-label={`${row.item.name}, ${row.status}, 상세 보기`} {...openRow(row.item.id)}>
+          <span className="stack-top"><StatusDot kind={row.kind === "running" ? "green" : row.kind === "problem" ? "orange" : "hollow"}/><span className="stack-name">{row.item.name}</span><span className="stack-status">{[`${row.status} ${row.sub}`.trim(), up !== "—" ? up : ""].filter(Boolean).join(" · ")}</span></span>
+          <span className="stack-metrics">
+            <span className="stack-metric"><span className="stack-label">CPU</span><Spark className="spark is-flex" path={row.spark}/><span className={`cell-num ${row.running ? "" : "is-dim"}`}>{row.cpu}</span></span>
+            <span className="stack-metric"><span className="stack-label">메모리</span><span className="mini-bar is-flex"><span className={row.memWarn ? "is-warning" : ""} style={{ width: `${row.memPct}%` }}/></span><span className={`cell-num is-wide ${row.running ? "" : "is-dim"}`}>{row.mem}</span></span>
+          </span>
+          {(hasActions || (row.item.ports?.length ?? 0) > 0 || row.item.networkMode === "host") && <span className="stack-foot"><span className="stack-ports"><PortChips container={row.item} budget={260} links={links}/></span>{hasActions && <ContainerActions variant="row" container={row.item} enabled={controlOn} pending={pending[row.item.id]} onRun={onAction} onTerminal={onTerminal} onLogs={onLogs}/>}</span>}
+        </div>;
+      })}</div>}
 
       {rows.length === 0 && <div className="no-results">조건과 일치하는 컨테이너가 없습니다. <button className="link" onClick={() => { setFilter("all"); onClearQuery(); }}>필터 지우기</button></div>}
     </section>}
