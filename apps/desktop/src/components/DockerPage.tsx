@@ -226,13 +226,13 @@ export function DockerPage({ state, snapshot, stacked, live, query, onClearQuery
         {rows.map((row) => {
           const up = containerUptimeText(row.item, now);
           return <div key={row.item.id} className="dtable-row dtable-body" role="row" tabIndex={0} aria-label={`${row.item.name}, ${row.status}, 상세 보기`} {...openRow(row.item.id)}>
-            <span className="cell-name"><span className="cell-title">{row.item.name}</span><span className="cell-image">{row.item.image}</span></span>
-            <span className="cell-status"><span className="cell-state"><StatusDot kind={row.kind === "running" ? "green" : row.kind === "problem" ? "orange" : "hollow"}/>{row.status}<span className="cell-sub">{row.sub}</span></span>{up !== "—" && <span className="cell-uptime">{up}</span>}</span>
-            <span className="cell-ports"><PortChips container={row.item} links={links}/></span>
-            <span className="cell-cpu"><Spark className="spark" path={row.spark}/><span className={`cell-num ${row.running ? "" : "is-dim"}`}>{row.cpu}</span></span>
-            <span className="cell-mem"><span className="mini-bar"><span className={row.memWarn ? "is-warning" : ""} style={{ width: `${row.memPct}%` }}/></span><span className={`cell-mem-text ${row.running ? "" : "is-dim"}`}>{row.mem} <small>{row.memLimit}</small></span></span>
-            {hasActions && <span className="cell-actions"><ContainerActions variant="row" container={row.item} enabled={controlOn} pending={pending[row.item.id]} onRun={onAction} onTerminal={onTerminal} onLogs={onLogs}/></span>}
-            <Icon name="row-chevron" size={8}/>
+            <span role="cell" className="cell-name"><span className="cell-title">{row.item.name}</span><span className="cell-image">{row.item.image}</span></span>
+            <span role="cell" className="cell-status"><span className="cell-state"><StatusDot kind={row.kind === "running" ? "green" : row.kind === "problem" ? "orange" : "hollow"}/>{row.status}<span className="cell-sub">{row.sub}</span></span>{up !== "—" && <span className="cell-uptime">{up}</span>}</span>
+            <span role="cell" className="cell-ports"><PortChips container={row.item} links={links}/></span>
+            <span role="cell" className="cell-cpu"><Spark className="spark" path={row.spark}/><span className={`cell-num ${row.running ? "" : "is-dim"}`}>{row.cpu}</span></span>
+            <span role="cell" className="cell-mem"><span className="mini-bar"><span className={row.memWarn ? "is-warning" : ""} style={{ width: `${row.memPct}%` }}/></span><span className={`cell-mem-text ${row.running ? "" : "is-dim"}`}>{row.mem} <small>{row.memLimit}</small></span></span>
+            {hasActions && <span role="cell" className="cell-actions"><ContainerActions variant="row" container={row.item} enabled={controlOn} pending={pending[row.item.id]} onRun={onAction} onTerminal={onTerminal} onLogs={onLogs}/></span>}
+            <span role="cell" className="cell-chevron"><Icon name="row-chevron" size={8}/></span>
           </div>;
         })}
       </div></div>}

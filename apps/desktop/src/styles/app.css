@@ -384,7 +384,7 @@
 .dtable-body { cursor: default; }
 .dtable-body:hover { background: var(--fill); }
 .dtable-body:focus-visible, .stack-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.dtable-body > svg { color: var(--tertiary); }
+.cell-chevron { display: flex; color: var(--tertiary); }
 .dtable-head { box-sizing: content-box; width: auto; height: 30px; border-bottom-color: var(--sep); color: var(--secondary); font-size: 11px; }
 .sort-btn { display: inline-flex; align-items: center; gap: 3px; padding: 0; border: 0; background: transparent; color: var(--secondary); font-size: 11px; font-weight: 400; }
 .sort-btn.is-active { color: var(--label); font-weight: 600; }
