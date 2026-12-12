@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Pressable, Text, View, useWindowDimensions } from 'react-native';
 import { Cpu, MemoryStick, PinOff, Clock } from 'lucide-react-native';
 import Svg, { Circle, Defs, LinearGradient, Line, Path, Stop } from 'react-native-svg';
@@ -29,35 +29,45 @@ export default function Trend({
   const [pin, setPin] = useState<string | null>(null);
   const end = Date.parse(data.collectedAt);
   const from = end - duration;
-  const points = samples.filter((p) => Date.parse(p.timestamp) >= from && Date.parse(p.timestamp) <= end);
-  const selected = points.find((p) => p.timestamp === pin);
   const h = roomy ? 182 : 126;
-  const x = (timestamp: string) => 4 + ((Date.parse(timestamp) - from) / duration) * (width - 8);
   const y = (n: number) => 4 + ((100 - Math.max(0, Math.min(n, 100))) / 100) * (h - 8);
-  // Preserve gaps in readings. Each fill closes on its own baseline.
-  function series(key: 'cpuPercent' | 'memoryPercent', ink: string, fill: string) {
-    let line = '',
-      area = '',
-      first: number | undefined,
-      last = 0;
-    function close() {
-      if (first != null) area += ' L' + last + ' ' + h + ' H' + first + ' Z ';
-      first = undefined;
+  // 선택점을 움직일 때는 시각 파싱과 두 SVG 경로 생성을 반복하지 않습니다.
+  const { points, paths } = useMemo(() => {
+    const points: (Sample & { x: number })[] = [];
+    for (const sample of samples) {
+      const t = Date.parse(sample.timestamp);
+      if (t >= from && t <= end) points.push({ ...sample, x: 4 + ((t - from) / duration) * (width - 8) });
     }
-    for (const p of points) {
-      const value = p[key];
-      if (value == null) {
-        close();
-        continue;
+    function pathFor(key: 'cpuPercent' | 'memoryPercent') {
+      let line = '',
+        area = '',
+        first: number | undefined,
+        last = 0;
+      function close() {
+        if (first != null) area += ' L' + last + ' ' + h + ' H' + first + ' Z ';
+        first = undefined;
       }
-      const px = x(p.timestamp);
-      const part = (first == null ? 'M' : 'L') + px.toFixed(1) + ' ' + y(value).toFixed(1) + ' ';
-      line += part;
-      area += part;
-      first ??= px;
-      last = px;
+      for (const p of points) {
+        const value = p[key];
+        if (value == null) {
+          close();
+          continue;
+        }
+        const px = p.x;
+        const part = (first == null ? 'M' : 'L') + px.toFixed(1) + ' ' + y(value).toFixed(1) + ' ';
+        line += part;
+        area += part;
+        first ??= px;
+        last = px;
+      }
+      close();
+      return { line, area };
     }
-    close();
+    return { points, paths: { cpuPercent: pathFor('cpuPercent'), memoryPercent: pathFor('memoryPercent') } };
+  }, [samples, from, end, width, h]);
+  const selected = pin == null ? undefined : points.find((p) => p.timestamp === pin);
+  function series(key: 'cpuPercent' | 'memoryPercent', ink: string, fill: string) {
+    const { line, area } = paths[key];
     const marker = selected ?? points[points.length - 1];
     return line ? (
       <>
@@ -72,7 +82,7 @@ export default function Trend({
         />
         {marker[key] != null && (
           <Circle
-            cx={x(marker.timestamp)}
+            cx={marker.x}
             cy={y(marker[key])}
             r={selected ? 5 : 4}
             fill={ink}
@@ -181,9 +191,7 @@ export default function Trend({
               style={{ height: h }}
               onPress={(e) => {
                 const px = e.nativeEvent.locationX;
-                const closest = points.reduce((a, b) =>
-                  Math.abs(x(a.timestamp) - px) < Math.abs(x(b.timestamp) - px) ? a : b,
-                );
+                const closest = points.reduce((a, b) => (Math.abs(a.x - px) < Math.abs(b.x - px) ? a : b));
                 setPin(closest === selected ? null : closest.timestamp);
               }}
             >
@@ -211,8 +219,8 @@ export default function Trend({
                     ))}
                     {selected && (
                       <Line
-                        x1={x(selected.timestamp)}
-                        x2={x(selected.timestamp)}
+                        x1={selected.x}
+                        x2={selected.x}
                         y1={0}
                         y2={h}
                         stroke={color.muted}
