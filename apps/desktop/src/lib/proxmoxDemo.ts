@@ -8,16 +8,27 @@ export type CopyRecord = Resources & {
   label: string;
   created: string;
 };
+export type NodeConfig = {
+  bridge: string;
+  address: string;
+  gateway: string;
+  firewall: boolean;
+  inputPolicy: "DROP" | "ACCEPT" | "REJECT";
+  storage: string;
+  capacityGiB: number;
+  usedGiB: number;
+};
 export type Inventory = {
   session: string;
   revision: number;
   nodes: string[];
+  infrastructure?: Record<string, NodeConfig>;
   guests: Guest[];
   copies: CopyRecord[];
   tasks: { text: string; at: string }[];
 };
 export type Action =
-  "container-start" | "container-stop" | "container-restart" |
+  "node-config" | "container-start" | "container-stop" | "container-restart" |
   "create" | "configure" | "start" | "stop" | "restart" | "snapshot" | "rollback" | "backup" | "restore";
 export type Command = Partial<Resources> & {
   action: Action;
@@ -27,8 +38,10 @@ export type Command = Partial<Resources> & {
   label?: string;
   copyId?: number;
   container?: string;
+  settings?: NodeConfig;
 };
 export const actionNames: Record<Action, string> = {
+  "node-config": "노드 설정 변경",
   "container-start": "컨테이너 시작",
   "container-stop": "컨테이너 중지",
   "container-restart": "컨테이너 재시작",

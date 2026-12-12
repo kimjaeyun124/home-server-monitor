@@ -85,6 +85,12 @@ export function ProxmoxDemo() {
       revision: data.revision,
     });
   }
+  function editNode(name: string) {
+    const settings = data?.infrastructure?.[name];
+    if (!data || !settings || unavailable) return;
+    setDialogError("");
+    setSelection({ action: "node-config", node: name, settings, session: data.session, revision: data.revision });
+  }
   function actionButton(action: Action, disabled = false) {
     return (
       <button className="btn" disabled={unavailable || disabled} onClick={() => review(action, guest)}>
@@ -137,6 +143,29 @@ export function ProxmoxDemo() {
               <Icon name="plus" size={13} /> VM·LXC 만들기
             </button>
           </div>
+          {data.infrastructure ? (
+            <section className="pve-nodes" aria-label="노드 설정">
+              {data.nodes.filter((name) => !node || node === name).map((name) => {
+                const info = data.infrastructure?.[name];
+                if (!info) return null;
+                return (
+                  <article key={name} className="pve-card">
+                    <div className="pve-section-title">
+                      <h2>{name}</h2>
+                      <button className="btn btn-sm" disabled={unavailable} aria-label={`${name} 노드 편집`} onClick={() => editNode(name)}>
+                        노드 편집
+                      </button>
+                    </div>
+                    <dl className="pve-node-info">
+                      <dt>네트워크</dt><dd>{info.bridge} · {info.address}</dd>
+                      <dt>방화벽</dt><dd>{info.firewall ? `사용 중 · ${info.inputPolicy}` : "사용 안 함"}</dd>
+                      <dt>스토리지</dt><dd>{info.storage} · {info.usedGiB} / {info.capacityGiB} GiB</dd>
+                    </dl>
+                  </article>
+                );
+              })}
+            </section>
+          ) : <p>노드 편집과 Docker 목록을 보려면 데모 서버를 최신 버전으로 다시 시작하세요.</p>}
           <div className="pve-grid">
             <section className="pve-card">
               <div className="pve-section-title">

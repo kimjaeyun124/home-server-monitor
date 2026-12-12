@@ -6,6 +6,7 @@ import {
   type CopyRecord,
   type Guest,
   type Inventory,
+  type NodeConfig,
 } from "../lib/proxmoxDemo";
 
 export type DemoSelection = {
@@ -13,6 +14,7 @@ export type DemoSelection = {
   guest?: Guest;
   record?: CopyRecord;
   container?: string;
+  settings?: NodeConfig;
   node: string;
   session: string;
   revision: number;
@@ -33,7 +35,7 @@ export function ProxmoxDemoDialog({
   submit: (cmd: Command) => void;
   close: () => void;
 }) {
-  const { action, guest, record } = selection;
+  const { action, guest, record, settings } = selection;
   const create = action === "create";
   const edit = create || action === "configure";
   const labelRequired = action === "snapshot" || action === "backup";
@@ -49,8 +51,22 @@ export function ProxmoxDemoDialog({
     dialog?.showModal();
     return () => dialog?.close();
   }, []);
-  function apply(event: FormEvent) {
+  function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (settings) {
+      const fields = new FormData(event.currentTarget);
+      const field = (key: string) => String(fields.get(key) ?? "").trim();
+      const policy = field("inputPolicy");
+      if (policy !== "ACCEPT" && policy !== "DROP" && policy !== "REJECT") return;
+      submit({
+        action, node, settings: {
+          bridge: field("bridge"), address: field("address"), gateway: field("gateway"),
+          firewall: field("firewall") === "enabled", inputPolicy: policy,
+          storage: field("storage"), capacityGiB: Number(field("capacityGiB")), usedGiB: settings.usedGiB,
+        },
+      });
+      return;
+    }
     submit({
       action,
       guestId: guest?.id,
@@ -88,7 +104,34 @@ export function ProxmoxDemoDialog({
         {["start", "stop", "restart"].includes(action) && (
           <p>이 데모 게스트를 {actionNames[action]}할까요?</p>
         )}
+        {settings && <p className="pve-target">{node} · 이 로컬 데모의 노드 설정에만 적용됩니다.</p>}
         <fieldset disabled={busy}>
+          {settings && <>
+            <h3>네트워크</h3>
+            <label>브리지<input autoFocus name="bridge" required pattern="vmbr[0-9]{1,4}" defaultValue={settings.bridge}/></label>
+            <label>IPv4 주소 / CIDR<input name="address" required spellCheck={false} defaultValue={settings.address}/></label>
+            <label>게이트웨이<input name="gateway" required spellCheck={false} defaultValue={settings.gateway}/></label>
+            <div className="pve-pair">
+              <label>방화벽
+                <select name="firewall" defaultValue={settings.firewall ? "enabled" : "disabled"}>
+                  <option value="enabled">사용</option><option value="disabled">사용 안 함</option>
+                </select>
+              </label>
+              <label>기본 입력 정책
+                <select name="inputPolicy" defaultValue={settings.inputPolicy}>
+                  <option value="DROP">차단 (DROP)</option>
+                  <option value="REJECT">거부 (REJECT)</option>
+                  <option value="ACCEPT">허용 (ACCEPT)</option>
+                </select>
+              </label>
+            </div>
+            <h3>스토리지</h3>
+            <div className="pve-pair">
+              <label>이름<input name="storage" required maxLength={63} defaultValue={settings.storage}/></label>
+              <label>총 용량 (GiB)<input name="capacityGiB" type="number" min={settings.usedGiB} max={65536} required defaultValue={settings.capacityGiB}/></label>
+            </div>
+            <p>현재 {settings.usedGiB} GiB 사용 중</p>
+          </>}
           {create && (
             <div className="pve-pair">
               <label>
@@ -172,7 +215,7 @@ export function ProxmoxDemoDialog({
             type="button"
             onClick={close}
             disabled={busy}
-            autoFocus={!edit && !labelRequired}
+            autoFocus={!edit && !labelRequired && !settings}
           >
             취소
           </button>
