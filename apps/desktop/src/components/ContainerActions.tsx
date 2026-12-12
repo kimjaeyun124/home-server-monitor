@@ -22,23 +22,22 @@ interface ContainerActionsProps {
 
 const ICON: Record<ContainerAction, IconName> = { start: "play", stop: "stop", restart: "restart" };
 const CONFIRM_TEXT: Record<ContainerAction, string> = {
-  start: "",
+  start: "이 컨테이너를 시작할까요?",
   stop: "종료하면 이 컨테이너가 제공하는 서비스가 멈춥니다.",
   restart: "재시작하는 동안 이 컨테이너가 잠시 멈춥니다.",
 };
 
-/** 시작은 바로, 종료·재시작은 한 번 더 확인한 뒤 실행합니다. 확인은 4초 뒤 저절로 닫힙니다. */
+/** 실행 전에 한 번 더 확인하고, 응답이 없으면 4초 뒤 취소합니다. */
 export function ContainerActions({ container, enabled, pending, onRun, onTerminal, onDelete, onLogs, variant }: ContainerActionsProps) {
   const [confirming, setConfirming] = useState<ContainerAction | null>(null);
   const timer = useRef(0);
   const actions = availableActions(container);
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
-  useEffect(() => { setConfirming(null); }, [container.state, pending]);
+  useEffect(() => { setConfirming(null); }, [container.id, container.state, enabled, pending]);
 
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
   const ask = (action: ContainerAction) => {
-    if (action === "start") { onRun(container, action); return; }
     window.clearTimeout(timer.current);
     setConfirming(action);
     timer.current = window.setTimeout(() => setConfirming(null), 4000);
@@ -69,8 +68,8 @@ export function ContainerActions({ container, enabled, pending, onRun, onTermina
     const label = ACTION_LABEL[confirming];
     return <span className={`act-group is-confirm is-${variant}`} role="group" aria-label={`${container.name} ${label} 확인`} onClick={stop} onKeyDown={onKeyDown}>
       {variant === "detail" && <span className="act-confirm-text">{CONFIRM_TEXT[confirming]}</span>}
-      <button className="act-btn" onClick={cancel}>취소</button>
-      <button className="act-btn is-danger" autoFocus onClick={() => confirm(confirming)}>{label}</button>
+      <button className="act-btn" autoFocus onClick={cancel}>취소</button>
+      <button className={`act-btn ${confirming === "start" ? "is-start" : "is-danger"}`} onClick={() => confirm(confirming)}>{label}</button>
     </span>;
   }
 

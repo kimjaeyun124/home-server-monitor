@@ -433,6 +433,7 @@
 .act-btn.is-icon { width: 28px; padding: 0; }
 .act-btn.is-stop:hover { color: var(--red); }
 .act-group.is-confirm .act-btn { border: 1px solid var(--btn-border); background: var(--btn); color: var(--label); }
+.act-group.is-confirm .act-btn.is-start { border-color: transparent; background: var(--accent-fill); color: white; }
 .act-group.is-confirm .act-btn.is-danger, .act-btn.is-danger { border-color: transparent; background: var(--red); color: #fff; }
 .act-btn.is-danger:hover { background: color-mix(in srgb, var(--red) 88%, #000); color: #fff; }
 .act-confirm-text { margin-right: 6px; color: var(--secondary); font-size: 12px; }
