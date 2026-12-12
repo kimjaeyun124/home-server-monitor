@@ -7,7 +7,8 @@
     "redesign": "node smoke-redesign.mjs",
     "console": "node smoke-console.mjs",
     "scroll": "node smoke-scroll.mjs",
-    "all": "node smoke-redesign.mjs && node smoke-console.mjs && node smoke-scroll.mjs && node smoke-restart.mjs && node smoke-simple.mjs",
+    "connection": "node smoke-connection.mjs",
+    "all": "node smoke-connection.mjs && node smoke-redesign.mjs && node smoke-console.mjs && node smoke-scroll.mjs && node smoke-restart.mjs && node smoke-simple.mjs",
     "restart": "node smoke-restart.mjs",
     "simple": "node smoke-simple.mjs"
   },
