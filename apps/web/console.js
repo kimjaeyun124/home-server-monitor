@@ -559,14 +559,65 @@
   }
 
   const terminalSessions = new Map();
+  const terminalLineLimit = 5000;
+  const terminalByteLimit = 512 * 1024;
+  const encoder = new TextEncoder();
+
+  function terminalEntry(lines) {
+    const text = lines.join('\n');
+    const count = text.split('\n').length;
+    const bytes = encoder.encode(text).length + 1;
+    if (count <= terminalLineLimit && bytes <= terminalByteLimit) return {lines,count,bytes};
+    // 한 번에 한도를 넘는 출력도 최신 줄은 남깁니다. 잘린 UTF-8 문자는 보관하지 않습니다.
+    const tail = encoder.encode(text).subarray(-terminalByteLimit + 128);
+    const recent = new TextDecoder().decode(tail).replace(/^\uFFFD/,'').split('\n').slice(1-terminalLineLimit);
+    return terminalEntry(['… 이전 출력 생략',recent.join('\n')]);
+  }
+
+  function appendTerminalEntry(session,entry,transcript,prompt) {
+    // 명령과 응답을 함께 제거해 기록과 화면의 크기를 동일하게 제한합니다.
+    while (session.entries.length && (session.count + entry.count > terminalLineLimit || session.bytes + entry.bytes > terminalByteLimit)) {
+      const oldest = session.entries.shift();
+      session.count -= oldest.count;
+      session.bytes -= oldest.bytes;
+      transcript.firstElementChild.remove();
+      if (transcript.firstChild?.nodeType === Node.TEXT_NODE) transcript.firstChild.remove();
+    }
+    transcript.insertAdjacentHTML('beforeend',(session.entries.length ? '\n' : '')+terminalOutput(entry.lines,prompt));
+    session.entries.push(entry);
+    session.count += entry.count;
+    session.bytes += entry.bytes;
+  }
+
+  function rememberTerminal(screen) {
+    if (!screen?.clientHeight) return;
+    const session = terminalSessions.get(screen.closest('.terminal').dataset.session);
+    session.top = screen.scrollHeight - screen.clientHeight - screen.scrollTop <= 1 ? null : screen.scrollTop;
+  }
+
+  function restoreTerminal(parent) {
+    const screen = parent.querySelector('.terminal-screen');
+    if (!screen) return;
+    const session = terminalSessions.get(screen.closest('.terminal').dataset.session);
+    screen.scrollTop = session.top ?? screen.scrollHeight;
+  }
+
+  root.addEventListener('scroll',(event) => {
+    if (event.target.matches('.terminal-screen')) rememberTerminal(event.target);
+  },true);
+
   function terminalOutput(lines,prompt) {
-    return lines.map((line) => line.startsWith('$ ')
+    const output = lines.map((line) => line.startsWith('$ ')
       ? `<span class="terminal-command"><span class="terminal-prompt">${escapeHTML(prompt)}</span> ${escapeHTML(line.slice(2))}</span>`
       : escapeHTML(line)).join('\n');
+    return `<span>${output}</span>`;
   }
 
   function terminalView(key, label, title) {
-    if (!terminalSessions.has(key)) terminalSessions.set(key,['사용 가능한 명령을 보려면 help를 입력하세요.']);
+    if (!terminalSessions.has(key)) {
+      const initial = terminalEntry(['사용 가능한 명령을 보려면 help를 입력하세요.']);
+      terminalSessions.set(key,{entries:[initial],count:initial.count,bytes:initial.bytes,top:null});
+    }
     const prompt = `${label} ~ %`;
     return `<section class="terminal" data-session="${escapeHTML(key)}" aria-label="${escapeHTML(title)}">
       <header class="terminal-head">
@@ -576,7 +627,7 @@
           <button type="button" class="terminal-expand" data-terminal-expand aria-label="터미널 전체 화면" aria-pressed="false" title="터미널 전체 화면">${icon('maximize-2')}</button></div>
       </header>
       <div class="terminal-screen" tabindex="0" role="region" aria-label="터미널 기록 및 입력">
-        <pre role="log" aria-label="터미널 출력" aria-live="polite">${terminalOutput(terminalSessions.get(key),prompt)}</pre>
+        <pre role="log" aria-label="터미널 출력" aria-live="polite">${terminalSessions.get(key).entries.map(entry => terminalOutput(entry.lines,prompt)).join('\n')}</pre>
         <form id="hsm-terminal-form"><span class="terminal-prompt" aria-hidden="true">${escapeHTML(prompt)}</span>
           <input name="command" aria-label="데모 셸 명령" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="go" ${disabled()}>
         </form>
@@ -1041,6 +1092,7 @@
   }
 
   function render() {
+    rememberTerminal(workspace.querySelector('.terminal-screen'));
     const server = getServer();
     clearInterval(monitoringTimer);
     syncMonitoringChart = null;
@@ -1082,6 +1134,7 @@
         if (server.kind === 'pve' && proxmoxWorkspace.hasPage(state.page)) workspace.innerHTML = proxmoxWorkspace.renderPage(state.page);
         else workspace.innerHTML = moduleView(server);
     }
+    restoreTerminal(workspace);
     const chartPanel = workspace.querySelector('.chart-panel');
     if (chartPanel) syncMonitoringChart = bindChart(chartPanel,server);
     if (chartPanel && available()) {
@@ -1357,6 +1410,7 @@
     const key = `drawer/${server.id}/${name}`;
     const title = node ? '노드 셸' : 'SSH 터미널';
     showDrawer(title,terminalView(key,`${account}@${name}`,title) + row('연결 경로',target.address,value(node?.route || routeInfo().text)));
+    restoreTerminal(dialog);
   }
 
   function pruneDialog(server) {
@@ -1756,16 +1810,16 @@
       const output = { help:server.docker ? 'help · uptime · docker ps · clear' : 'help · uptime · clear', uptime:'데모 측정 · 부하 평균 0.68, 0.59, 0.71' };
       if (server.docker) output['docker ps'] = ['NAMES              STATUS',...server.records.filter((item) => item.run).map((item) => `${item.name.padEnd(18)} Up`)].join('\n');
       const terminal = element.closest('.terminal');
-      const lines = terminalSessions.get(terminal.dataset.session);
+      const session = terminalSessions.get(terminal.dataset.session);
       const transcript = terminal.querySelector('pre');
       if (command === 'clear') {
-        lines.length = 0;
+        Object.assign(session,{entries:[],count:0,bytes:0});
         transcript.replaceChildren();
       } else {
-        const entry = [`$ ${command}`,Object.hasOwn(output,command) ? output[command] : '데모 명령 목록을 보려면 help를 입력하세요.'];
-        transcript.insertAdjacentHTML('beforeend',(lines.length ? '\n' : '')+terminalOutput(entry,element.querySelector('.terminal-prompt').textContent));
-        lines.push(...entry);
+        const entry = terminalEntry([`$ ${command}`,Object.hasOwn(output,command) ? output[command] : '데모 명령 목록을 보려면 help를 입력하세요.']);
+        appendTerminalEntry(session,entry,transcript,element.querySelector('.terminal-prompt').textContent);
       }
+      session.top = null;
       const screen = transcript.closest('.terminal-screen');
       screen.scrollTop = screen.scrollHeight;
       element.reset();
