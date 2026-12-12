@@ -44,18 +44,20 @@ export function useMonitor(profile: Profile) {
           throw new Error('최근 측정값이 도착하지 않았습니다. 에이전트 상태를 확인해 주세요.');
         setData(next);
         setError('');
-        setSamples((previous) =>
-          [
-            ...previous.filter(
-              (p) => Date.parse(p.timestamp) >= time - 300000 && Date.parse(p.timestamp) < time,
-            ),
-            {
-              timestamp: next.collectedAt,
-              cpuPercent: next.system.cpu.usagePercent,
-              memoryPercent: next.system.memory.usagePercent,
-            },
-          ].slice(-600),
-        );
+        setSamples((previous) => {
+          // 기록은 시간순입니다. 양 끝에서 만료·중복 구간만 찾아 한 번 복사합니다.
+          let end = previous.length;
+          while (end > 0 && Date.parse(previous[end - 1].timestamp) >= time) end--;
+          let start = Math.max(0, end - 599);
+          while (start < end && Date.parse(previous[start].timestamp) < time - 300000) start++;
+          const samples = previous.slice(start, end);
+          samples.push({
+            timestamp: next.collectedAt,
+            cpuPercent: next.system.cpu.usagePercent,
+            memoryPercent: next.system.memory.usagePercent,
+          });
+          return samples;
+        });
       } catch (e) {
         if (!cycle.signal.aborted) setError(e instanceof Error ? e.message : '연결 실패');
       } finally {

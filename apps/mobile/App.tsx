@@ -74,17 +74,8 @@ function Dashboard({
   const { s, color } = useUI();
   const docker = tab === 'Docker';
   const host = profile?.name ?? data?.system.hostname;
-  return (
-    <ScrollView
-      key={tab}
-      contentContainerStyle={[s.body, split && { padding: 24, gap: 20 }]}
-      keyboardShouldPersistTaps="handled"
-      refreshControl={
-        refresh ? (
-          <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={color.blue} />
-        ) : undefined
-      }
-    >
+  const header = (
+    <>
       <View style={s.rowBetween}>
         <View style={{ flex: 1, gap: 5 }}>
           <Pressable
@@ -147,17 +138,35 @@ function Dashboard({
         </View>
       </View>
       {!!error && <Notice text={error} />}
+    </>
+  );
+  if (docker && data) {
+    return (
+      <DockerList
+        header={header}
+        data={data}
+        profile={profile}
+        online={!!profile && !error && !refreshing}
+        refreshing={refreshing}
+        refresh={refresh}
+        split={split}
+      />
+    );
+  }
+  return (
+    <ScrollView
+      key={tab}
+      contentContainerStyle={[s.body, split && { padding: 24, gap: 20 }]}
+      keyboardShouldPersistTaps="handled"
+      refreshControl={
+        refresh ? (
+          <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={color.blue} />
+        ) : undefined
+      }
+    >
+      {header}
       {data ? (
-        docker ? (
-          <DockerList
-            data={data}
-            profile={profile}
-            online={!!profile && !error && !refreshing}
-            refresh={refresh}
-          />
-        ) : (
-          <Overview data={data} samples={samples} split={split} openDocker={() => select('Docker')} />
-        )
+        <Overview data={data} samples={samples} split={split} openDocker={() => select('Docker')} />
       ) : error && refresh ? (
         <Section title="서버에 연결할 수 없습니다">
           <Button secondary label="다시 연결" onPress={refresh} />
