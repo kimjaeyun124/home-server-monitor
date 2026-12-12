@@ -76,17 +76,24 @@
 /* ============ 메뉴 막대 패널 ============ */
 .panel { overflow: hidden; border: 1px solid var(--panel-border); background: var(--panel-bg); color: var(--label); }
 .panel-head { display: flex; align-items: center; gap: 8px; padding: 10px 8px 8px 14px; }
-.panel-server { display: flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; color: var(--label); font-weight: 600; }
+.panel-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.panel-item-note { flex: none; }
+.panel-power-label { display: flex; min-width: 0; gap: 4px; white-space: nowrap; }
+.panel-server { display: flex; min-width: 0; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; color: var(--label); font-weight: 600; }
 .panel-server:disabled { opacity: 1; }
-.panel-status { color: var(--secondary); font-size: 11px; }
-.panel-more { display: flex; align-items: center; justify-content: center; width: 28px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--form-secondary); }
+.panel-status { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--secondary); font-size: 11px; }
+.panel-more { display: flex; flex: none; align-items: center; justify-content: center; width: 28px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--form-secondary); }
 .panel-more:hover, .panel-more.is-selected { background: var(--seg-bg); }
 .panel-rows { padding: 0 14px; }
 .panel-rows.is-stale .panel-row { opacity: 0.5; }
 .panel-row { display: flex; align-items: center; gap: 10px; box-sizing: content-box; height: 34px; border-top: 1px solid var(--row-sep); }
 .panel-row svg { flex: 1; min-width: 0; height: 20px; }
 .panel-label { width: 54px; color: var(--form-secondary); font-size: 12px; }
-.panel-value { min-width: 96px; text-align: right; }
+.panel-value { min-width: 96px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 500; }
+.panel-row[data-metric="memory"] .spark-primary { stroke: #8954d6; }
+@media (prefers-color-scheme: dark) {
+  .panel-row[data-metric="memory"] .spark-primary { stroke: #b692ff; }
+}
 .spark-primary { stroke: var(--accent); stroke-width: 1.4; }
 .spark-secondary { stroke: var(--secondary); stroke-opacity: 0.72; stroke-width: 1.2; }
 .panel-row.is-disk { min-height: 34px; height: auto; padding: 6px 0; }
@@ -96,8 +103,8 @@
 .panel-bar > div.is-warning { background: var(--orange); }
 .panel-row.is-docker { align-items: flex-start; height: auto; padding: 9px 0; }
 .panel-row.is-docker .panel-label { padding-top: 1px; }
-.panel-docker { display: flex; flex: 1; flex-direction: column; gap: 3px; }
-.panel-problem { display: flex; align-items: center; gap: 6px; color: var(--form-secondary); font-size: 12px; }
+.panel-docker { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
+.panel-problem { display: flex; white-space: nowrap; align-items: center; gap: 6px; color: var(--form-secondary); font-size: 12px; }
 .panel-problem .dot { width: 7px; height: 7px; }
 .panel-empty { padding: 14px 0; border-top: 1px solid var(--row-sep); color: var(--form-secondary); font-size: 12px; text-align: center; }
 .panel-empty.is-error { color: var(--danger); }
@@ -113,7 +120,7 @@
 .panel-key { color: var(--secondary); }
 .panel-menu-sep { height: 1px; margin: 5px 9px; background: var(--sep); }
 .panel-menu-title { padding: 4px 9px 2px; color: var(--secondary); font-size: 11px; font-weight: 600; }
-.panel-check { display: inline-block; width: 14px; text-align: center; font-size: 11px; }
+.panel-check { display: inline-block; flex: none; width: 14px; text-align: center; font-size: 11px; }
 
 /* 설정: 명령 입력 · 인라인 선택 */
 .cmd-input { width: 278px; max-width: 60%; padding: 3px 8px; border: 1px solid var(--btn-border); border-radius: 5px; outline: none; background: var(--btn); color: var(--label); font-family: var(--font-mono); font-size: 12px; }

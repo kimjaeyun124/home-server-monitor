@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { loadConfig, persistConfig } from "../native";
-import type { AppConfig, HistoryPoint, MenuBarItemId } from "../types";
+import type { AppConfig, MenuBarItemId } from "../types";
 import { defaultConfig, MENU_BAR_ITEMS, withMenuBarDefaults } from "../types";
 import { summarizeDocker } from "../lib/docker";
 import { containerStatusLabel, formatAgo, formatRate, tickLabel } from "../lib/format";
@@ -27,8 +27,8 @@ function downsample<T>(values: T[], count: number): T[] {
   return Array.from({ length: count }, (_, index) => values[Math.round((index / (count - 1)) * (values.length - 1))]);
 }
 
-function sparkPath(values: Array<number | null>, min: number, max: number): string {
-  const clean = downsample(values.filter((value): value is number => value != null), 60);
+function sparkPath(values: number[], min: number, max: number): string {
+  const clean = downsample(values, 60);
   if (clean.length < 2) return "";
   return clean.map((value, index) => `${index ? "L" : "M"}${((index / (clean.length - 1)) * 100).toFixed(1)} ${(21 - Math.min(1, Math.max(0, (value - min) / (max - min || 1))) * 20).toFixed(1)}`).join(" ");
 }
@@ -38,8 +38,8 @@ function ago(milliseconds: number): string {
   return seconds < 60 ? `${seconds}초 전` : formatAgo(milliseconds);
 }
 
-function SparkRow({ label, primary, secondary, value }: { label: string; primary: string; secondary?: string; value: string }) {
-  return <div className="panel-row">
+function SparkRow({ metric, label, primary, secondary, value }: { metric: MenuBarItemId; label: string; primary: string; secondary?: string; value: string }) {
+  return <div className="panel-row" data-metric={metric}>
     <span className="panel-label">{label}</span>
     <svg viewBox="0 0 100 22" preserveAspectRatio="none" aria-hidden="true">
       {secondary && <path className="spark-secondary" d={secondary} fill="none" vectorEffect="non-scaling-stroke"/>}
@@ -53,6 +53,8 @@ export function StatusPanel() {
   const [config, setConfig] = useState<AppConfig>(defaultConfig);
   const [chooser, setChooser] = useState<"none" | "servers" | "items">("none");
   const rootRef = useRef<HTMLDivElement>(null);
+  // 네이티브 패널은 포커스를 잃을 때 숨겨집니다. 연결과 별개로 화면 계산만 멈춥니다.
+  const [visible, setVisible] = useState(() => !isDesktop() || document.hasFocus());
 
   const reload = useCallback(() => { void loadConfig().then(setConfig).catch(() => undefined); }, []);
   useEffect(() => { reload(); }, [reload]);
@@ -60,17 +62,25 @@ export function StatusPanel() {
     if (!isDesktop()) return;
     const unlisten: Array<() => void> = [];
     void listen("config-changed", reload).then((fn) => unlisten.push(fn));
-    window.addEventListener("focus", reload);
-    return () => { unlisten.forEach((fn) => fn()); window.removeEventListener("focus", reload); };
+    const show = () => { setVisible(true); reload(); };
+    const hide = () => setVisible(false);
+    window.addEventListener("focus", show);
+    window.addEventListener("blur", hide);
+    setVisible(document.hasFocus());
+    return () => {
+      unlisten.forEach((fn) => fn());
+      window.removeEventListener("focus", show);
+      window.removeEventListener("blur", hide);
+    };
   }, [reload]);
 
   const profile = useMemo(() => config.servers.find((server) => server.id === config.activeServerId) ?? config.servers[0] ?? null, [config]);
   const refresh = profile?.refreshIntervalSeconds ?? config.refreshIntervalSeconds;
   const monitor = useAgent(profile, refresh, 0, "5m", false);
   const snapshot = monitor.snapshot;
-  const now = useNow(1000, !!snapshot);
+  const now = useNow(1000, visible && !!snapshot);
   const disconnected = monitor.state === "disconnected";
-  const items = visiblePanelItems(config);
+  const items = useMemo(() => visiblePanelItems(config), [config]);
 
   // 내용 높이에 맞춰 네이티브 창 크기를 조절합니다.
   // - 커질 때는 바로(내용이 잘리지 않게), 보이는 동안 작아질 때는 SHRINK_AFTER_MS 동안 줄어든 채로 있을 때만 줄입니다. 값이 갱신될 때마다
@@ -112,13 +122,6 @@ export function StatusPanel() {
     return () => window.removeEventListener("scroll", reset, true);
   }, []);
 
-  const recent = useMemo(() => {
-    if (!snapshot) return [];
-    const cutoff = Date.parse(snapshot.collectedAt) - WINDOW;
-    return monitor.points.filter((point) => Date.parse(point.timestamp) >= cutoff);
-  }, [monitor.points, snapshot]);
-  const series = (pick: (point: HistoryPoint) => number | null) => recent.map(pick);
-
   const select = (id: string) => { setChooser("none"); void persistConfig({ ...config, activeServerId: id }).then(reload).catch(() => undefined); };
   const toggleItem = (id: MenuBarItemId, on: boolean) => {
     const prefs = withMenuBarDefaults(config.menuBar);
@@ -140,9 +143,45 @@ export function StatusPanel() {
   };
 
   const system = snapshot?.system;
-  const docker = snapshot?.docker;
-  const dockerSummary = summarizeDocker(snapshot);
-  const problem = docker?.containers.find((container) => container.state === "restarting" || container.state === "dead" || container.health === "unhealthy");
+  const showingMetrics = visible && chooser === "none" && !powerState;
+  const paths = useMemo(() => {
+    if (!showingMetrics || !snapshot) return null;
+    const cpu: number[] | null = items.includes("cpu") ? [] : null;
+    const temp: number[] | null = items.includes("temp") ? [] : null;
+    const memory: number[] | null = items.includes("memory") ? [] : null;
+    const network = items.includes("network");
+    if (!cpu && !temp && !memory && !network) return null;
+    const rx: number[] = [], tx: number[] = [];
+    let peak = 1;
+    const cutoff = Date.parse(snapshot.collectedAt) - WINDOW;
+    for (const point of monitor.points) {
+      const time = Date.parse(point.timestamp);
+      if (!Number.isFinite(time) || time < cutoff) continue;
+      if (point.cpuPercent != null) cpu?.push(point.cpuPercent);
+      if (point.temperatureCelsius != null) temp?.push(point.temperatureCelsius);
+      if (point.memoryPercent != null) memory?.push(point.memoryPercent);
+      if (network) {
+        const down = point.networkReceiveBytesPerSecond, up = point.networkSendBytesPerSecond;
+        if (down != null) rx.push(down);
+        if (up != null) tx.push(up);
+        peak = Math.max(peak, down ?? 0, up ?? 0);
+      }
+    }
+    return {
+      cpu: cpu ? sparkPath(cpu, 0, 100) : "",
+      temp: temp ? sparkPath(temp, 30, 100) : "",
+      memory: memory ? sparkPath(memory, 0, 100) : "",
+      rx: network ? sparkPath(rx, 0, peak) : "",
+      tx: network ? sparkPath(tx, 0, peak) : "",
+    };
+  }, [showingMetrics, items, monitor.points, snapshot]);
+  const dockerSummary = useMemo(() => {
+    if (!showingMetrics || !items.includes("docker") || !snapshot?.docker.available) return null;
+    const { total, running } = summarizeDocker(snapshot);
+    const problem = snapshot.docker.containers.find((container) => container.state === "restarting" || container.state === "dead" || container.health === "unhealthy");
+    return { total, running, problem };
+  }, [showingMetrics, items, snapshot]);
+  const problem = dockerSummary?.problem;
   const powering = powerActive(powerState);
   const statusText = !profile ? "" : powerState ? (powering ? (powerState.action === "reboot" ? "재시동 중" : powerState.phase === "off" ? "꺼짐" : "종료 중") : powerState.phase === "failed" ? "전원 작업 실패" : "다시 연결됨") : disconnected ? "연결 끊김" : snapshot && monitor.lastReceivedAt ? `연결됨 · ${ago(now - monitor.lastReceivedAt)}` : "연결 중…";
   const dot = powerState ? "orange" : disconnected ? "orange" : snapshot ? "green" : "hollow";
@@ -150,18 +189,16 @@ export function StatusPanel() {
   const rows = (): Array<{ id: MenuBarItemId; node: React.ReactNode }> => items.map((id) => {
     if (!snapshot || !system) return { id, node: null };
     switch (id) {
-      case "cpu": return { id, node: <SparkRow key={id} label="CPU" primary={sparkPath(series((point) => point.cpuPercent), 0, 100)} value={system.cpu.usagePercent == null ? "—" : `${Math.round(system.cpu.usagePercent)}%`}/> };
-      case "temp": return { id, node: <SparkRow key={id} label="온도" primary={sparkPath(series((point) => point.temperatureCelsius ?? null), 30, 100)} value={system.cpu.temperatureCelsius == null ? "—" : `${Math.round(system.cpu.temperatureCelsius)}°C`}/> };
+      case "cpu": return { id, node: <SparkRow key={id} metric={id} label="CPU" primary={paths?.cpu ?? ""} value={system.cpu.usagePercent == null ? "—" : `${Math.round(system.cpu.usagePercent)}%`}/> };
+      case "temp": return { id, node: <SparkRow key={id} metric={id} label="온도" primary={paths?.temp ?? ""} value={system.cpu.temperatureCelsius == null ? "—" : `${Math.round(system.cpu.temperatureCelsius)}°C`}/> };
       case "memory": {
         const total = system.memory.totalBytes;
-        return { id, node: <SparkRow key={id} label="메모리" primary={sparkPath(series((point) => point.memoryPercent), 0, 100)} value={total == null || system.memory.usedBytes == null ? "—" : `${(system.memory.usedBytes / GiB).toFixed(1)} / ${tickLabel(total / GiB)} GB`}/> };
+        return { id, node: <SparkRow key={id} metric={id} label="메모리" primary={paths?.memory ?? ""} value={total == null || system.memory.usedBytes == null ? "—" : `${(system.memory.usedBytes / GiB).toFixed(1)} / ${tickLabel(total / GiB)} GB`}/> };
       }
       case "network": {
-        const rx = series((point) => point.networkReceiveBytesPerSecond), tx = series((point) => point.networkSendBytesPerSecond);
-        const max = Math.max(1, ...rx.filter((v): v is number => v != null), ...tx.filter((v): v is number => v != null));
         const rxNow = system.networks.reduce((sum, item) => sum + (item.receiveBytesPerSecond ?? 0), 0), txNow = system.networks.reduce((sum, item) => sum + (item.sendBytesPerSecond ?? 0), 0);
         const down = formatRate(rxNow), up = formatRate(txNow);
-        return { id, node: <SparkRow key={id} label="네트워크" primary={sparkPath(rx, 0, max)} secondary={sparkPath(tx, 0, max)} value={down.unit === up.unit ? `↓${down.amount} ↑${up.amount} ${up.unit}` : `↓${down.amount} ${down.unit} ↑${up.amount} ${up.unit}`}/> };
+        return { id, node: <SparkRow key={id} metric={id} label="네트워크" primary={paths?.rx ?? ""} secondary={paths?.tx} value={down.unit === up.unit ? `↓${down.amount} ↑${up.amount} ${up.unit}` : `↓${down.amount} ${down.unit} ↑${up.amount} ${up.unit}`}/> };
       }
       case "disk": {
         const disks = system.disks.slice(0, 4);
@@ -174,8 +211,8 @@ export function StatusPanel() {
       case "docker": return { id, node: <div className="panel-row is-docker" key={id}>
         <span className="panel-label">Docker</span>
         <div className="panel-docker">
-          <span>{docker?.available ? `${dockerSummary.total}개 중 ${dockerSummary.running}개 실행 중` : "연결 안 됨"}</span>
-          {problem && <span className="panel-problem"><StatusDot kind="orange"/>{problem.name} {containerStatusLabel(problem)}</span>}
+          <span>{dockerSummary ? `${dockerSummary.total}개 중 ${dockerSummary.running}개 실행 중` : snapshot.docker.available ? "—" : "연결 안 됨"}</span>
+          {problem && <span className="panel-problem"><StatusDot kind="orange"/><span className="panel-name" title={problem.name}>{problem.name}</span><span>{containerStatusLabel(problem)}</span></span>}
         </div>
       </div> };
     }
@@ -183,8 +220,8 @@ export function StatusPanel() {
 
   return <div className="panel" ref={rootRef}>
     <div className="panel-head">
-      <button className="panel-server" aria-label="서버 선택" aria-expanded={chooser === "servers"} disabled={config.servers.length < 2} onClick={() => setChooser(chooser === "servers" ? "none" : "servers")}>
-        <StatusDot kind={dot}/>{profile?.name ?? "Home Server Monitor"}
+      <button className="panel-server" aria-label={profile ? `서버 선택, ${profile.name}` : "서버 선택"} aria-expanded={chooser === "servers"} disabled={config.servers.length < 2} onClick={() => setChooser(chooser === "servers" ? "none" : "servers")}>
+        <StatusDot kind={dot}/><span className="panel-name" title={profile?.name}>{profile?.name ?? "Home Server Monitor"}</span>
         {config.servers.length > 1 && <Icon name="chevron-small" size={10}/>}
       </button>
       <span className="grow"/>
@@ -192,7 +229,7 @@ export function StatusPanel() {
       <button className={`panel-more ${chooser === "items" ? "is-selected" : ""}`} aria-label="표시 항목" aria-expanded={chooser === "items"} onClick={() => setChooser(chooser === "items" ? "none" : "items")}><Icon name="more" size={14}/></button>
     </div>
 
-    {chooser === "servers" && <div className="panel-menu" role="menu" aria-label="서버 선택">{config.servers.map((server) => <button role="menuitemradio" aria-checked={server.id === profile?.id} key={server.id} onClick={() => select(server.id)}><span className="panel-check">{server.id === profile?.id ? "✓" : ""}</span>{server.name}</button>)}</div>}
+    {chooser === "servers" && <div className="panel-menu" role="menu" aria-label="서버 선택">{config.servers.map((server) => <button role="menuitemradio" aria-checked={server.id === profile?.id} key={server.id} onClick={() => select(server.id)}><span className="panel-check">{server.id === profile?.id ? "✓" : ""}</span><span className="panel-name" title={server.name}>{server.name}</span></button>)}</div>}
 
     {chooser === "items" && <div className="panel-menu" role="menu" aria-label="표시 항목">
       <div className="panel-menu-title">패널에 표시</div>
@@ -218,8 +255,8 @@ export function StatusPanel() {
       <button role="menuitem" onClick={() => act("show_main_window")}>대시보드 열기</button>
       {profile && !profile.cloudflareSshHost && prefs.showPower && isDesktop() && <>
         <div className="panel-menu-sep"/>
-        <button role="menuitem" disabled={!sshReady || powering} title={!sshReady ? "SSH 사용자를 설정하면 쓸 수 있습니다(설정 → 서버)" : powering ? "이미 진행 중입니다" : undefined} onClick={() => requestPower("reboot")}><span>{profile.name} {ACTION_NAME.reboot}…</span>{!sshReady && <span className="panel-item-note">SSH 사용자 필요</span>}</button>
-        <button role="menuitem" disabled={!sshReady || powering} title={!sshReady ? "SSH 사용자를 설정하면 쓸 수 있습니다(설정 → 서버)" : powering ? "이미 진행 중입니다" : undefined} onClick={() => requestPower("shutdown")}><span>{profile.name} {ACTION_NAME.shutdown}…</span></button>
+        <button role="menuitem" disabled={!sshReady || powering} title={!sshReady ? "SSH 사용자를 설정하면 쓸 수 있습니다(설정 → 서버)" : powering ? "이미 진행 중입니다" : undefined} onClick={() => requestPower("reboot")}><span className="panel-power-label"><span className="panel-name" title={profile.name}>{profile.name}</span> {ACTION_NAME.reboot}…</span>{!sshReady && <span className="panel-item-note">SSH 사용자 필요</span>}</button>
+        <button role="menuitem" disabled={!sshReady || powering} title={!sshReady ? "SSH 사용자를 설정하면 쓸 수 있습니다(설정 → 서버)" : powering ? "이미 진행 중입니다" : undefined} onClick={() => requestPower("shutdown")}><span className="panel-power-label"><span className="panel-name" title={profile.name}>{profile.name}</span> {ACTION_NAME.shutdown}…</span></button>
       </>}
       <div className="panel-menu-sep"/>
       <button role="menuitem" onClick={() => act("show_settings_window")}><span>설정…</span><span className="panel-key">⌘,</span></button>
