@@ -920,6 +920,7 @@
       <fieldset><legend>개요에 표시할 항목</legend>${sections.map(([key,label]) => `<label class="check"><input type="checkbox" name="${key}" ${appearance[key] ? 'checked' : ''}>${label}</label>`).join('')}</fieldset>
       <div class="appearance-footer"><small>표시 설정은 이 브라우저에 저장됩니다.</small>${action('reset-appearance','기본값 복원','rotate-ccw')}</div></form>`;
     return panel('화면 및 개요',appearanceForm)
+      + panel('팀 관리',row('계정과 서버 공유','웹 서버에서 구성원을 초대하고 서버별 권한을 설정합니다.', '<a class="text-button" href="team.html">공유 콘솔 열기</a>','users'))
       + panel('외부 서비스',row('Cloudflare','계정 연결과 DNS 관리 미리보기',pageAction('cloudflare','Cloudflare DNS 열기'),'cloud'))
       + panel('기기별 설정',row('갱신 간격',server.name,value(`${server.settings.interval}초`))
       + row('상태 알림','상단 알림 버튼',chip(server.settings.alerts ? '켜짐' : '꺼짐',server.settings.alerts ? 'up' : '')),action('preferences','설정 편집','settings'))
