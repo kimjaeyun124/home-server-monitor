@@ -1,6 +1,16 @@
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, memo, useContext, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
-import { Activity, type LucideIcon } from 'lucide-react-native';
+import {
+  Activity,
+  Box,
+  ChevronDown,
+  ChevronRight,
+  CircleCheck,
+  CirclePause,
+  TriangleAlert,
+  type LucideIcon,
+} from 'lucide-react-native';
+import type { Container } from './agent';
 
 const light = {
   paper: '#f4f6fa',
@@ -122,7 +132,7 @@ export function Section({
   const { s } = useUI();
   return (
     <View style={s.card}>
-      <View style={s.rowBetween}>
+      <View style={[s.rowBetween, { flexWrap: 'wrap' }]}>
         <Text accessibilityRole="header" style={s.sectionTitle}>
           {title}
         </Text>
@@ -132,6 +142,85 @@ export function Section({
     </View>
   );
 }
+// 새 스냅샷의 컨테이너 객체가 달라도 화면에 쓰는 값이 같으면 행의 아이콘과 텍스트를 유지합니다.
+export const ContainerSummary = memo(function ContainerSummary({
+  name,
+  state,
+  health,
+  cpuPercent,
+  memoryBytes,
+  cores,
+  compact,
+  expanded = false,
+}: Pick<Container, 'name' | 'state' | 'health' | 'cpuPercent' | 'memoryBytes'> & {
+  cores?: number | null;
+  compact: boolean;
+  expanded?: boolean;
+}) {
+  const { s, color } = useUI();
+  const running = state === 'running';
+  const unhealthy = running && health === 'unhealthy';
+  const warning = unhealthy || state === 'restarting' || state === 'dead';
+  const ink = warning ? color.amber : running ? color.green : color.muted;
+  const Status = warning ? TriangleAlert : running ? CircleCheck : CirclePause;
+  const status = unhealthy ? '상태 점검 실패' : (stateLabels[state] ?? state);
+  const chevron = expanded ? (
+    <ChevronDown size={17} color={color.blue} />
+  ) : (
+    <ChevronRight size={17} color={color.muted} />
+  );
+  const cpu = running ? containerCPU(cpuPercent, cores) : '—';
+  const memory = running ? bytes(memoryBytes) : '—';
+  return (
+    <>
+      {!compact && (
+        <View style={s.iconTile}>
+          <Box color={color.blue} size={18} />
+        </View>
+      )}
+      <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
+        <Text style={[s.name, expanded && { color: color.blue }]} numberOfLines={expanded ? undefined : 1}>
+          {name}
+        </Text>
+        <View style={[s.row, { flexWrap: 'wrap', columnGap: 12, rowGap: 3 }]}>
+          <View style={[s.row, { gap: 4, flexShrink: 1 }]}>
+            <Status size={14} color={ink} />
+            <Text style={[s.small, { color: ink, flexShrink: 1, fontWeight: '600' }]}>{status}</Text>
+          </View>
+          {compact && running && (
+            <>
+              <Text style={s.reading}>CPU {cpu}</Text>
+              <Text style={s.reading}>RAM {memory}</Text>
+            </>
+          )}
+        </View>
+      </View>
+      {!compact && (
+        <>
+          <View style={s.metricColumn}>
+            <Text style={s.small}>CPU</Text>
+            <Text style={s.digits}>{cpu}</Text>
+          </View>
+          <View style={s.metricColumn}>
+            <Text style={s.small}>메모리</Text>
+            <Text style={s.digits}>{memory}</Text>
+          </View>
+        </>
+      )}
+      {chevron}
+    </>
+  );
+});
+const stateLabels: Record<string, string> = {
+  running: '실행 중',
+  exited: '중지됨',
+  created: '생성됨',
+  paused: '일시 정지',
+  restarting: '재시작 중',
+  dead: '비정상 종료',
+  removing: '삭제 중',
+};
+
 export function Notice({ text }: { text: string }) {
   const { s } = useUI();
   return (
@@ -320,6 +409,14 @@ function styles(color: typeof light) {
       alignItems: 'center',
       justifyContent: 'center',
     },
+    reading: {
+      color: color.muted,
+      fontSize: 12,
+      lineHeight: 18,
+      fontVariant: ['tabular-nums'],
+      flexShrink: 1,
+    },
+    metricColumn: { width: '21%', alignItems: 'flex-end', gap: 4 },
     digits: { fontVariant: ['tabular-nums'], fontSize: 14, fontWeight: '600', color: color.text },
     link: { color: color.blue, fontSize: 14, fontWeight: '600' },
     line: { height: StyleSheet.hairlineWidth, backgroundColor: color.line },

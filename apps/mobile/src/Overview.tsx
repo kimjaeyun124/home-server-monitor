@@ -2,7 +2,6 @@ import { Pressable, Text, View } from 'react-native';
 import {
   ArrowDownLeft,
   ArrowUpRight,
-  Box,
   ChevronRight,
   CircleCheck,
   CirclePause,
@@ -10,19 +9,21 @@ import {
   Network,
 } from 'lucide-react-native';
 import type { Snapshot, Sample } from './agent';
-import { Section, Meter, bytes, pct, containerCPU, useUI } from './ui';
+import { Section, Meter, bytes, pct, ContainerSummary, useUI } from './ui';
 import Trend from './Trend';
 
 export default function Overview({
   data,
   samples,
   split,
+  compact,
   openDocker,
 }: {
   data: Snapshot;
   samples: Sample[];
   split: boolean;
-  openDocker: () => void;
+  compact: boolean;
+  openDocker: (containerId?: string) => void;
 }) {
   const { s, color } = useUI();
   const { system, docker } = data;
@@ -105,7 +106,7 @@ export default function Overview({
           accessibilityLabel="컨테이너 전체 보기"
           hitSlop={12}
           style={[s.row, { gap: 3 }]}
-          onPress={openDocker}
+          onPress={() => openDocker()}
         >
           <Text style={s.link}>전체 보기</Text>
           <ChevronRight size={16} color={color.blue} />
@@ -126,23 +127,27 @@ export default function Overview({
               <Text style={s.caption}>미실행 {containers.length - running}</Text>
             </View>
           </View>
-          {containers.slice(0, 3).map((item) => (
-            <View key={item.id} style={[s.rowBetween, { minHeight: 26 }]}>
-              <View style={[s.row, { flex: 1 }]}>
-                <Box size={17} color={color.muted} />
-                <Text style={s.name} numberOfLines={1}>
-                  {item.name}
-                </Text>
-              </View>
-              <Text style={s.small}>
-                {item.state === 'running'
-                  ? containerCPU(item.cpuPercent, system.cpu.logicalCores) + ' CPU'
-                  : item.state === 'exited'
-                    ? '중지됨'
-                    : item.state}
-              </Text>
-            </View>
-          ))}
+          <View>
+            {containers.slice(0, 3).map((item) => (
+              <Pressable
+                key={item.id}
+                accessibilityRole="button"
+                accessibilityLabel={item.name + ' 상세 열기'}
+                onPress={() => openDocker(item.id)}
+                style={({ pressed }) => [s.listRow, pressed && { backgroundColor: color.tint }]}
+              >
+                <ContainerSummary
+                  name={item.name}
+                  state={item.state}
+                  health={item.health}
+                  cpuPercent={item.cpuPercent}
+                  memoryBytes={item.memoryBytes}
+                  cores={system.cpu.logicalCores}
+                  compact={compact || split}
+                />
+              </Pressable>
+            ))}
+          </View>
         </>
       )}
     </Section>

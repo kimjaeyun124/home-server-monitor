@@ -1,12 +1,14 @@
 import { type ReactElement, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppState, FlatList, Pressable, Text, TextInput, View } from 'react-native';
-import { Box, ChevronDown, ChevronRight, Play, RotateCw, Square, Search, X } from 'lucide-react-native';
+import { Play, RotateCw, Square, Search, X } from 'lucide-react-native';
 import { control, type ContainerAction, type Profile, type Snapshot } from './agent';
-import { Button, Notice, bytes, containerCPU, useUI, IconButton } from './ui';
+import { Button, ContainerSummary, Notice, useUI, IconButton } from './ui';
 
 const verbs = { start: '시작', stop: '중지', restart: '재시작' };
 export default function DockerList({
   header,
+  initialContainer,
+  compact,
   split,
   refreshing,
   profile,
@@ -15,6 +17,8 @@ export default function DockerList({
   refresh,
 }: {
   header: ReactElement;
+  initialContainer?: string;
+  compact: boolean;
   split: boolean;
   refreshing: boolean;
   profile?: Profile;
@@ -25,7 +29,7 @@ export default function DockerList({
   const { s, color } = useUI();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('전체');
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(initialContainer ?? null);
   const [working, setWorking] = useState<string | null>(null);
   const [message, setMessage] = useState('');
   const [failure, setFailure] = useState('');
@@ -91,15 +95,17 @@ export default function DockerList({
   }
 
   const needle = query.trim().toLowerCase();
-  const { filtered, runningCount } = useMemo(() => {
-    let runningCount = 0;
-    const filtered = items.filter((item) => {
+  const runningCount = useMemo(
+    () => items.reduce((count, item) => count + Number(item.state === 'running'), 0),
+    [items],
+  );
+  const filtered = useMemo(() => {
+    if (filter === '전체' && !needle) return items;
+    return items.filter((item) => {
       const running = item.state === 'running';
-      if (running) runningCount += 1;
       if (filter !== '전체' && (filter === '실행 중') !== running) return false;
       return !needle || item.name.toLowerCase().includes(needle) || item.image.toLowerCase().includes(needle);
     });
-    return { filtered, runningCount };
   }, [items, needle, filter]);
   return (
     <FlatList
@@ -186,11 +192,14 @@ export default function DockerList({
       renderItem={({ item, index }) => {
         const open = selected === item.id;
         const running = item.state === 'running';
-        const actions: ContainerAction[] = running
-          ? ['stop', 'restart']
-          : ['exited', 'created'].includes(item.state)
-            ? ['start']
-            : [];
+        const actions: ContainerAction[] =
+          !open || !canControl
+            ? []
+            : running
+              ? ['stop', 'restart']
+              : ['exited', 'created'].includes(item.state)
+                ? ['start']
+                : [];
         return (
           <View
             style={{
@@ -208,54 +217,51 @@ export default function DockerList({
               accessibilityLabel={item.name + ' 상세'}
               accessibilityState={{ expanded: open }}
               onPress={() => setSelected(open ? null : item.id)}
-              style={[s.listRow, { minHeight: 68 }, index === 0 && { borderTopWidth: 0 }]}
+              style={({ pressed }) => [
+                s.listRow,
+                { minHeight: 68 },
+                index === 0 && { borderTopWidth: 0 },
+                pressed && { opacity: 0.65 },
+              ]}
             >
-              <View style={s.iconTile}>
-                <Box color={color.blue} size={18} />
-              </View>
-              <View style={{ flex: 1, gap: 3 }}>
-                <Text style={s.name} numberOfLines={open ? undefined : 1}>
-                  {item.name}
-                </Text>
-                <Text style={[s.small, { color: running ? color.green : color.muted }]}>
-                  {running ? '실행 중' : item.state === 'exited' ? '중지됨' : item.state}
-                </Text>
-              </View>
-              {!open && running && (
-                <Text style={s.digits}>
-                  {containerCPU(item.cpuPercent, data.system.cpu.logicalCores)} CPU
-                </Text>
-              )}
-              {open ? (
-                <ChevronDown size={17} color={color.muted} />
-              ) : (
-                <ChevronRight size={17} color={color.muted} />
-              )}
+              <ContainerSummary
+                name={item.name}
+                state={item.state}
+                health={item.health}
+                cpuPercent={item.cpuPercent}
+                memoryBytes={item.memoryBytes}
+                cores={data.system.cpu.logicalCores}
+                compact={compact}
+                expanded={open}
+              />
             </Pressable>
             {open && (
               <View
                 style={{
                   gap: 10,
                   padding: 14,
-                  marginTop: 10,
                   backgroundColor: color.paper,
                   borderRadius: 12,
                 }}
               >
-                <Text selectable style={s.muted}>
-                  {item.image}
-                </Text>
-                <Text style={s.small}>
-                  CPU {containerCPU(item.cpuPercent, data.system.cpu.logicalCores)} · 메모리{' '}
-                  {bytes(item.memoryBytes)}
-                </Text>
-                {!!item.ports?.length && (
-                  <Text style={s.small}>
-                    포트{' '}
-                    {item.ports
-                      .map((p) => (p.hostPort ? p.hostPort + ' → ' : '') + p.containerPort + '/' + p.protocol)
-                      .join(' · ')}
+                <View style={{ gap: 4 }}>
+                  <Text style={s.caption}>이미지</Text>
+                  <Text selectable style={s.muted}>
+                    {item.image}
                   </Text>
+                </View>
+                {!!item.ports?.length && (
+                  <View style={{ gap: 4 }}>
+                    <Text style={s.caption}>포트</Text>
+                    <View style={[s.row, { flexWrap: 'wrap', gap: 6 }]}>
+                      {item.ports.map((port, index) => (
+                        <Text key={index} selectable style={[s.chip, s.reading, { color: color.blue }]}>
+                          {port.hostPort ? port.hostPort + ' → ' : ''}
+                          {port.containerPort}/{port.protocol}
+                        </Text>
+                      ))}
+                    </View>
+                  </View>
                 )}
                 {canControl ? (
                   <View style={[s.row, { flexWrap: 'wrap' }]}>

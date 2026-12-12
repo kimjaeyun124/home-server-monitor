@@ -44,7 +44,9 @@ type Tab = (typeof tabs)[number]['name'];
 
 type PageProps = {
   tab: Tab;
-  select: (tab: Tab) => void;
+  select: (tab: Tab, containerId?: string) => void;
+  initialContainer?: string;
+  compact: boolean;
   split: boolean;
   add: () => void;
   theme: React.ReactNode;
@@ -62,6 +64,8 @@ function Dashboard({
   profile,
   tab,
   select,
+  initialContainer,
+  compact,
   split,
   add,
   theme,
@@ -79,7 +83,7 @@ function Dashboard({
       <View style={s.rowBetween}>
         <View style={{ flex: 1, gap: 5 }}>
           <Pressable
-            accessibilityLabel="서버 전환"
+            accessibilityLabel={host ? host + ' 서버 전환' : '서버 전환'}
             accessibilityRole="button"
             hitSlop={6}
             onPress={() => select('서버')}
@@ -144,6 +148,8 @@ function Dashboard({
     return (
       <DockerList
         header={header}
+        initialContainer={initialContainer}
+        compact={compact}
         data={data}
         profile={profile}
         online={!!profile && !error && !refreshing}
@@ -166,7 +172,13 @@ function Dashboard({
     >
       {header}
       {data ? (
-        <Overview data={data} samples={samples} split={split} openDocker={() => select('Docker')} />
+        <Overview
+          data={data}
+          samples={samples}
+          split={split}
+          compact={compact}
+          openDocker={(id) => select('Docker', id)}
+        />
       ) : error && refresh ? (
         <Section title="서버에 연결할 수 없습니다">
           <Button secondary label="다시 연결" onPress={refresh} />
@@ -202,7 +214,9 @@ function Console({ dark, toggle }: { dark: boolean; toggle: () => void }) {
   const scale = Math.max(1, screen.fontScale);
   const wide = width >= 720 * scale && height >= 460 * scale;
   const railWidth = Math.round((width < 920 ? 178 : 202) * scale);
-  const split = width - (wide ? railWidth : 0) >= 710 * scale;
+  const contentWidth = width - (wide ? railWidth : 0);
+  const split = contentWidth >= 710 * scale;
+  const compact = contentWidth < 520 * scale;
   const theme = (
     <IconButton label={dark ? '라이트 모드' : '다크 모드'} icon={dark ? Sun : Moon} onPress={toggle} />
   );
@@ -210,6 +224,11 @@ function Console({ dark, toggle }: { dark: boolean; toggle: () => void }) {
     [storageError, setStorageError] = useState('');
   const [tab, setTab] = useState<Tab>('개요'),
     [form, setForm] = useState(false);
+  const [initialContainer, setInitialContainer] = useState<string>();
+  function select(tab: Tab, containerId?: string) {
+    setInitialContainer(containerId);
+    setTab(tab);
+  }
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -278,10 +297,10 @@ function Console({ dark, toggle }: { dark: boolean; toggle: () => void }) {
             accessibilityRole="tab"
             accessibilityLabel={t.name}
             accessibilityState={{ selected: active }}
-            onPress={() => setTab(t.name)}
+            onPress={() => select(t.name)}
             style={({ pressed }) => [
               wide ? s.railItem : s.tab,
-              (pressed || (active && wide)) && { backgroundColor: color.tint },
+              (pressed || active) && { backgroundColor: color.tint },
             ]}
           >
             <t.icon size={wide ? 19 : 22} color={ink} strokeWidth={active ? 2.35 : 1.8} />
@@ -331,7 +350,7 @@ function Console({ dark, toggle }: { dark: boolean; toggle: () => void }) {
           </Pressable>
         )}
       </ScrollView>
-      <Button label="서버 추가" secondary icon={Plus} onPress={add} />
+      {tab !== '서버' && <Button label="서버 추가" secondary icon={Plus} onPress={add} />}
     </View>
   );
   const servers = (
@@ -368,12 +387,16 @@ function Console({ dark, toggle }: { dark: boolean; toggle: () => void }) {
               onPress={() => choose(p)}
               style={[s.row, { flex: 1, minHeight: 48 }]}
             >
-              <View style={s.iconTile}>
-                <HardDrive size={19} color={color.blue} />
-              </View>
+              {!compact && (
+                <View style={s.iconTile}>
+                  <HardDrive size={19} color={color.blue} />
+                </View>
+              )}
               <View style={{ flex: 1, gap: 3 }}>
                 <Text style={s.name}>{p.name}</Text>
-                <Text style={s.small}>{p.address}</Text>
+                <Text style={s.small} numberOfLines={2}>
+                  {p.address}
+                </Text>
               </View>
               {p.id === selected?.id && <Check size={18} color={color.blue} />}
             </Pressable>
@@ -384,7 +407,7 @@ function Console({ dark, toggle }: { dark: boolean; toggle: () => void }) {
       </Section>
     </ScrollView>
   );
-  const page = { tab, select: setTab, add, theme, split };
+  const page = { tab, select, initialContainer, add, theme, compact, split };
   return (
     <SafeAreaView style={[s.page, { backgroundColor: color.card }]} edges={['bottom', 'left', 'right']}>
       <SafeAreaView style={s.page} edges={['top']}>
