@@ -11,9 +11,29 @@ try {
   check("‘외 3개 · 모두 보기 ›’", /외 3개 · 모두 보기/.test(await text(page, ".more-row") ?? ""));
   check("표 머리글은 이름 · 상태 · CPU · 메모리(가동 시간 칸 없음)", (await page.$$eval(".ctable-head [role=columnheader]", (els) => els.map((el) => el.textContent.trim()).join())) === "이름,상태,CPU,메모리");
   check("머리글 설명이 짧음(‘8개 중 6개 실행 중’)", (await text(page, ".block-note:last-of-type")) !== null && /8개 중 6개 실행 중$/.test((await page.$$eval(".block-note", (els) => els.map((el) => el.textContent.trim()))).find((t) => /실행 중/.test(t)) ?? ""));
+  const closeListeners = () => page.evaluate(() =>
+    window.__calls.filter(c => c.cmd === "plugin:event|listen" && c.args.event === "close-request").length);
+  const registered = await closeListeners();
+  await page.click(".add-server");
+  await page.waitForSelector('dialog[open] #f-host');
+  const inDialog = async () => page.evaluate(() => !!document.activeElement.closest("dialog[open] form.sheet"));
+  let trapped = await inDialog();
+  for (const reverse of [false, true]) {
+    if (reverse) await page.keyboard.down("Shift");
+    for (let i = 0; i < 12; i++) {
+      await page.keyboard.press("Tab");
+      trapped = trapped && await inDialog();
+    }
+    if (reverse) await page.keyboard.up("Shift");
+  }
+  check("서버 추가 창의 양방향 포커스 순환", trapped);
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("dialog[open]", { hidden: true });
+  check("Esc로 닫으면 서버 추가 단추로 복귀", await page.evaluate(() => document.activeElement.matches(".add-server")));
   await clickText(page, ".more-row", "외 3개", { exact: false });
   await sleep(500);
   check("‘모두 보기’는 Docker 화면으로", (await count(page, ".dtable-body")) === 8);
+  check("화면 전환 후에도 닫기 이벤트 재등록 없음", registered > 0 && await closeListeners() === registered);
   await page.close();
   page = await openApp(browser, { mock: { consoleOn: true, control: true, manyContainers: 30 }, goDocker: false });
   check("컨테이너가 많아도 개요의 Docker 표는 5줄 + ‘외 N개’", (await count(page, ".ctable-row:not(.ctable-head)")) === 5 && /외 33개/.test(await text(page, ".more-row") ?? ""), await text(page, ".more-row"));
