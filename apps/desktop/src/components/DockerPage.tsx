@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentSnapshot, ConnectionState, ContainerAction, ContainerMetrics } from "../types";
 import { hostCpuPercent, memoryLimit, sortContainers, summarizeDocker, type SortDir, type SortKey } from "../lib/docker";
 import { containerKind, containerStatusLabel, containerStatusSub, containerUptimeText, formatClock, formatMemory, formatMemoryTotal, formatPercentValue } from "../lib/format";
@@ -74,6 +74,42 @@ function sparkPath(samples: ContainerLive["points"], cores: number | null): stri
 
 function Spark({ path, className }: { path: string; className?: string }) {
   return <svg className={className} viewBox="0 0 100 20" preserveAspectRatio="none" aria-hidden="true"><path d={path} fill="none" vectorEffect="non-scaling-stroke"/></svg>;
+}
+
+const GROUP_SIZE = 12;
+
+// 행마다 관찰자를 만들지 않고 근처 묶음만 그립니다. 카드 높이는 포트와 버튼 줄 수에 따라 다릅니다.
+function DockerRowGroup({ start, count, stacked, render }: {
+  start: number; count: number; stacked: boolean; render: (index: number) => ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [nearby, setNearby] = useState(start < GROUP_SIZE * 2);
+  const [focused, setFocused] = useState(false);
+  const height = useRef(0);
+  const mounted = nearby || focused;
+
+  useEffect(() => {
+    const group = ref.current!;
+    const observer = new IntersectionObserver(([entry]) => {
+      setNearby(entry.isIntersecting);
+    }, { root: group.closest(".main-scroll"), rootMargin: "480px 0px" });
+    observer.observe(group);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!stacked || !mounted) return;
+    const observer = new ResizeObserver(([entry]) => { height.current = entry.contentRect.height / count; });
+    observer.observe(ref.current!);
+    return () => observer.disconnect();
+  }, [count, stacked, mounted]);
+
+  return <div ref={ref} role={!stacked && mounted ? "rowgroup" : undefined} aria-hidden={!mounted || undefined}
+    style={mounted ? undefined : { height: count * (stacked ? height.current || 112 : 56) }}
+    onFocus={() => setFocused(true)}
+    onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}>
+    {mounted && Array.from({ length: count }, (_, i) => render(start + i))}
+  </div>;
 }
 
 const RANKING_KEY = "hsm.dockerRanking";
@@ -161,7 +197,8 @@ export function DockerPage({ state, snapshot, stacked, live, query, onClearQuery
     onKeyDown: (event: React.KeyboardEvent) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onSelect(id); } },
   });
 
-  const rows = useMemo(() => visible.map((item) => {
+  const rowAt = (index: number) => {
+    const item = visible[index];
     const running = item.state === "running";
     const liveItem = live[item.id];
     const limit = memoryLimit(item, hostTotal);
@@ -173,7 +210,17 @@ export function DockerPage({ state, snapshot, stacked, live, query, onClearQuery
       memPct, memWarn: running && limit != null && (item.memoryBytes ?? 0) / limit >= 0.9,
       status: containerStatusLabel(item), sub: containerStatusSub(item),
     };
-  }), [visible, live, cores, hostTotal]);
+  };
+
+  const renderRows = (render: (row: ReturnType<typeof rowAt>, index: number) => ReactNode) => {
+    const count = visible.length;
+    const renderAt = (index: number) => render(rowAt(index), index);
+    if (count <= 60) return Array.from({ length: count }, (_, index) => renderAt(index));
+    return Array.from({ length: Math.ceil(count / GROUP_SIZE) }, (_, group) => {
+      const start = group * GROUP_SIZE;
+      return <DockerRowGroup key={start} start={start} count={Math.min(GROUP_SIZE, count - start)} stacked={stacked} render={renderAt}/>;
+    });
+  };
 
   return <div className="content">
     <ConnectionBanner disconnected={isDisconnected && !isOffline} stale={stale} hasSnapshot={!!snapshot} lastReceivedAt={lastReceivedAt} retryAt={retryAt} now={now} onRetry={onRetry}/>
@@ -217,15 +264,15 @@ export function DockerPage({ state, snapshot, stacked, live, query, onClearQuery
 
       {portSource && <PortsNotice source={portSource} now={now} onOpenSettings={onOpenSettings ?? (() => undefined)}/>}
 
-      {!stacked && rows.length > 0 && <div className="table-wrap"><div className={`dtable ${hasActions ? "has-actions" : ""}`} role="table" aria-label="컨테이너 표">
-        <div className="dtable-row dtable-head" role="row">
+      {!stacked && visible.length > 0 && <div className="table-wrap"><div className={`dtable ${hasActions ? "has-actions" : ""}`} role="table" aria-label="컨테이너 표" aria-rowcount={visible.length + 1}>
+        <div className="dtable-row dtable-head" role="row" aria-rowindex={1}>
           {headers.map((header, index) => <span key={index} role="columnheader" aria-sort={header.key && header.key === sortKey ? (sortDir === "asc" ? "ascending" : "descending") : header.key ? "none" : undefined} style={{ textAlign: header.align }}>
             {header.key ? <button className={`sort-btn ${header.key === sortKey ? "is-active" : ""}`} onClick={() => toggleSort(header.key!)}>{header.label}<span aria-hidden="true">{header.key === sortKey ? (sortDir === "asc" ? "↑" : "↓") : ""}</span></button> : header.hidden ? <span className="sr-only">{header.label}</span> : header.label}
           </span>)}
         </div>
-        {rows.map((row) => {
+        {renderRows((row, index) => {
           const up = containerUptimeText(row.item, now);
-          return <div key={row.item.id} className="dtable-row dtable-body" role="row" tabIndex={0} aria-label={`${row.item.name}, ${row.status}, 상세 보기`} {...openRow(row.item.id)}>
+          return <div key={row.item.id} className="dtable-row dtable-body" role="row" aria-rowindex={index + 2} tabIndex={0} aria-label={`${row.item.name}, ${row.status}, 상세 보기`} {...openRow(row.item.id)}>
             <span role="cell" className="cell-name"><span className="cell-title">{row.item.name}</span><span className="cell-image">{row.item.image}</span></span>
             <span role="cell" className="cell-status"><span className="cell-state"><StatusDot kind={row.kind === "running" ? "green" : row.kind === "problem" ? "orange" : "hollow"}/>{row.status}<span className="cell-sub">{row.sub}</span></span>{up !== "—" && <span className="cell-uptime">{up}</span>}</span>
             <span role="cell" className="cell-ports"><PortChips container={row.item} links={links}/></span>
@@ -237,7 +284,7 @@ export function DockerPage({ state, snapshot, stacked, live, query, onClearQuery
         })}
       </div></div>}
 
-      {stacked && rows.length > 0 && <div className="stack">{rows.map((row) => {
+      {stacked && visible.length > 0 && <div className="stack">{renderRows((row) => {
         const up = containerUptimeText(row.item, now);
         return <div key={row.item.id} className="stack-row" role="button" tabIndex={0} aria-label={`${row.item.name}, ${row.status}, 상세 보기`} {...openRow(row.item.id)}>
           <span className="stack-top"><StatusDot kind={row.kind === "running" ? "green" : row.kind === "problem" ? "orange" : "hollow"}/><span className="stack-name">{row.item.name}</span><span className="stack-status">{[`${row.status} ${row.sub}`.trim(), up !== "—" ? up : ""].filter(Boolean).join(" · ")}</span></span>
@@ -249,7 +296,7 @@ export function DockerPage({ state, snapshot, stacked, live, query, onClearQuery
         </div>;
       })}</div>}
 
-      {rows.length === 0 && <div className="no-results">조건과 일치하는 컨테이너가 없습니다. <button className="link" onClick={() => { setFilter("all"); onClearQuery(); }}>필터 지우기</button></div>}
+      {visible.length === 0 && <div className="no-results">조건과 일치하는 컨테이너가 없습니다. <button className="link" onClick={() => { setFilter("all"); onClearQuery(); }}>필터 지우기</button></div>}
     </section>}
 
     {isLoading && <section className="loading-list" aria-label="불러오는 중">
