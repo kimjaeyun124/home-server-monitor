@@ -160,6 +160,8 @@
  */
 .content { display: flex; flex-direction: column; padding: 18px 24px 28px; }
 .content-body { display: flex; flex-direction: column; gap: 24px; }
+.overview-host { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; margin-bottom: -12px; color: var(--secondary); font-size: 12px; overflow-wrap: anywhere; }
+.overview-host strong { color: var(--label); font-weight: 500; font-variant-numeric: tabular-nums; }
 .content-body.is-detail { gap: 22px; }
 .content-banner { margin: -4px 0 18px; }
 .grow { flex: 1; }

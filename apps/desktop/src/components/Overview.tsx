@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import type { AgentSnapshot, ConnectionState, HistoryPoint } from "../types";
 import { diskLabel, hostCpuPercent, sortContainers, summarizeDocker } from "../lib/docker";
-import { containerKind, containerStatusLabel, containerStatusSub, formatDisk, formatMemory, formatPercentValue, formatRate, formatRateText, niceCeil, tickLabel } from "../lib/format";
+import { containerKind, containerStatusLabel, containerStatusSub, formatDisk, formatDuration, formatMemory, formatPercentValue, formatRate, formatRateText, niceCeil, tickLabel } from "../lib/format";
 import { RANGE_MS, RANGE_LABEL } from "../lib/ranges";
 import { StatusDot } from "./Sidebar";
 import { ConnectionBanner } from "./ConnectionBanner";
@@ -123,6 +123,10 @@ export function Overview({ state, snapshot, points, range, now, lastReceivedAt, 
   return <div className="content">
     <ConnectionBanner disconnected={isDisconnected} hasSnapshot={!!snapshot} lastReceivedAt={lastReceivedAt} retryAt={retryAt} now={now} onRetry={onRetry}/>
     <div className="content-body" style={{ opacity: isDisconnected && snapshot ? 0.62 : 1 }}>
+      {system && <div className="overview-host">
+        <span>{system.operatingSystem || system.hostname}</span>
+        <span>{stale ? "마지막 확인 시 " : ""}가동 시간 <strong>{formatDuration(system.uptimeSeconds)}</strong></span>
+      </div>}
       <div className="metric-grid">
         {specs.map((spec) => <MetricSection key={spec.key} spec={spec} from={from} to={to} height={height} stale={stale} startLabel={startLabel}/>)}
       </div>
