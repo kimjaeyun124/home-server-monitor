@@ -1,0 +1,141 @@
+# Linux Go 검사
+https://github.com/kimjaeyun124/home-server-monitor/actions/runs/49099573331/job/151034356990
+ok  	home-server-monitor/agent/cmd/proxmox-demo	1.019s
+ok  	home-server-monitor/agent/cmd/web	3.993s
+ok  	home-server-monitor/agent/internal/api	1.041s
+ok  	home-server-monitor/agent/internal/config	1.023s
+ok  	home-server-monitor/agent/internal/docker	1.057s
+ok  	home-server-monitor/agent/internal/dockerproxy	1.032s
+ok  	home-server-monitor/agent/internal/runner	1.026s
+ok  	home-server-monitor/agent/internal/storage	1.085s
+배포 파일, 역할별 임시 설치, 오프라인 검사, 설정 보존 검증 완료
+
+# AMD64 부팅 검증
+https://github.com/kimjaeyun124/home-server-monitor/actions/runs/49102477735/job/151043538374
+Linux 7.0.0-1018-aws x86_64
+Linux 배포본과 SHA256SUMS 생성 완료 · /home/runner/work/_temp/dist
+./home-server-monitor-linux-amd64.tar.gz: OK
+./home-server-monitor-linux-arm64.tar.gz: OK
+배포 파일, 역할별 임시 설치, 오프라인 검사, 설정 보존 검증 완료
+./home-server-monitor-linux-amd64.tar.gz: OK
+./home-server-monitor-linux-arm64.tar.gz: OK
+5ca18ced024ee18def9dbddf7191eb8691b9b6f37c342174607944e79572ee9a  home-server-monitor-linux-amd64/bin/home-server-monitor-agent
+3a36b53954df04fe8dca2ea74fd89c882b0f210554cf5994f4aa0c0b0d69b90b  home-server-monitor-linux-amd64/bin/home-server-monitor-docker-proxy
+39b35dcdc0288cdb4cb1351c44f9d49c971c10b8ff3cdeaa0e883859d37de5dc  home-server-monitor-linux-amd64/bin/home-server-monitor-web
+Starting amd64 boot 1
+HSM-TEST starting guest verification
+HSM-TEST boot=1 boot_id=fb07916f-f9f8-458b-b000-4918b3f6cdb2 arch=x86_64 kernel=6.8.0-147-generic pid1=systemd
+HSM-TEST STEP ./install.sh web
+HSM-TEST STEP systemctl start home-server-monitor-web-check
+HSM-TEST STEP systemctl enable --now home-server-monitor-web
+HSM-TEST PASS offline check, web-only install, account setup and early invitation
+HSM-TEST STEP ./install.sh agent
+HSM-TEST STEP systemctl enable --now home-server-monitor-agent
+HSM-TEST PASS agent health origin 403, unauthenticated 401, authorized 200, live snapshot 200, control off
+HSM-TEST STEP groupadd -f --system docker
+HSM-TEST STEP ./install.sh agent-docker
+HSM-TEST STEP systemctl enable --now home-server-monitor-docker-proxy
+HSM-TEST STEP systemctl restart home-server-monitor-agent
+HSM-TEST STEP systemd-analyze verify home-server-monitor-web.service home-server-monitor-web-check.service home-server-monitor-agent.service home-server-monitor-docker-proxy.service
+HSM-TEST PASS agent install, proxy upgrade, systemd-analyze verify
+HSM-TEST STEP systemctl start home-server-monitor-web-check
+HSM-TEST STEP systemctl restart home-server-monitor-web
+HSM-TEST PASS invalid config rejected without downtime, server hidden until granted
+HSM-TEST STEP ./install.sh web
+HSM-TEST STEP ./install.sh agent-docker
+HSM-TEST STEP systemctl restart home-server-monitor-docker-proxy home-server-monitor-agent home-server-monitor-web
+HSM-TEST PASS reinstall preserved credentials and server list
+HSM-TEST home-server-monitor-web enabled active pid=1432 since_boot_us=134701914
+HSM-TEST home-server-monitor-agent enabled active pid=1431 since_boot_us=134618772
+HSM-TEST home-server-monitor-docker-proxy enabled active pid=1430 since_boot_us=134553884
+HSM-TEST PASS service users, config and account file modes
+HSM-TEST PASS agent health origin 403, unauthenticated 401, authorized 200, live snapshot 200, control off
+HSM-TEST PASS web 200, private files 404, owner/viewer login + snapshot 200, viewer control 403
+HSM-TEST PASS boot 1
+Starting amd64 boot 2
+HSM-TEST starting guest verification
+HSM-TEST boot=2 boot_id=a992eb6b-a631-4bd9-b2e2-cab9f30ef4ae arch=x86_64 kernel=6.8.0-147-generic pid1=systemd
+HSM-TEST PASS different boot ID, checking services without starting them
+HSM-TEST home-server-monitor-web enabled active pid=608 since_boot_us=58935238
+HSM-TEST home-server-monitor-agent enabled active pid=607 since_boot_us=58647863
+HSM-TEST home-server-monitor-docker-proxy enabled active pid=606 since_boot_us=58370729
+HSM-TEST PASS service users, config and account file modes
+HSM-TEST PASS agent health origin 403, unauthenticated 401, authorized 200, live snapshot 200, control off
+HSM-TEST PASS web 200, private files 404, owner/viewer login + snapshot 200, viewer control 403
+HSM-TEST PASS automatic startup, configuration and accounts persisted
+HSM-TEST PASS automatic recovery after web process failure pid=608 new_pid=860
+HSM-TEST PASS boot 2
+
+# ARM64 부팅 검증
+https://github.com/kimjaeyun124/home-server-monitor/actions/runs/49105736719/job/151053804970
+Linux 배포본과 SHA256SUMS 생성 완료 · /home/runner/work/_temp/dist
+./home-server-monitor-linux-amd64.tar.gz: OK
+./home-server-monitor-linux-arm64.tar.gz: OK
+cf214b3476b97d6654800920aeed92cfebeb2f143792adcccd4d248f1f85214d  home-server-monitor-linux-arm64/bin/home-server-monitor-agent
+c0396877efc7f0355cd25824f3b58789f7be1b2536c3fcb6e394fd5ec302a3e6  home-server-monitor-linux-arm64/bin/home-server-monitor-docker-proxy
+2b68df7fbff40f2c5e0d558c8462bd95ebac65c1660f91109a56966e8eeb391d  home-server-monitor-linux-arm64/bin/home-server-monitor-web
+Starting arm64 boot 1 on aarch64 with qemu-system-aarch64 -machine virt -bios /usr/share/qemu-efi-aarch64/QEMU_EFI.fd -cpu cortex-a72 -accel tcg,thread=single
+HSM-TEST starting guest verification
+HSM-TEST boot=1 boot_id=6afa0924-920b-430a-af06-b363e347f934 arch=aarch64 kernel=6.8.0-147-generic pid1=systemd
+HSM-TEST STEP ./install.sh web
+HSM-TEST STEP systemctl start home-server-monitor-web-check
+HSM-TEST STEP systemctl enable --now home-server-monitor-web
+HSM-TEST PASS offline check, web-only install, account setup and early invitation
+HSM-TEST STEP ./install.sh agent
+HSM-TEST STEP systemctl enable --now home-server-monitor-agent
+HSM-TEST PASS agent health origin 403, unauthenticated 401, authorized 200, live snapshot 200, control off
+HSM-TEST STEP groupadd -f --system docker
+HSM-TEST STEP ./install.sh agent-docker
+HSM-TEST STEP systemctl enable --now home-server-monitor-docker-proxy
+HSM-TEST STEP systemctl restart home-server-monitor-agent
+HSM-TEST STEP systemd-analyze verify home-server-monitor-web.service home-server-monitor-web-check.service home-server-monitor-agent.service home-server-monitor-docker-proxy.service
+HSM-TEST PASS agent install, proxy upgrade, systemd-analyze verify
+HSM-TEST STEP systemctl start home-server-monitor-web-check
+HSM-TEST STEP systemctl restart home-server-monitor-web
+HSM-TEST PASS invalid config rejected without downtime, server hidden until granted
+HSM-TEST STEP ./install.sh web
+HSM-TEST STEP ./install.sh agent-docker
+HSM-TEST STEP systemctl restart home-server-monitor-docker-proxy home-server-monitor-agent home-server-monitor-web
+HSM-TEST PASS reinstall preserved credentials and server list
+HSM-TEST home-server-monitor-web enabled active pid=1446 since_boot_us=675283870
+HSM-TEST home-server-monitor-agent enabled active pid=1451 since_boot_us=676393398
+HSM-TEST home-server-monitor-docker-proxy enabled active pid=1450 since_boot_us=676025587
+HSM-TEST PASS service users, config and account file modes
+HSM-TEST PASS agent health origin 403, unauthenticated 401, authorized 200, live snapshot 200, control off
+HSM-TEST PASS web 200, private files 404, owner/viewer login + snapshot 200, viewer control 403
+HSM-TEST PASS boot 1
+Starting arm64 boot 2 on aarch64 with qemu-system-aarch64 -machine virt -bios /usr/share/qemu-efi-aarch64/QEMU_EFI.fd -cpu cortex-a72 -accel tcg,thread=single
+HSM-TEST starting guest verification
+HSM-TEST boot=2 boot_id=b709b311-dd18-4b50-9a32-413751812218 arch=aarch64 kernel=6.8.0-147-generic pid1=systemd
+HSM-TEST PASS different boot ID, checking services without starting them
+HSM-TEST home-server-monitor-web enabled active pid=561 since_boot_us=199702904
+HSM-TEST home-server-monitor-agent enabled active pid=560 since_boot_us=197118649
+HSM-TEST home-server-monitor-docker-proxy enabled active pid=559 since_boot_us=194659870
+HSM-TEST PASS service users, config and account file modes
+HSM-TEST PASS agent health origin 403, unauthenticated 401, authorized 200, live snapshot 200, control off
+HSM-TEST PASS web 200, private files 404, owner/viewer login + snapshot 200, viewer control 403
+HSM-TEST PASS automatic startup, configuration and accounts persisted
+HSM-TEST PASS automatic recovery after web process failure pid=561 new_pid=815
+HSM-TEST PASS boot 2
+
+# Docker 버전 진단
+https://github.com/kimjaeyun124/home-server-monitor/actions/runs/49100374601/job/151036878342
+Linux 7.0.0-1020-azure x86_64
+Linux 배포본과 SHA256SUMS 생성 완료 · /home/runner/work/_temp/dist
+./home-server-monitor-linux-amd64.tar.gz: OK
+./home-server-monitor-linux-arm64.tar.gz: OK
+배포 파일, 역할별 임시 설치, 오프라인 검사, 설정 보존 검증 완료
+./home-server-monitor-linux-amd64.tar.gz: OK
+./home-server-monitor-linux-arm64.tar.gz: OK
+5ca18ced024ee18def9dbddf7191eb8691b9b6f37c342174607944e79572ee9a  home-server-monitor-linux-amd64/bin/home-server-monitor-agent
+3a36b53954df04fe8dca2ea74fd89c882b0f210554cf5994f4aa0c0b0d69b90b  home-server-monitor-linux-amd64/bin/home-server-monitor-docker-proxy
+39b35dcdc0288cdb4cb1351c44f9d49c971c10b8ff3cdeaa0e883859d37de5dc  home-server-monitor-linux-amd64/bin/home-server-monitor-web
+Container state=running
+Docker engine API=1.48
+Docker proxy /_ping status 200 API-Version missing
+Docker proxy /v1.56/containers/json?all=1 status 400 API-Version missing
+Docker proxy /v1.48/containers/json?all=1 status 200 API-Version missing
+Docker proxy test container present True
+Docker container not discovered
+Agent HTTP 200 available False containers 0
+##[error]Process completed with exit code 1.
