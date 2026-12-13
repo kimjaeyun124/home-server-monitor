@@ -50,9 +50,12 @@ def wait_for(fn, seconds=75):
         time.sleep(1)
 
 
-def request(path, body=None, cookie="", status=200, agent=False, token=""):
+def request(path, body=None, cookie="", status=200, agent=False, token="", browser=False):
     client = http.client.HTTPConnection("127.0.0.1", 18787 if agent else 18090, timeout=15)
-    headers = {"Origin": ORIGIN, "Content-Type": "application/json", "X-HSM-Web": "1"}
+    # 실제 웹 백엔드는 에이전트로 브라우저의 Origin이나 쿠키를 전달하지 않습니다.
+    headers = {}
+    if not agent or browser:
+        headers = {"Origin": ORIGIN, "Content-Type": "application/json", "X-HSM-Web": "1"}
     if cookie:
         headers["Cookie"] = cookie
     if token:
@@ -106,12 +109,13 @@ def inspect_services():
 def check_agent():
     key = token()
     assert len(key) == 43
+    request("/api/v1/health", agent=True, status=403, browser=True, token=key)
     request("/api/v1/health", agent=True, status=401)
     host = wait_for(lambda: request("/api/v1/health", agent=True, token=key).get("hostname"))
     data = request("/api/v1/system/snapshot", agent=True, token=key)
     assert data["system"]["hostname"] == host and not data["collectedAt"].startswith("0001")
     assert not data["docker"]["controlEnabled"]
-    report("PASS agent health 401/200, live system snapshot 200, control off")
+    report("PASS agent health origin 403, unauthenticated 401, authorized 200, live snapshot 200, control off")
 
 
 def install():
@@ -172,7 +176,7 @@ def install():
     wait_for(ready)
     report("PASS reinstall preserved credentials and server list")
     old = ctl("show", WEB, "-p", "MainPID", "--value")
-    ctl("kill", "--kill-whom=main", "--signal=SIGKILL", WEB)
+    ctl("kill", "--signal=SIGKILL", WEB)
     wait_for(lambda: ctl("show", WEB, "-p", "MainPID", "--value") not in ("0", old) and ready())
     assert int(ctl("show", WEB, "-p", "NRestarts", "--value")) > 0
     report("PASS automatic recovery after web process failure")
