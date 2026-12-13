@@ -1,0 +1,65 @@
+name: Linux install and cold boot
+on:
+  push:
+    branches: [test/linux-boot-324c467]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'kimjaeyun124/home-server-monitor'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify tested revision
+        run: |
+          set -eu
+          git diff --exit-code 324c467d218b45e7a4d7b775fc4e21354f70b72c HEAD -- agent apps/web deploy/agent.env.example deploy/web.env.example deploy/web-servers.example.json 'deploy/*.service' deploy/install.sh deploy/start-web.sh deploy/package-linux.sh deploy/verify-linux.sh
+          git rev-parse HEAD
+          uname -srm
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Test Go services
+        if: matrix.arch == 'amd64'
+        working-directory: agent
+        run: |
+          go test -mod=readonly -count=1 -race ./...
+          go vet -mod=readonly ./...
+      - name: Build and verify packages
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          ./deploy/package-linux.sh "$RUNNER_TEMP/dist"
+          if [ "$ARCH" = amd64 ]; then ./deploy/verify-linux.sh "$RUNNER_TEMP/dist"; fi
+          cd "$RUNNER_TEMP/dist"
+          sha256sum -c SHA256SUMS
+          tar -xzf "home-server-monitor-linux-$ARCH.tar.gz"
+          sha256sum home-server-monitor-linux-*/bin/*
+      - name: Install VM tools
+        id: vmtools
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          packages="qemu-system-x86 busybox-static"
+          if [ "$ARCH" = arm64 ]; then packages="qemu-system-arm qemu-efi-aarch64"; fi
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends -y genisoimage qemu-utils $packages
+      - name: Real Docker engine and agent on disposable runner
+        if: matrix.arch == 'amd64'
+        run: bash deploy/check-ci-docker.sh
+      - name: Two offline boots of the same Linux disk
+        if: ${{ !cancelled() && steps.vmtools.outcome == 'success' }}
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: bash deploy/check-ci-boot.sh
