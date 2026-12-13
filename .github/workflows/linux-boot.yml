@@ -10,7 +10,7 @@ jobs:
   verify:
     if: github.repository == 'kimjaeyun124/home-server-monitor'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:

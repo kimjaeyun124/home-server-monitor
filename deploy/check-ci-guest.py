@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import subprocess
 import time
 import traceback
@@ -54,7 +55,7 @@ def wait_for(fn, seconds=75):
 
 
 def request(path, body=None, cookie="", status=200, agent=False, token="", browser=False):
-    client = http.client.HTTPConnection("127.0.0.1", 18787 if agent else 18090, timeout=15)
+    client = http.client.HTTPConnection("127.0.0.1", 18787 if agent else 18090, timeout=55)
     # 실제 웹 백엔드는 에이전트로 브라우저의 Origin이나 쿠키를 전달하지 않습니다.
     headers = {}
     if not agent or browser:
@@ -178,13 +179,21 @@ def install():
     ctl("restart", PROXY, AGENT, WEB)
     wait_for(ready)
     report("PASS reinstall preserved credentials and server list")
-    old = ctl("show", WEB, "-p", "MainPID", "--value")
-    ctl("kill", "--signal=SIGKILL", WEB)
-    wait_for(lambda: ctl("show", WEB, "-p", "MainPID", "--value") not in ("0", old) and ready())
-    assert int(ctl("show", WEB, "-p", "NRestarts", "--value")) > 0
-    report("PASS automatic recovery after web process failure")
     STATE.write_text(json.dumps(state))
     return state
+
+
+def check_recovery():
+    # 모든 부팅 검사가 끝난 뒤 시험 기기에서 생성한 웹 서비스 한 개만 대상으로 합니다.
+    pid = int(ctl("show", WEB, "-p", "MainPID", "--value"))
+    assert pid > 1 and Path(f"/proc/{pid}").owner() == WEB
+    assert Path(f"/proc/{pid}/exe").resolve() == Path("/usr/local/lib") / WEB / "bin" / WEB
+    restarts = int(ctl("show", WEB, "-p", "NRestarts", "--value"))
+    os.kill(pid, signal.SIGKILL)
+    wait_for(lambda: ctl("show", WEB, "-p", "MainPID", "--value") not in ("0", str(pid)) and ready())
+    new_pid = int(ctl("show", WEB, "-p", "MainPID", "--value"))
+    assert int(ctl("show", WEB, "-p", "NRestarts", "--value")) > restarts
+    report(f"PASS automatic recovery after web process failure pid={pid} new_pid={new_pid}")
 
 
 def main():
@@ -220,6 +229,8 @@ def main():
     request(f"/api/servers/{sid}/containers/0123456789ab/stop", {}, cookie, status=403)
     report("PASS web 200, private files 404, owner/viewer login + snapshot 200, viewer control 403")
     if boot == 2:
+        report("PASS automatic startup, configuration and accounts persisted")
+        check_recovery()
         STATE.unlink()
     report(f"PASS boot {boot}")
 

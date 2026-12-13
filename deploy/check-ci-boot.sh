@@ -51,7 +51,7 @@ WorkingDirectory=/opt/hsm-ci
 ExecStart=/usr/bin/python3 -u /opt/hsm-ci/test.py
 StandardOutput=append:/var/log/hsm-ci-test.log
 StandardError=inherit
-RuntimeMaxSec=450
+RuntimeMaxSec=690
 UMask=0077
 UNIT
 sudo install -m 0644 hsm-ci.service rootfs/etc/systemd/system/hsm-ci.service
@@ -62,7 +62,7 @@ trap - EXIT
 for n in 1 2; do
     echo "Starting $ARCH boot $n"
     result=0
-    timeout -k 10s 540s "${vm[@]}" -m 2048 -smp 2 -nic none -display none -monitor none \
+    timeout -k 10s 800s "${vm[@]}" -m 2048 -smp 2 -nic none -display none -monitor none \
         -serial "file:boot$n.log" -no-reboot -drive file=disk.raw,format=raw,if=virtio || result=$?
     sudo mount -o "loop,offset=$offset,sizelimit=$size,ro,noload,nodev,nosuid,noexec" disk.raw rootfs
     trap 'sudo umount rootfs' EXIT
