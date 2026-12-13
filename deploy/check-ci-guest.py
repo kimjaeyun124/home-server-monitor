@@ -181,10 +181,11 @@ def install():
 
 
 def main():
-    assert Path("/var/lib/cloud/data/instance-id").read_text().strip() == "hsm-ci-324c467"
+    assert Path("/etc/systemd/system/hsm-ci.service").is_file() and os.getenv("INVOCATION_ID")
     assert Path("/proc/1/comm").read_text().strip() == "systemd"
     assert Path.cwd() == Path("/opt/hsm-ci") and os.getuid() == 0 and __debug__
     os.umask(0o077)
+    report("starting guest verification")
     boot = 2 if STATE.exists() else 1
     report(f"boot={boot} boot_id={BOOT} arch={os.uname().machine} kernel={os.uname().release} pid1=systemd")
     if boot == 1:

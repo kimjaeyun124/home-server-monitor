@@ -31,7 +31,7 @@ jobs:
           go-version: '1.27.4'
           cache: false
       - name: Test Go services
-        if: matrix.arch == 'amd64' && !contains(github.event.head_commit.message, '[docker-only]')
+        if: matrix.arch == 'amd64' && !contains(github.event.head_commit.message, '[docker-only]') && !contains(github.event.head_commit.message, '[boot-only]')
         working-directory: agent
         run: |
           go test -mod=readonly -count=1 -race ./...
@@ -54,9 +54,9 @@ jobs:
           packages="qemu-system-x86 busybox-static"
           if [ "$ARCH" = arm64 ]; then packages="qemu-system-arm qemu-efi-aarch64"; fi
           sudo apt-get -qq update
-          sudo apt-get -qq install --no-install-recommends -y genisoimage qemu-utils $packages
+          sudo apt-get -qq install --no-install-recommends -y fdisk qemu-utils $packages
       - name: Real Docker engine and agent on disposable runner
-        if: matrix.arch == 'amd64'
+        if: matrix.arch == 'amd64' && !contains(github.event.head_commit.message, '[boot-only]')
         run: bash deploy/check-ci-docker.sh
       - name: Two offline boots of the same Linux disk
         if: ${{ !cancelled() && steps.vmtools.outcome == 'success' && !contains(github.event.head_commit.message, '[docker-only]') }}
