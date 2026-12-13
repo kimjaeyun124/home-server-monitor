@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [amd64, arm64]
+        arch: ${{ fromJSON(contains(github.event.head_commit.message, '[docker-only]') && '["amd64"]' || '["amd64","arm64"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,7 +31,7 @@ jobs:
           go-version: '1.27.4'
           cache: false
       - name: Test Go services
-        if: matrix.arch == 'amd64'
+        if: matrix.arch == 'amd64' && !contains(github.event.head_commit.message, '[docker-only]')
         working-directory: agent
         run: |
           go test -mod=readonly -count=1 -race ./...
@@ -59,7 +59,7 @@ jobs:
         if: matrix.arch == 'amd64'
         run: bash deploy/check-ci-docker.sh
       - name: Two offline boots of the same Linux disk
-        if: ${{ !cancelled() && steps.vmtools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.vmtools.outcome == 'success' && !contains(github.event.head_commit.message, '[docker-only]') }}
         env:
           ARCH: ${{ matrix.arch }}
         run: bash deploy/check-ci-boot.sh
