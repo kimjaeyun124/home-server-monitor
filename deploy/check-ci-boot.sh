@@ -15,7 +15,12 @@ case "$ARCH" in
         fi ;;
     arm64)
         sha=50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e
-        vm=(qemu-system-aarch64 -machine virt -cpu max -accel tcg -bios /usr/share/qemu-efi-aarch64/QEMU_EFI.fd) ;;
+        vm=(qemu-system-aarch64 -machine virt -bios /usr/share/qemu-efi-aarch64/QEMU_EFI.fd)
+        if [[ "$(uname -m)" = aarch64 && -r /dev/kvm && -w /dev/kvm ]]; then
+            vm+=(-cpu host -accel kvm)
+        else
+            vm+=(-cpu cortex-a72 -accel tcg,thread=single)
+        fi ;;
     *) exit 2 ;;
 esac
 curl -fsSL --retry 3 --max-time 240 "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-$ARCH.img" -o guest.img
@@ -60,9 +65,10 @@ sudo ln -s ../hsm-ci.service rootfs/etc/systemd/system/multi-user.target.wants/h
 sudo umount rootfs
 trap - EXIT
 for n in 1 2; do
-    echo "Starting $ARCH boot $n"
+    echo "Starting $ARCH boot $n on $(uname -m) with ${vm[*]}"
     result=0
     timeout -k 10s 800s "${vm[@]}" -m 2048 -smp 2 -nic none -display none -monitor none \
+        -object rng-random,id=entropy,filename=/dev/urandom -device virtio-rng-pci,rng=entropy \
         -serial "file:boot$n.log" -no-reboot -drive file=disk.raw,format=raw,if=virtio || result=$?
     sudo mount -o "loop,offset=$offset,sizelimit=$size,ro,noload,nodev,nosuid,noexec" disk.raw rootfs
     trap 'sudo umount rootfs' EXIT

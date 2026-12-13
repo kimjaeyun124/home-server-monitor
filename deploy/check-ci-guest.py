@@ -33,7 +33,8 @@ def report(msg):
 def run(*cmd):
     if cmd[0] != "systemctl" or cmd[1] not in ("show", "is-active", "is-enabled"):
         report("STEP " + " ".join(cmd))
-    return subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT, timeout=90).strip()
+    limit = 300 if os.uname().machine == "aarch64" else 90
+    return subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT, timeout=limit).strip()
 
 
 def ctl(*args):

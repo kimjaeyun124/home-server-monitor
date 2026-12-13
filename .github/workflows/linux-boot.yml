@@ -9,12 +9,12 @@ permissions:
 jobs:
   verify:
     if: github.repository == 'kimjaeyun124/home-server-monitor'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        arch: ${{ fromJSON(contains(github.event.head_commit.message, '[docker-only]') && '["amd64"]' || '["amd64","arm64"]') }}
+        arch: ${{ fromJSON(contains(github.event.head_commit.message, '[docker-only]') && '["amd64"]' || contains(github.event.head_commit.message, '[arm-only]') && '["arm64"]' || '["amd64","arm64"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
