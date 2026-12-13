@@ -8,14 +8,12 @@ tar -xzf "$RUNNER_TEMP/dist/home-server-monitor-linux-$ARCH.tar.gz" -C "$work" -
 cd "$work"
 case "$ARCH" in
     amd64)
-        tty=ttyS0
         sha=04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94
         vm=(qemu-system-x86_64 -machine q35 -cpu max -accel tcg)
         if [[ -r /dev/kvm && -w /dev/kvm ]]; then
             vm=(qemu-system-x86_64 -machine q35 -cpu host -accel kvm)
         fi ;;
     arm64)
-        tty=ttyAMA0
         sha=50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e
         vm=(qemu-system-aarch64 -machine virt -cpu max -accel tcg -bios /usr/share/qemu-efi-aarch64/QEMU_EFI.fd) ;;
     *) exit 2 ;;
@@ -35,24 +33,26 @@ sudo mount -o "loop,offset=$offset,sizelimit=$size,nodev,nosuid,noexec" disk.raw
 trap 'sudo umount rootfs' EXIT
 [[ "$(findmnt -n -o FSTYPE -M "$work/rootfs")" == ext4 && -d rootfs/etc/systemd/system ]]
 sudo touch rootfs/etc/cloud/cloud-init.disabled
+# NIC가 없는 테스트 디스크에서만 DHCP 대기를 생략합니다.
+sudo ln -sf /dev/null rootfs/etc/systemd/system/systemd-networkd-wait-online.service
 sudo install -d -m 0755 rootfs/opt/hsm-ci
 sudo cp -a bin deploy web start.sh install.sh ARCH test.py rootfs/opt/hsm-ci/
 cat > hsm-ci.service <<UNIT
 [Unit]
 Description=Offline guest boot check
-After=local-fs.target network.target
+After=local-fs.target network-online.target
 ConditionPathExists=/opt/hsm-ci/test.py
 SuccessAction=poweroff
 FailureAction=poweroff
 
 [Service]
-Type=oneshot
+Type=exec
 WorkingDirectory=/opt/hsm-ci
 ExecStart=/usr/bin/python3 -u /opt/hsm-ci/test.py
-StandardOutput=tty
+StandardOutput=append:/var/log/hsm-ci-test.log
 StandardError=inherit
-TTYPath=/dev/$tty
-TimeoutStartSec=420
+RuntimeMaxSec=450
+UMask=0077
 UNIT
 sudo install -m 0644 hsm-ci.service rootfs/etc/systemd/system/hsm-ci.service
 sudo mkdir -p rootfs/etc/systemd/system/multi-user.target.wants
@@ -64,8 +64,15 @@ for n in 1 2; do
     result=0
     timeout -k 10s 540s "${vm[@]}" -m 2048 -smp 2 -nic none -display none -monitor none \
         -serial "file:boot$n.log" -no-reboot -drive file=disk.raw,format=raw,if=virtio || result=$?
-    grep -aE 'HSM-TEST ' "boot$n.log" | tr -d '\r' || true
-    if [[ "$result" != 0 ]] || ! grep -aq "HSM-TEST PASS boot $n" "boot$n.log"; then
+    sudo mount -o "loop,offset=$offset,sizelimit=$size,ro,noload,nodev,nosuid,noexec" disk.raw rootfs
+    trap 'sudo umount rootfs' EXIT
+    sudo cat rootfs/var/log/hsm-ci-test.log > "checks$n.log" || true
+    sudo umount rootfs
+    trap - EXIT
+    first=1
+    if [[ "$n" == 2 ]]; then first=$((1 + $(wc -l < checks1.log))); fi
+    tail -n "+$first" "checks$n.log" | grep '^HSM-TEST ' || true
+    if [[ "$result" != 0 ]] || ! grep -q "^HSM-TEST PASS boot $n$" "checks$n.log"; then
         grep -aiE 'hsm-ci|failed to start|kernel panic|reached target|Traceback|Error:|failed to mount' "boot$n.log" | tail -20 || true
         exit 1
     fi

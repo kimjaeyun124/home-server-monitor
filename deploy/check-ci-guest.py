@@ -26,9 +26,12 @@ BOOT = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
 def report(msg):
     print("HSM-TEST", msg, flush=True)
+    os.fsync(1)
 
 
 def run(*cmd):
+    if cmd[0] != "systemctl" or cmd[1] not in ("show", "is-active", "is-enabled"):
+        report("STEP " + " ".join(cmd))
     return subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT, timeout=90).strip()
 
 
@@ -230,6 +233,10 @@ if __name__ == "__main__":
             report("check failed " + str(exc))
         if isinstance(exc, subprocess.CalledProcessError):
             report("command failed " + " ".join(exc.cmd))
+            if exc.cmd[0] in ("systemctl", "systemd-analyze"):
+                for line in (exc.output or "").splitlines()[-4:]:
+                    if "home-server-monitor" in line and "TOKEN" not in line and "=" not in line:
+                        report("service diagnostic " + line[:180])
         for unit in (WEB, AGENT, CHECK, PROXY):
             details = ctl("show", unit, "-p", "ActiveState", "-p", "Result", "-p", "ExecMainStatus")
             report(unit + " " + details.replace("\n", " "))
