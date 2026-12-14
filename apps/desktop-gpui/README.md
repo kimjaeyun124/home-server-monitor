@@ -15,7 +15,7 @@ open "apps/desktop-gpui/target/release/Home Server Preview.app"
 
 ## 처음 둘러보기
 
-앱을 열면 **G10**이 선택됩니다. 앱에 입력하는 이름과 주소는 예시 값을 사용하세요. 실제 서버나 계정은 필요하지 않습니다.
+앱을 열면 **G10**이 선택됩니다. 앱에 입력하는 이름과 주소는 예시 값을 사용하세요. 서버 관리 데모에는 실제 서버나 계정이 필요하지 않습니다. **AI 대화에서 직접 설정한 API로 메시지를 전송하는 경우에는 실제 통신이 발생합니다.**
 
 1. **Proxmox → pve-01 → VM 101 home-assistant → Docker**로 들어갑니다. **homeassistant** 행을 누르고 **터미널**을 열면 컨테이너 안의 모의 세션이 시작됩니다. `hostname`으로 대상을 확인하세요.
 2. **⌘T**로 게스트의 터미널 탭을 열고 `docker ps -a`를 입력합니다. `docker stop homeassistant`는 확인창에서 승인할 때만 데모 상태를 변경합니다. 해당 컨테이너의 탭은 닫히고 게스트 탭은 유지됩니다. `docker logs homeassistant`로 모의 작업을 확인하거나 `docker start homeassistant`로 되돌릴 수 있습니다.
@@ -31,10 +31,29 @@ open "apps/desktop-gpui/target/release/Home Server Preview.app"
 | Proxmox | 노드의 브리지·주소·게이트웨이·방화벽·스토리지를 설정하고 VM과 LXC를 생성, 시작, 중지, 재시작, 삭제합니다. 현재 모니터링 중인 게스트를 중지하거나 재시작하려면 먼저 노드로 전환하세요. 게스트를 삭제하면 해당 스냅샷과 백업도 사라집니다. |
 | Docker | 이름·이미지 검색(⌘F), 상태 필터와 정렬을 제공합니다. 행을 눌러 이미지와 포트, 사용량과 최근 작업을 확인하고 시작·중지·재시작하거나 터미널을 열 수 있습니다. 바깥 클릭과 Esc로 상세 화면을 닫습니다. |
 | 저장 공간 | 설정에서 해당 대상의 **Docker 정리 허용**을 켜면 미사용 이미지와 볼륨을 골라 정리할 수 있습니다. 정지된 컨테이너 삭제는 Docker 상세 화면에서 가능합니다. |
-| 터미널 | `help`로 이 대상의 지원 명령을 확인합니다. Enter로 실행하고 ↑·↓로 이전 명령을 불러옵니다. Docker 명령의 이름 후보가 하나면 Tab으로 완성합니다. ⌘T로 탭 추가, ⌃Tab으로 전환, ⌘W로 탭 닫기, Esc로 앱 안의 전체 화면을 해제합니다. |
+| 터미널 | `help`로 이 대상의 지원 명령을 확인합니다. Enter로 실행하고 ↑·↓로 이전 명령을 불러옵니다. Docker 명령의 이름 후보가 하나면 Tab으로 완성합니다. ⌘T로 탭 추가, ⌃Tab으로 전환, ⌘W로 탭 닫기, ⌘K로 출력 지우기, Esc로 앱 안의 전체 화면을 해제합니다. 빨간 버튼은 현재 탭을 닫고 노란 버튼은 탭을 유지한 채 개요를 엽니다. 초록 버튼은 터미널을 확대·축소합니다. |
 | 도메인 · DNS | **데모 연결**을 누르면 `example.test`의 A·AAAA·CNAME·TXT 레코드를 추가·편집·삭제할 수 있습니다. 프록시를 선택한 레코드는 TTL을 자동으로 표시합니다. |
 | 활동과 알림 | 현재 대상의 디스크 경고와 컨테이너 상태, 모든 서버의 최근 작업 100건을 확인합니다. |
+| AI 대화 | 대화 상대를 선택하거나 추가하고, 호환 API 주소와 형식·모델 ID·키를 지정합니다. 직접 메시지를 전송하면 해당 API가 호출됩니다. |
 | 설정 | ⌘,로 엽니다. 메뉴 막대에 표시할 수치와 이름, 갱신 주기, 디스크 경고 기준, Docker 정리 허용 여부를 선택합니다. |
+
+## AI 대화 연결
+
+1. **AI 대화**에서 Grok Bot, Dots, Maru, Duet, Muze, Pickle, Vooy 중 하나를 선택하거나 **＋ 추가**로 다른 대화 상대를 만듭니다. 이 이름들은 연결 설정을 구분하기 위한 표시 이름입니다. 개인용 봇 계정의 로그인이나 기존 대화·도구·기억 동기화는 지원하지 않습니다.
+2. **API 설정**에서 신뢰할 수 있는 서비스의 전체 요청 주소와 API 형식을 확인합니다. 서비스에서 사용할 수 있는 모델 ID와 필요한 경우 API 키를 입력합니다. 키는 URL이나 메시지에 넣지 마세요. Maru, Muze, Pickle, Vooy에는 미리 지정된 주소가 없습니다. 호환 API를 직접 제공해야 합니다.
+3. **적용** 후 표시되는 전송 대상과 모델을 확인합니다. 설정만으로 접속을 확인하지 않습니다. 짧은 질문을 입력하고 **전송** 또는 Enter를 눌러 응답을 확인하세요. 서비스 요금이 발생할 수 있습니다.
+
+| API 형식 | 설정 예시 | 요청 방식 |
+| --- | --- | --- |
+| Responses | Grok Bot의 [xAI 모델 API](https://docs.x.ai/developers/rest-api-reference/inference/responses) 또는 Dots의 [OpenAI 모델 API](https://developers.openai.com/api/reference/resources/responses/methods/create) 예시 주소 | `/v1/responses`에 `input`과 `store: false` 전송 |
+| Chat Completions | 호환 서비스에서 제공한 전체 주소 | `/v1/chat/completions` 등으로 `messages` 전송 |
+| Claude Messages | Duet의 [Claude 모델 API](https://platform.claude.com/docs/en/api/messages/create) 예시 주소 | `/v1/messages`에 `messages`와 `max_tokens` 전송 |
+| Ollama | [로컬 Ollama](https://docs.ollama.com/api/chat)가 실행 중이면 `http://127.0.0.1:11434/api/chat`과 설치된 모델 이름 사용 | `stream: false`로 전송 |
+| JSON 봇 | 사용자가 관리하는 호환 봇의 URL | `{"model":"", "message":"안녕", "history":[]}`를 POST하고 `reply`, `text`, `response`, `message` 중 하나에 문자열을 받음 |
+
+- 요청은 HTTPS를 사용합니다. 루프백만 HTTP가 허용됩니다. 리디렉션은 따라가지 않습니다. 키가 있으면 Claude Messages는 `x-api-key`, 나머지는 `Authorization: Bearer` 헤더를 사용합니다.
+- 앱은 작성한 질문과 같은 상대의 최근 대화 최대 6쌍만 문맥으로 보냅니다. 홈서버 데이터와 터미널 출력은 자동으로 첨부하지 않으며 답변으로 명령을 실행하지 않습니다.
+- 상대별로 최근 대화 24쌍을 창 안에 유지합니다. **대화 지우기**는 선택한 대화만 비웁니다. API 키는 앱에서 파일에 저장하지 않습니다. 대시보드 창 닫기, 연결 해제 또는 데모 초기화로 설정을 지울 수 있습니다. 이미 전송된 요청은 취소되지 않으며 외부 서비스의 보관 정책이 적용됩니다.
 
 ## 메뉴 막대
 
@@ -46,7 +65,7 @@ open "apps/desktop-gpui/target/release/Home Server Preview.app"
 
 ## 데이터와 한계
 
-- 서버와 측정값은 앱 안에서 생성합니다. 기존 Tauri 앱의 프로필과 Keychain에 접근하지 않습니다. 터미널은 지원하는 명령만 해석하며 Mac의 셸이나 SSH를 실행하지 않습니다. 실제 Proxmox, Docker, Cloudflare, Tailscale 또는 홈서버에 요청을 보내지 않습니다. 물리 컴퓨터의 전원 제어는 포함하지 않습니다.
+- 서버와 측정값은 앱 안에서 생성합니다. 기존 Tauri 앱의 프로필과 Keychain에 접근하지 않습니다. 터미널은 지원하는 명령만 해석하며 Mac의 셸이나 SSH를 실행하지 않습니다. 서버 관리 화면은 실제 Proxmox, Docker, Cloudflare, Tailscale 또는 홈서버에 요청을 보내지 않습니다. 물리 컴퓨터의 전원 제어는 포함하지 않습니다.
 - 서버, 게스트, 복사본, DNS, 설정은 앱을 종료하거나 데모를 초기화할 때 사라집니다. 서버를 전환하거나 대시보드 창을 닫으면 모의 터미널 탭과 명령 기록이 사라집니다. 동시에 최대 8개 탭을 열 수 있고 탭마다 출력 160줄과 명령 50건까지 유지합니다.
 - 최근 300개 표본을 메모리에 유지합니다. 1시간 이상 범위는 고정 간격으로 데모 표본을 생성합니다. 실제 과거 관측값이나 이 Mac의 사용량으로 해석하지 마세요.
 
