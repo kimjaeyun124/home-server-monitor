@@ -188,3 +188,135 @@ impl Connection {
         self.answer(&body)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn endpoint_checks_happen_before_any_request() {
+        for invalid in [
+            "http://example.test/chat",
+            "https://user:pass@example.test/chat",
+            "https://example.test/chat?api_key=bad",
+            "file:///tmp/chat",
+            "https://example.test/",
+            "https://example.test/chat#key",
+        ] {
+            assert!(Connection::new(invalid, "demo", "Responses", "").is_err());
+        }
+        assert!(Connection::new("https://api.x.ai/v1/responses", "demo", "Responses", "").is_err());
+        assert!(
+            Connection::new("https://example.test/chat", "demo", "Responses", "bad\nkey").is_err()
+        );
+        assert!(Connection::new("http://127.0.0.1:11434/api/chat", "demo", "Ollama", "").is_ok());
+    }
+
+    fn mock(status: u16, answer: Value) -> (String, std::thread::JoinHandle<(String, Value)>) {
+        let local = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/test", local.local_addr().unwrap());
+        let task = std::thread::spawn(move || {
+            let (mut stream, _) = local.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut headers = String::new();
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                headers.push_str(&line.to_ascii_lowercase());
+            }
+            let n = headers
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let mut bytes = vec![0; n];
+            reader.read_exact(&mut bytes).unwrap();
+            let data = answer.to_string();
+            write!(stream,"HTTP/1.1 {status} Test\r\nLocation: /redirect\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",data.len()).unwrap();
+            (headers, serde_json::from_slice(&bytes).unwrap())
+        });
+        (url, task)
+    }
+
+    #[test]
+    fn five_api_formats_send_only_conversation_and_decode_their_own_reply() {
+        let history = (0..8)
+            .map(|i| (format!("q{i}"), format!("a{i}")))
+            .collect::<Vec<_>>();
+        for (format, response) in [
+            (
+                "Responses",
+                json!({"output":[{"type":"message","content":[{"type":"output_text","text":"답변"}]}]}),
+            ),
+            (
+                "Chat Completions",
+                json!({"choices":[{"message":{"content":"답변"}}]}),
+            ),
+            (
+                "Claude Messages",
+                json!({"content":[{"type":"text","text":"답변"}]}),
+            ),
+            ("Ollama", json!({"message":{"content":"답변"}})),
+            ("JSON 봇", json!({"reply":"답변"})),
+        ] {
+            let (url, service) = mock(200, response);
+            let api = Connection::new(&url, "my-model", format, "test-token").unwrap();
+            assert_eq!(api.send(&history, "질문").unwrap(), "답변");
+            let (header, payload) = service.join().unwrap();
+            assert!(header.starts_with("post /test "));
+            if format == "Claude Messages" {
+                assert!(header.contains("x-api-key: test-token"));
+                assert!(!header.contains("authorization:"));
+                assert!(header.contains("anthropic-version:"));
+            } else {
+                assert!(header.contains("authorization: bearer test-token"));
+            }
+            assert_eq!(payload["model"], "my-model");
+            let field = match format {
+                "Responses" => {
+                    assert_eq!(payload["store"], false);
+                    "input"
+                }
+                "JSON 봇" => {
+                    assert_eq!(payload["message"], "질문");
+                    "history"
+                }
+                _ => "messages",
+            };
+            let messages = payload[field].as_array().unwrap();
+            assert_eq!(messages[0]["content"], "q2");
+            assert_eq!(messages[11]["content"], "a7");
+            if format != "JSON 봇" {
+                assert_eq!(messages[12]["content"], "질문");
+            }
+            let body = payload.to_string();
+            assert!(!body.contains("test-token") && !body.contains("G10"));
+        }
+    }
+
+    #[test]
+    fn redirect_and_provider_errors_never_display_the_response_body() {
+        for (status, expected) in [
+            (302, "최종 API"),
+            (401, "인증"),
+            (429, "한도"),
+            (200, "텍스트 응답"),
+        ] {
+            let (url, service) = mock(status, json!({"error":"sensitive-echo"}));
+            let api = Connection::new(&url, "demo", "Responses", "test").unwrap();
+            let problem = api.send(&[], "example").unwrap_err();
+            assert!(problem.contains(expected), "{status}: {problem}");
+            assert!(!problem.contains("sensitive-echo"));
+            service.join().unwrap();
+        }
+    }
+}
