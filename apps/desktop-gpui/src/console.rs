@@ -1,12 +1,14 @@
 use super::*;
 use crate::shell::Line;
 
-const SURFACE: u32 = 0x18191c;
-const BAR: u32 = 0x232428;
-const HOVER: u32 = 0x34363c;
-const DIM: u32 = 0xa7acb8;
-const ACCENT: u32 = 0x91bfff;
-const OUTPUT: u32 = 0xc7c9d1;
+const SURFACE: u32 = 0x12161e;
+pub(super) const BAR: u32 = 0x191f29;
+pub(super) const DIVIDER: u32 = 0x2b3441;
+const HOVER: u32 = 0x293340;
+pub(super) const DIM: u32 = 0x9eabbe;
+pub(super) const ACCENT: u32 = 0x88baff;
+const OUTPUT: u32 = 0xc1ccdb;
+const GUTTER: f32 = 26.;
 
 impl Dashboard {
     pub(super) fn open_shell(
@@ -170,11 +172,13 @@ impl Dashboard {
                 let command = &self.command.read(cx).text;
                 if let Some(text) = shell.complete(h, command) {
                     self.command.update(cx, |f, c| f.set(text, c));
+                    shell.scroll.scroll_to_bottom();
                 }
             }
             "up" | "down" => {
                 let text = shell.recall(key == "up");
                 self.command.update(cx, |f, c| f.set(text, c));
+                shell.scroll.scroll_to_bottom();
             }
             "l" if e.keystroke.modifiers.control => shell.lines.clear(),
             "k" if e.keystroke.modifiers.platform => shell.lines.clear(),
@@ -218,12 +222,12 @@ impl Dashboard {
         let target = shell.container.unwrap_or(&h.name);
         let toolbar =
             row()
-                .h(px(49.))
+                .h(px(48.))
                 .bg(rgb(BAR))
                 .border_b_1()
-                .border_color(rgb(0x323337))
+                .border_color(rgb(DIVIDER))
                 .flex_shrink_0()
-                .px(px(12.))
+                .pr(px(12.))
                 .gap(px(7.))
                 .child(self.terminal_tabs(h, cx))
                 .child(tool("new-tab", "M12 5v14 M5 12h14", "새 탭  ⌘T").on_click(
@@ -288,6 +292,8 @@ impl Dashboard {
                             .on_click(cx.listener(Self::toggle_terminal_size)),
                         ),
                 );
+        let input = self.command.read(cx);
+        let can_recall = input.text.is_empty() && !input.composing();
         let body = col()
             .id("scrollback")
             .bg(rgb(SURFACE))
@@ -295,8 +301,8 @@ impl Dashboard {
             .overflow_y_scroll()
             .flex_1()
             .min_h_0()
-            .px(px(24.))
-            .py(px(22.))
+            .px(px(22.))
+            .py(px(19.))
             .cursor_text()
             .font_family("Menlo")
             .text_size(px(15.))
@@ -305,30 +311,24 @@ impl Dashboard {
             .on_click(
                 cx.listener(|this, _, w, cx| w.focus(&this.command.read(cx).focus.clone(), cx)),
             )
-            .children(shell.lines.iter().enumerate().map(|(i, line)| {
-                match line {
-                    Line::Welcome => label(
-                        if let Some(container) = shell.container {
-                            format!("{}  /  Docker  /  {container}", h.name)
-                        } else {
-                            format!("{}  ·  CPU {}코어  ·  RAM {} GiB", h.kind, h.cores, h.ram)
-                        },
-                        13.,
-                        0x9da2ae,
-                    )
-                    .flex_shrink_0()
-                    .truncate(),
-                    Line::Command(cmd) => command_row(target, i > 0)
-                        .child(label(cmd.clone(), 15., 0xf2f4f8).flex_1().min_w_0()),
-                    Line::Output(text) => div().flex_shrink_0().child(text.clone()),
-                    Line::DockerHeader => docker_row("NAME", "STATUS", "PORTS", None),
-                    Line::Container { name, status, port } => {
-                        docker_row(name, status.label(), port, Some(*status))
-                    }
+            .children(shell.lines.iter().enumerate().map(|(i, line)| match line {
+                Line::Welcome => session_info(h, shell.container),
+                Line::Command(cmd) => self.past_command(i, cmd, can_recall, cx),
+                Line::Output(text) => div().pl(px(GUTTER)).flex_shrink_0().child(text.clone()),
+                Line::DockerHeader => docker_row("NAME", "STATUS", "PORTS", None),
+                Line::Container { name, status, port } => {
+                    docker_row(name, status.label(), port, Some(*status))
                 }
             }))
             .child(
-                command_row(target, !shell.lines.is_empty())
+                command_row(!shell.lines.is_empty())
+                    .child(
+                        label(format!("demo@{target}"), 15., ACCENT)
+                            .max_w(relative(0.4))
+                            .flex_shrink_0()
+                            .truncate(),
+                    )
+                    .child(label("~ %", 15., 0xe1e8f2).flex_shrink_0())
                     .child(div().flex_1().min_w_0().child(self.command.clone())),
             );
         col()
@@ -337,9 +337,88 @@ impl Dashboard {
             .min_h_0()
             .child(toolbar)
             .child(body)
+            .when(
+                shell.scroll.max_offset().y + shell.scroll.offset().y > px(24.),
+                |r| {
+                    r.child(
+                        row()
+                            .id("jump-to-prompt")
+                            .absolute()
+                            .occlude()
+                            .right(px(18.))
+                            .bottom(px(16.))
+                            .h(px(31.))
+                            .px(px(11.))
+                            .gap(px(6.))
+                            .rounded_full()
+                            .bg(rgb(0x263854))
+                            .shadow_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(0x32496d)))
+                            .child(icon("M12 4v15m-6-6 6 6 6-6", ACCENT, 15.))
+                            .child(label("입력 줄로", 12., 0xe2eeff))
+                            .on_click(cx.listener(|this, _, w, cx| this.show_prompt(w, cx))),
+                    )
+                },
+            )
             .when_some(self.quick_menu, |r, index| {
                 r.child(self.command_menu(index, cx))
             })
+    }
+
+    fn show_prompt(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let scroll = &self.shells[self.tab].scroll;
+        scroll.set_offset(gpui::point(px(0.), -scroll.max_offset().y));
+        w.focus(&self.command.read(cx).focus.clone(), cx);
+        cx.notify();
+    }
+
+    fn past_command(
+        &self,
+        index: usize,
+        command: &str,
+        can_recall: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        command_row(index > 0)
+            .group("past-command")
+            .mb(px(3.))
+            .child(icon("M8 5l7 7-7 7", ACCENT, 16.).mt(px(4.)).flex_shrink_0())
+            .child(label(command.to_owned(), 15., 0xf3f6fc).flex_1().min_w_0())
+            .child(
+                row()
+                    .id(("recall", index))
+                    // 입력을 시작해도 긴 명령의 줄바꿈과 스크롤 위치가 유지되어야 한다.
+                    .when(!can_recall, |r| r.invisible())
+                    .cursor_pointer()
+                    .flex_shrink_0()
+                    .opacity(0.)
+                    .group_hover("past-command", |s| s.opacity(1.))
+                    .h(px(24.))
+                    .px(px(7.))
+                    .gap(px(5.))
+                    .rounded(px(5.))
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .child(icon(
+                        "M3 10h12a5 5 0 0 1 0 10h-3 M9 4l-6 6 6 6",
+                        ACCENT,
+                        14.,
+                    ))
+                    .child(label("다시 입력", 12., ACCENT))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        let field = this.command.read(cx);
+                        if field.text.is_empty()
+                            && !field.composing()
+                            && let Some(Line::Command(text)) =
+                                this.shells[this.tab].lines.get(index)
+                        {
+                            let text = text.clone();
+                            this.command.update(cx, |field, c| field.set(text, c));
+                            this.show_prompt(w, cx);
+                            cx.stop_propagation();
+                        }
+                    })),
+            )
     }
 
     fn quick_commands(&self, cx: &Context<Self>) -> [(&'static str, &'static str); 4] {
@@ -397,9 +476,9 @@ impl Dashboard {
             .top(px(45.))
             .w(px(260.))
             .occlude()
-            .bg(rgb(0x282a30))
+            .bg(rgb(0x202936))
             .border_1()
-            .border_color(rgb(0x414349))
+            .border_color(rgb(0x394758))
             .rounded(px(11.))
             .shadow_lg()
             .p(px(5.))
@@ -461,8 +540,7 @@ impl Dashboard {
             .overflow_x_scroll()
             .flex_initial()
             .min_w_0()
-            .gap(px(4.))
-            .h(px(34.))
+            .h_full()
             .children(self.shells.iter().enumerate().map(|(i, s)| {
                 let on = self.tab == i;
                 let color = if on { 0xfafaff } else { 0xc2c6ce };
@@ -485,11 +563,15 @@ impl Dashboard {
                     .min_w(px(128.))
                     .max_w(px(220.))
                     .h_full()
-                    .pl(px(11.))
-                    .pr(px(6.))
-                    .rounded(px(8.))
-                    .when(on, |r| r.bg(rgb(0x3a3c42)))
-                    .when(!on, |r| r.hover(|r| r.bg(rgb(HOVER))))
+                    .pl(px(13.))
+                    .pr(px(8.))
+                    .pt(px(2.))
+                    .border_b_2()
+                    .border_color(rgb(if on { ACCENT } else { BAR }))
+                    .when(on, |r| r.bg(rgb(0x212c3c)))
+                    .when(!on, |r| {
+                        r.hover(|r| r.bg(rgb(HOVER)).border_color(rgb(HOVER)))
+                    })
                     .child(
                         icon(
                             if s.container.is_some() {
@@ -545,19 +627,50 @@ impl Dashboard {
     }
 }
 
-fn command_row(target: &str, spaced: bool) -> Div {
+fn session_info(h: &Host, container: Option<&str>) -> Div {
+    let detail = if let Some(name) = container {
+        format!("Docker  /  {name}")
+    } else {
+        format!(
+            "{}   ·   CPU {}코어   ·   RAM {} GiB",
+            h.kind, h.cores, h.ram
+        )
+    };
+    row()
+        .flex_shrink_0()
+        .gap(px(10.))
+        .child(
+            icon(
+                if container.is_some() {
+                    BOX
+                } else {
+                    "M3 4h18v6H3z M3 14h18v6H3z M6 7h1M6 17h1"
+                },
+                ACCENT,
+                16.,
+            )
+            .flex_shrink_0(),
+        )
+        .child(
+            label(h.name.clone(), 14., 0xe3eaf4)
+                .truncate()
+                .max_w(relative(0.4)),
+        )
+        .child(icon("M9 6l6 6-6 6", DIM, 14.).flex_shrink_0())
+        .child(label(detail, 13., DIM).truncate())
+}
+
+fn command_row(spaced: bool) -> Div {
     row()
         .items_start()
         .flex_shrink_0()
-        .gap(px(8.))
-        .when(spaced, |r| r.mt(px(12.)))
-        .child(
-            label(format!("demo@{target}"), 15., ACCENT)
-                .max_w(relative(0.4))
-                .flex_shrink_0()
-                .truncate(),
-        )
-        .child(label("~ %", 15., 0xb4bac6).flex_shrink_0())
+        .gap(px(10.))
+        .when(spaced, |r| {
+            r.mt(px(12.))
+                .pt(px(12.))
+                .border_t_1()
+                .border_color(rgb(0x252d38))
+        })
 }
 
 fn docker_row(
@@ -575,6 +688,7 @@ fn docker_row(
     };
     row()
         .flex_shrink_0()
+        .pl(px(GUTTER))
         .child(label(name, 15., color).w(px(225.)))
         .child(label(status, 15., state_color).w(px(126.)))
         .child(label(port, 15., color))

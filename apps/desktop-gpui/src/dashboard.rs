@@ -259,13 +259,21 @@ impl Dashboard {
             ),
         ];
         let group = if narrow { row() } else { col() };
+        let terminal = self.page == Page::Terminal;
+        let selected = if terminal { 0x263854 } else { 0xe2ebff };
+        let hover = if terminal { 0x282f3c } else { 0xeceff4 };
         group
             .flex_shrink_0()
             .when(narrow, |el| el.flex_wrap())
             .gap(px(3.))
             .children(links.into_iter().map(|(page, title, path)| {
                 let active = self.page == page;
-                let color = if active { CPU } else { 0x4b586c };
+                let color = match (terminal, active) {
+                    (true, true) => console::ACCENT,
+                    (true, false) => 0xc3ccda,
+                    (false, true) => CPU,
+                    (false, false) => 0x4b586c,
+                };
                 row()
                     .id(title)
                     .gap(px(if narrow { 4. } else { 10. }))
@@ -273,8 +281,8 @@ impl Dashboard {
                     .h(px(34.))
                     .rounded(px(8.))
                     .cursor_pointer()
-                    .when(active, |el| el.bg(rgb(0xe2ebff)))
-                    .when(!active, |el| el.hover(|s| s.bg(rgb(0xeceff4))))
+                    .when(active, |el| el.bg(rgb(selected)))
+                    .when(!active, |el| el.hover(|s| s.bg(rgb(hover))))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if page == Page::Terminal && this.shells.is_empty() {
                             this.prompt(Action::Console(None), w, cx);
@@ -303,7 +311,7 @@ impl Dashboard {
                                         self.monitor.read(cx).lab.current().containers.len()
                                     ),
                                     12.,
-                                    MUTED,
+                                    if terminal { console::DIM } else { MUTED },
                                 )
                                 .ml_auto(),
                             )
@@ -314,6 +322,10 @@ impl Dashboard {
 
     fn sidebar(&self, appearance: WindowAppearance, cx: &Context<Self>) -> Stateful<Div> {
         let h = self.monitor.read(cx).lab.current();
+        let terminal = self.page == Page::Terminal;
+        let text = if terminal { 0xf0f4fc } else { INK };
+        let muted = if terminal { console::DIM } else { MUTED };
+        let divider = if terminal { console::DIVIDER } else { LINE };
         let icon_bg = match appearance {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => 0x000000,
             WindowAppearance::Light | WindowAppearance::VibrantLight => 0xffffff,
@@ -324,9 +336,9 @@ impl Dashboard {
             .w(px(197.))
             .flex_shrink_0()
             .h_full()
-            .bg(rgb(0xf4f6fa))
+            .bg(rgb(if terminal { console::BAR } else { 0xf4f6fa }))
             .border_r_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(divider))
             .p(px(15.))
             .gap(px(16.))
             .child(
@@ -344,46 +356,69 @@ impl Dashboard {
                             .shadow_sm()
                             .child(img(self.app_icon.clone()).size(px(34.)).flex_shrink_0()),
                     )
-                    .child(bold("Home Server", 17.)),
+                    .child(bold("Home Server", 17.).text_color(rgb(text))),
             )
             .child(
                 col()
                     .gap(px(8.))
-                    .child(label("서버", 11., MUTED).ml(px(9.)))
+                    .child(label("서버", 11., muted).ml(px(9.)))
                     .child(
                         card()
                             .id("server-picker")
                             .cursor_pointer()
-                            .hover(|s| s.border_color(rgb(CPU)))
+                            .when(terminal, |r| r.bg(rgb(0x222b38)).border_color(rgb(divider)))
+                            .hover(|s| {
+                                s.border_color(rgb(if terminal { console::ACCENT } else { CPU }))
+                            })
                             .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Hosts, cx)))
                             .p(px(12.))
                             .gap(px(4.))
                             .child(
                                 row()
                                     .gap(px(7.))
-                                    .child(dot(GREEN))
-                                    .child(bold(h.name.clone(), 15.).truncate().flex_1())
+                                    .child(dot(if terminal { 0x61d5a8 } else { GREEN }))
                                     .child(
-                                        label("데모", 11., CPU)
-                                            .ml_auto()
-                                            .px(px(6.))
-                                            .py(px(2.))
-                                            .bg(rgb(BLUE_BG))
-                                            .rounded(px(4.)),
-                                    ),
+                                        bold(h.name.clone(), 15.)
+                                            .text_color(rgb(text))
+                                            .truncate()
+                                            .flex_1(),
+                                    )
+                                    .when(terminal, |r| {
+                                        r.child(icon("M7 9l5-5 5 5 M7 15l5 5 5-5", muted, 15.))
+                                    })
+                                    .when(!terminal, |r| {
+                                        r.child(
+                                            label("데모", 11., CPU)
+                                                .ml_auto()
+                                                .px(px(6.))
+                                                .py(px(2.))
+                                                .bg(rgb(BLUE_BG))
+                                                .rounded(px(4.)),
+                                        )
+                                    }),
                             )
-                            .child(label(format!("{}  ›", h.kind), 12., MUTED)),
+                            .child(label(
+                                if terminal {
+                                    h.kind.to_owned()
+                                } else {
+                                    format!("{}  ›", h.kind)
+                                },
+                                12.,
+                                muted,
+                            )),
                     ),
             )
             .child(self.navigation(false, cx))
-            .child(
-                col()
-                    .mt_auto()
-                    .p(px(7.))
-                    .gap(px(5.))
-                    .child(bold("로컬 미리보기", 12.))
-                    .child(label("모의 데이터 사용 중", 12., MUTED)),
-            )
+            .when(!terminal, |r| {
+                r.child(
+                    col()
+                        .mt_auto()
+                        .p(px(7.))
+                        .gap(px(5.))
+                        .child(bold("로컬 미리보기", 12.))
+                        .child(label("모의 데이터 사용 중", 12., MUTED)),
+                )
+            })
     }
 
     fn metrics(&self, s: Sample, h: &Host) -> Div {
@@ -1006,7 +1041,7 @@ impl Render for Dashboard {
                     r.px(px(16.))
                         .py(px(8.))
                         .border_b_1()
-                        .border_color(rgb(LINE))
+                        .border_color(rgb(console::DIVIDER))
                 }));
             }
             if self.page == Page::Chat {
@@ -1086,7 +1121,7 @@ impl Render for Dashboard {
             .relative()
             .size_full()
             .track_focus(&self.focus)
-            .bg(rgb(0xfafbfd))
+            .bg(rgb(if terminal { console::BAR } else { 0xfafbfd }))
             .text_size(px(13.))
             .text_color(rgb(INK))
             .on_key_down(cx.listener(Self::handle_key))
