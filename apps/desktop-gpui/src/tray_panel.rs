@@ -349,3 +349,81 @@ impl Render for TrayPanel {
             .child(action("Home Server 미리보기 종료", "⌘Q", Command::Quit))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tray_rect(x: f64, y: f64, width: u32, height: u32) -> Rect {
+        let mut rect = Rect::default();
+        rect.position.x = x;
+        rect.position.y = y;
+        rect.size.width = width;
+        rect.size.height = height;
+        rect
+    }
+
+    #[test]
+    fn retina_tray_pixels_are_centered_in_screen_points() {
+        let screen = DisplayFrame {
+            x: 0.,
+            y: 0.,
+            width: 1800.,
+            height: 1169.,
+        };
+        let visible = Bounds::new(point(px(0.), px(39.)), size(px(1800.), px(1100.)));
+        let panel = screen
+            .panel_at(tray_rect(2528., 0., 328, 78), visible)
+            .unwrap();
+        assert_eq!(panel.center().x, px(1346.));
+        assert_eq!(panel.top(), px(44.));
+        // macOS가 가려진 메뉴 막대 항목을 화면 아래로 옮길 수 있다.
+        assert!(
+            screen
+                .panel_at(tray_rect(0., 2338., 328, 78), visible)
+                .is_none()
+        );
+        assert!(screen.panel_at(Rect::default(), visible).is_none());
+    }
+
+    #[test]
+    fn external_display_uses_its_own_origin_and_respects_dock_edges() {
+        let screen = DisplayFrame {
+            x: -1440.,
+            y: 120.,
+            width: 1440.,
+            height: 900.,
+        };
+        let visible = Bounds::new(point(px(64.), px(24.)), size(px(1376.), px(876.)));
+        let left = screen
+            .panel_at(tray_rect(-1440., 120., 140, 24), visible)
+            .unwrap();
+        let right = screen
+            .panel_at(tray_rect(-140., 120., 140, 24), visible)
+            .unwrap();
+        assert_eq!(left.left(), visible.left() + px(6.));
+        assert_eq!(right.right(), visible.right() - px(6.));
+        assert_eq!(right.top(), px(29.));
+        assert!(
+            screen
+                .panel_at(tray_rect(20., 120., 140, 24), visible)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn auto_hidden_menu_still_leaves_room_for_the_clicked_item() {
+        let screen = DisplayFrame {
+            x: 0.,
+            y: 0.,
+            width: 1440.,
+            height: 900.,
+        };
+        let visible = Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(900.)));
+        let panel = screen
+            .panel_at(tray_rect(1620., 0., 240, 48), visible)
+            .unwrap();
+        assert_eq!(panel.center().x, px(870.));
+        assert_eq!(panel.top(), px(29.));
+    }
+}
