@@ -417,3 +417,125 @@ impl Live {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const ID: &str = "11111111-2222-3333-4444-555555555555";
+    const ORIGIN: &str = "https://demo.example.ts.net";
+    const PIN: &str = "eedfa7b9891c5034c41e7530fc8c379ff31fb8d497350c5606f4529476395e26";
+
+    fn config(address: &str) -> serde_json::Value {
+        json!({"activeServerId": ID, "servers":[{"id":ID,"name":"G10","tokenStored":true,"baseUrl":address}]})
+    }
+
+    #[test]
+    fn requires_active_unique_profile_and_matching_origin_before_keychain() {
+        let parse = |v: serde_json::Value| Profile::parse(v.to_string().as_bytes(), Some(PIN));
+        assert_eq!(parse(config(&format!("{ORIGIN}/"))).unwrap().origin, ORIGIN);
+        assert!(parse(config("https://elsewhere.example.ts.net")).is_none());
+        let mut changed = config(ORIGIN);
+        changed["servers"][0]["id"] = json!("22222222-2222-3333-4444-555555555555");
+        changed["activeServerId"] = changed["servers"][0]["id"].clone();
+        assert!(parse(changed).is_none());
+        let mut duplicate = config(ORIGIN);
+        let copy = duplicate["servers"][0].clone();
+        duplicate["servers"].as_array_mut().unwrap().push(copy);
+        assert!(parse(duplicate).is_none());
+        for (key, value) in [
+            ("tokenStored", json!(false)),
+            ("name", json!("other")),
+            ("cloudflareSshHost", json!("tunnel")),
+        ] {
+            let mut v = config(ORIGIN);
+            v["servers"][0][key] = value;
+            assert!(parse(v).is_none());
+        }
+    }
+
+    #[test]
+    fn rejects_ambiguous_and_non_tailnet_destinations_even_on_manual_connect() {
+        for url in [
+            "http://demo.example.ts.net",
+            "https://user@demo.example.ts.net",
+            "https://demo.example.ts.net:8888",
+            "https://demo.example.ts.net/path",
+            "https://demo.example.ts.net?query",
+            "https://demo.example.ts.net/#secret",
+            "https://demo.example.ts.net.bad.example",
+            "https://demo.ts.net",
+            "https://127.0.0.1",
+        ] {
+            assert!(
+                Profile::parse(config(url).to_string().as_bytes(), None).is_none(),
+                "{url}"
+            );
+        }
+    }
+
+    fn snapshot(second: u8) -> serde_json::Value {
+        json!({
+            "collectedAt":format!("2026-01-01T00:00:{second:02}.123456789Z"),
+            "system":{"hostname":"demo","operatingSystem":"Ubuntu 24.04 LTS",
+                "cpu":{"usagePercent":second,"temperatureCelsius":null},"memory":{"usedBytes":1073741824,"totalBytes":4294967296_u64,"usagePercent":25},
+                "networks":[{"receiveBytesPerSecond":2000},{"receiveBytesPerSecond":3500}],"disks":null},
+            "docker":{"available":false,"totalContainers":0,"runningContainers":0,"containers":null}
+        })
+    }
+
+    fn parse(v: serde_json::Value) -> Result<Snapshot, Failure> {
+        Snapshot::parse(
+            v.to_string().as_bytes(),
+            OffsetDateTime::parse("2026-01-01T00:00:20Z", &Rfc3339).unwrap(),
+        )
+    }
+
+    #[test]
+    fn no_demo_values_for_missing_sensors_or_docker() {
+        let s = parse(snapshot(15)).unwrap();
+        assert_eq!(s.metrics(), [Some(15.), None, Some(25.)]);
+        assert_eq!(s.system.memory.size(), "1.0 / 4.0 GiB");
+        assert_eq!(s.traffic(), ["5.5 KB/s", "—"]);
+        assert!(s.disks().is_empty());
+        assert_eq!(s.docker_label(), "조회 불가");
+        assert!(s.containers().is_empty());
+    }
+
+    #[test]
+    fn rejects_stale_samples_invalid_json_and_non_ubuntu_responses() {
+        let mut old = snapshot(1);
+        old["collectedAt"] = json!("2025-12-31T23:55:00Z");
+        assert!(matches!(parse(old), Err(Failure::Stale)));
+        let mut wrong = snapshot(1);
+        wrong["system"]["operatingSystem"] = json!("Proxmox");
+        assert!(matches!(parse(wrong), Err(Failure::Invalid)));
+        assert!(matches!(parse(json!({})), Err(Failure::Invalid)));
+        assert!(Failure::Offline.retry() && Failure::Stale.retry());
+        assert!(!Failure::Keychain.retry() && !Failure::Profile.retry() && !Failure::Auth.retry());
+    }
+
+    #[test]
+    fn limited_live_history_is_cleared_on_errors_and_cannot_cross_sessions() {
+        let mut live = Live::default();
+        let previous = Arc::downgrade(&live.session);
+        for second in 0..24 {
+            live.accept(parse(snapshot(second)));
+            live.accept(parse(snapshot(second)));
+        }
+        assert_eq!(
+            live.series(0),
+            (12..24).map(|n| n as f32).collect::<Vec<_>>()
+        );
+        assert_eq!(live.status(true), "일시 정지");
+        live.accept(Err(Failure::Offline));
+        assert!(live.latest.is_none() && live.series(0).is_empty());
+        assert_eq!(live.status(false), "연결 끊김");
+        live.accept(parse(snapshot(25)));
+        assert_eq!(live.series(0), vec![25.]);
+        live = Live::default();
+        assert!(previous.upgrade().is_none());
+        assert_eq!(live.status(false), "연결 중");
+    }
+}
