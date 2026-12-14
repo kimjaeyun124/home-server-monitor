@@ -1836,7 +1836,8 @@
   });
 
   dialog.addEventListener('click', (event) => {
-    if (event.target !== dialog || !dialog.querySelector('.server-switch')) return;
+    if (event.target !== dialog) return;
+    if (!dialog.classList.contains('side-drawer') && !dialog.querySelector('.server-switch')) return;
     const rect = dialog.getBoundingClientRect();
     if (event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) return;
     if (dialog.querySelector('[data-picker-back]')) returnToServerMenu();

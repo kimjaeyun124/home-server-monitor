@@ -1,0 +1,17 @@
+[package]
+name = "home-server-preview"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+async-channel = "2"
+gpui = { version = "0.3.0", default-features = false }
+gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
+serde_json = "1"
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
+url = "2"
+tray-icon = { version = "0.25", default-features = false }
+
+[profile.release]
+strip = true

@@ -1,0 +1,187 @@
+mod chart;
+mod chat_api;
+mod dashboard;
+mod dns;
+mod input;
+mod lab;
+mod monitor;
+mod shell;
+mod tray;
+mod tray_panel;
+
+use dashboard::Dashboard;
+use gpui::{
+    App, Bounds, Entity, Global, KeyBinding, Menu, MenuItem, QuitMode, TitlebarOptions,
+    WindowBounds, WindowOptions, actions, prelude::*, px, size,
+};
+use monitor::Monitor;
+use std::time::Duration;
+use tray::{Command, StatusBar};
+
+actions!(home_server, [Show, ShowPanel, Settings, Close, Quit]);
+
+struct Session {
+    monitor: Entity<Monitor>,
+    opening: bool,
+    panel_opening: bool,
+}
+impl Global for Session {}
+
+fn dashboard_window(cx: &App) -> Option<gpui::WindowHandle<Dashboard>> {
+    cx.windows()
+        .into_iter()
+        .find_map(|w| w.downcast::<Dashboard>())
+}
+
+fn open_dashboard(cx: &mut App) {
+    show_dashboard(false, cx);
+}
+fn show_dashboard(settings: bool, cx: &mut App) {
+    cx.activate(true);
+    if let Some(handle) = dashboard_window(cx) {
+        let _ = handle.update(cx, |this, window, cx| {
+            window.activate_window();
+            if settings {
+                this.settings(cx);
+            }
+        });
+        return;
+    }
+    let session = cx.global_mut::<Session>();
+    if session.opening {
+        return;
+    }
+    session.opening = true;
+    let monitor = session.monitor.clone();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(1160.), px(790.)),
+            cx,
+        ))),
+        window_min_size: Some(size(px(700.), px(515.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Home Server · 미리보기".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let opening = cx.open_window(options, move |window, cx| {
+        cx.new(|cx| {
+            let mut view = Dashboard::new(monitor, window, cx);
+            if settings {
+                view.settings(cx);
+            }
+            view
+        })
+    });
+    cx.spawn(async move |cx| {
+        let result = opening.await;
+        cx.update(|cx| {
+            cx.global_mut::<Session>().opening = false;
+            if let Err(err) = result {
+                eprintln!("대시보드를 열 수 없습니다. {err}");
+                cx.quit();
+            }
+        });
+    })
+    .detach();
+}
+
+fn run_command(command: Command, cx: &mut App) {
+    match command {
+        Command::TogglePanel(rect) => tray_panel::toggle(rect, cx),
+        Command::Open => open_dashboard(cx),
+        Command::Settings => show_dashboard(true, cx),
+        Command::Close => {
+            if let Some(handle) = dashboard_window(cx) {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
+        }
+        Command::Pause => {
+            let monitor = cx.global::<Session>().monitor.clone();
+            monitor.update(cx, |model, cx| {
+                model.paused = !model.paused;
+                cx.notify();
+            });
+        }
+        Command::Quit => cx.quit(),
+    }
+}
+
+fn main() {
+    let app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
+    app.on_reopen(|cx| {
+        if cx.has_global::<Session>() {
+            open_dashboard(cx);
+        }
+    });
+    app.run(|cx| {
+        let monitor = cx.new(|_| Monitor::demo());
+        cx.set_global(Session {
+            monitor: monitor.clone(),
+            opening: false,
+            panel_opening: false,
+        });
+        let (sender, commands) = async_channel::unbounded();
+        match StatusBar::new(sender) {
+            Ok(mut bar) => {
+                bar.refresh(monitor.read(cx));
+                let anchor = bar.panel_anchor();
+                cx.on_action(move |_: &ShowPanel, cx| {
+                    let rect = anchor();
+                    cx.defer(move |cx| tray_panel::toggle(rect, cx));
+                });
+                cx.observe(&monitor, move |model, cx| bar.refresh(model.read(cx)))
+                    .detach();
+            }
+            Err(error) => {
+                eprintln!("메뉴 막대를 표시할 수 없습니다. {error}");
+                cx.set_quit_mode(QuitMode::LastWindowClosed);
+            }
+        }
+
+        cx.bind_keys([
+            KeyBinding::new("cmd-w", Close, None),
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-,", Settings, None),
+            KeyBinding::new("cmd-1", Show, None),
+            KeyBinding::new("cmd-2", ShowPanel, None),
+        ]);
+        // 단축키 전달 중에는 GPUI가 현재 창을 빌리고 있어 같은 창을 다시 갱신할 수 없다.
+        cx.on_action(|_: &Show, cx| cx.defer(open_dashboard));
+        cx.on_action(|_: &Settings, cx| cx.defer(|cx| show_dashboard(true, cx)));
+        cx.on_action(|_: &Close, cx| cx.defer(|cx| run_command(Command::Close, cx)));
+        cx.on_action(|_: &Quit, cx| run_command(Command::Quit, cx));
+        cx.set_menus([Menu::new("Home Server").items([
+            MenuItem::action("대시보드 열기", Show),
+            MenuItem::action("메뉴 막대 패널 열기/닫기", ShowPanel),
+            MenuItem::action("설정…", Settings),
+            MenuItem::action("대시보드 닫기", Close),
+            MenuItem::separator(),
+            MenuItem::action("Home Server 미리보기 종료", Quit),
+        ])]);
+
+        cx.spawn(async move |cx| {
+            while let Ok(command) = commands.recv().await {
+                cx.update(|cx| run_command(command, cx));
+            }
+        })
+        .detach();
+
+        // 창과 별개로 하나의 타이머만 유지한다. 닫힌 창에는 구독자가 남지 않는다.
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                monitor.update(cx, |model, cx| {
+                    if !model.paused {
+                        model.advance();
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+        open_dashboard(cx);
+    });
+}
