@@ -11,6 +11,7 @@ pub struct Input {
     pub text: String,
     hint: &'static str,
     terminal: bool,
+    secret: bool,
     selection: Range<usize>,
     marked: Option<Range<usize>>,
     layout: RefCell<Option<(Pixels, ShapedLine)>>,
@@ -24,10 +25,16 @@ impl Input {
             text: text.into(),
             hint,
             terminal,
+            secret: false,
             selection: end..end,
             marked: None,
             layout: RefCell::new(None),
         })
+    }
+    pub fn secret(cx: &mut App, hint: &'static str) -> Entity<Self> {
+        let field = Self::new(cx, hint, "", false);
+        field.update(cx, |f, _| f.secret = true);
+        field
     }
     pub fn set(&mut self, text: String, cx: &mut Context<Self>) {
         self.selection = text.len()..text.len();
@@ -66,7 +73,10 @@ impl Input {
             .map(|r| self.bytes(r))
             .or_else(|| self.marked.clone())
             .unwrap_or(self.selection.clone());
-        let clean: String = text.chars().filter(|c| !c.is_control()).take(256).collect();
+        if self.secret && !text.is_ascii() {
+            return;
+        }
+        let clean: String = text.chars().filter(|c| !c.is_control()).take(769).collect();
         if self.text.len() - r.len() + clean.len() > 768 {
             return;
         }
@@ -95,7 +105,7 @@ impl Input {
                     self.paste(item, w, cx);
                 }
             }
-            (true, "c" | "x") if !s.is_empty() => {
+            (true, "c" | "x") if !self.secret && !s.is_empty() => {
                 cx.write_to_clipboard(ClipboardItem::new_string(self.text[s].into()));
                 if key == "x" {
                     self.replace(None, "", false, w, cx);
@@ -152,7 +162,11 @@ impl EntityInputHandler for Input {
     ) -> Option<String> {
         let range = self.bytes(r);
         *actual = Some(self.utf(&range));
-        Some(self.text[range].into())
+        if self.secret {
+            Some("*".repeat(range.len()))
+        } else {
+            Some(self.text[range].into())
+        }
     }
     fn selected_text_range(
         &mut self,
@@ -268,7 +282,15 @@ impl Render for Input {
                         );
                         let field = entity.read(cx);
                         let empty = field.text.is_empty();
-                        let text = if empty { field.hint } else { &field.text };
+                        let masked;
+                        let text = if empty {
+                            field.hint
+                        } else if field.secret {
+                            masked = "*".repeat(field.text.len());
+                            &masked
+                        } else {
+                            &field.text
+                        };
                         let color = if empty {
                             0x8491a5
                         } else if field.terminal {

@@ -7,6 +7,8 @@ use crate::{
 };
 #[path = "actions.rs"]
 mod actions;
+#[path = "chat.rs"]
+mod chat;
 #[path = "console.rs"]
 mod console;
 #[path = "pages.rs"]
@@ -97,6 +99,7 @@ enum Page {
     Dns,
     Activity,
     Settings,
+    Chat,
 }
 
 pub struct Dashboard {
@@ -119,6 +122,7 @@ pub struct Dashboard {
     tab: usize,
     fullscreen: bool,
     notice: String,
+    chat: chat::Chat,
 }
 
 impl Dashboard {
@@ -169,6 +173,7 @@ impl Dashboard {
             tab: 0,
             fullscreen: false,
             notice: String::new(),
+            chat: chat::Chat::new(cx),
         }
     }
 
@@ -238,6 +243,11 @@ impl Dashboard {
             ),
             (Page::Activity, "활동", TIMER),
             (
+                Page::Chat,
+                "AI 대화",
+                "M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2z M8 9h8 M8 13h5",
+            ),
+            (
                 Page::Settings,
                 "설정",
                 "M3 7h6 M13 7h8 M3 17h10 M17 17h4 M9 5h4v4H9z M13 15h4v4h-4z",
@@ -254,7 +264,7 @@ impl Dashboard {
                 row()
                     .id(title)
                     .gap(px(if narrow { 4. } else { 10. }))
-                    .px(px(if narrow { 7. } else { 12. }))
+                    .px(px(if narrow { 4. } else { 12. }))
                     .h(px(34.))
                     .rounded(px(8.))
                     .cursor_pointer()
@@ -265,14 +275,16 @@ impl Dashboard {
                             this.prompt(Action::Console(None), w, cx);
                         } else {
                             this.navigate(page, cx);
-                            if page == Page::Terminal {
+                            if page == Page::Chat {
+                                this.chat.focus(w, cx);
+                            } else if page == Page::Terminal {
                                 w.focus(&this.command.read(cx).focus.clone(), cx);
                             } else {
                                 w.focus(&this.focus, cx);
                             }
                         }
                     }))
-                    .child(icon(path, color, 17.))
+                    .child(icon(path, color, if narrow { 15. } else { 17. }))
                     .child(label(title, 13., color).font_weight(FontWeight::SEMIBOLD))
                     .when(
                         !narrow
@@ -923,6 +935,7 @@ impl Render for Dashboard {
             Page::Dns => "도메인 · DNS",
             Page::Activity => "활동과 알림",
             Page::Settings => "설정",
+            Page::Chat => "AI 대화",
         };
         let header = row()
             .gap(px(10.))
@@ -974,9 +987,10 @@ impl Render for Dashboard {
                 .border_color(rgb(LINE))
                 .on_click(|_, _, cx| run_command(Command::Pause, cx)),
             )
-            .when(!matches!(self.page, Page::Terminal | Page::Proxmox), |r| {
-                r.child(self.act("ssh", "터미널", Action::Console(None), cx))
-            });
+            .when(
+                !matches!(self.page, Page::Terminal | Page::Proxmox | Page::Chat),
+                |r| r.child(self.act("ssh", "터미널", Action::Console(None), cx)),
+            );
         let mut body = col()
             .size_full()
             .p(px(if self.fullscreen { 0. } else { 18. }))
@@ -985,7 +999,26 @@ impl Render for Dashboard {
             if narrow {
                 body = body.child(self.navigation(true, cx));
             }
-            body = body.child(header);
+            if self.page == Page::Chat {
+                body = body.child(
+                    row()
+                        .gap(px(10.))
+                        .flex_shrink_0()
+                        .child(bold(title, 21.))
+                        .child(label("이 창에서만 대화가 유지됩니다.", 12., MUTED))
+                        .child(
+                            button("reset-chat", "대화 지우기", false)
+                                .ml_auto()
+                                .border_1()
+                                .border_color(rgb(LINE))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.prompt(Action::ClearChat, w, cx)
+                                })),
+                        ),
+                );
+            } else {
+                body = body.child(header);
+            }
             if !self.notice.is_empty() {
                 body =
                     body.child(
@@ -1005,7 +1038,9 @@ impl Render for Dashboard {
                     );
             }
         }
-        if self.page == Page::Terminal {
+        if self.page == Page::Chat {
+            body = body.child(self.chat_panel(cx));
+        } else if self.page == Page::Terminal {
             body = body.child(self.terminal(h, cx));
         } else {
             let mut scroll = col()
@@ -1032,7 +1067,7 @@ impl Render for Dashboard {
                 Page::Dns => scroll.child(self.dns_page(m, cx)),
                 Page::Activity => scroll.child(self.activity(m)),
                 Page::Settings => scroll.child(self.preferences(m, cx)),
-                Page::Terminal => unreachable!(),
+                Page::Terminal | Page::Chat => unreachable!(),
             };
             body = body.child(scroll);
         }

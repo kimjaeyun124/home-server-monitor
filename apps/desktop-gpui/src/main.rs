@@ -1,4 +1,5 @@
 mod chart;
+mod chat_api;
 mod dashboard;
 mod dns;
 mod input;

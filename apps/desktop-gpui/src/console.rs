@@ -83,6 +83,12 @@ impl Dashboard {
             cx.notify();
             return;
         }
+        if self.page == Page::Chat {
+            if key == "enter" && !e.is_held && self.chat.ready(w, cx) {
+                self.send_message(w, cx);
+            }
+            return;
+        }
         if self.selected.is_some() {
             return;
         }

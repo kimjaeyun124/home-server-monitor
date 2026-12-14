@@ -19,6 +19,9 @@ pub(super) enum Action {
     Open(u32, Page),
     Console(Option<&'static str>),
     Reset,
+    ClearChat,
+    ConfigureBot(bool),
+    DisconnectBot,
 }
 
 pub(super) struct Dialog {
@@ -333,6 +336,39 @@ impl Dashboard {
                 d.title = format!("{} · {} 삭제", r.kind, r.name);
                 d.note = format!("example.test · {}", r.value);
             }
+            ConfigureBot(add) => {
+                d.title = if add {
+                    "대화 상대 추가".into()
+                } else {
+                    format!("{} 연결 설정", self.chat.name())
+                };
+                d.note="신뢰하는 API의 전체 주소를 입력하세요. 설정을 바꾸면 기존 대화가 지워집니다. 키는 창을 닫으면 사라집니다.".into();
+                let (url, model, format) = if add {
+                    ("", "", "Chat Completions")
+                } else {
+                    self.chat.defaults()
+                };
+                if add {
+                    d.field("표시 이름", "", cx);
+                }
+                d.field("API 주소 · https://…/v1/chat/completions", url, cx);
+                d.field("모델 ID · JSON 봇은 선택", model, cx);
+                d.fields.push((
+                    "API 키 · 필요 시 매번 새로 입력",
+                    Input::secret(cx, "키를 입력하세요"),
+                ));
+                d.choice("API 형식", &crate::chat_api::FORMATS, format);
+            }
+            DisconnectBot => {
+                d.title = format!("{} 연결 해제", self.chat.name());
+                d.note =
+                    "이 연결의 설정과 대화가 사라집니다. 이미 전송한 요청은 취소되지 않습니다."
+                        .into();
+            }
+            ClearChat => {
+                d.title = format!("{} 대화 지우기", self.chat.name());
+                d.note = "선택한 상대와 주고받은 메시지와 작성 중인 내용이 사라집니다.".into();
+            }
             Reset => {
                 d.title = "데모 초기화".into();
                 d.note = "서버와 게스트, DNS, 설정, 터미널 및 작업 기록이 처음 상태로 돌아갑니다."
@@ -541,7 +577,9 @@ impl Dashboard {
                 m.dns.records.remove(i);
                 location = "example.test".into();
             }
+            ConfigureBot(_) | DisconnectBot | ClearChat => return Err("대화를 다시 선택하세요."),
             Reset => {
+                self.chat = chat::Chat::new(cx);
                 *m = Monitor::demo();
                 self.shells.clear();
                 self.node = 3;
@@ -575,6 +613,42 @@ impl Dashboard {
         };
         if d.composing(cx) {
             self.form = Some(d);
+            return;
+        }
+        if matches!(
+            d.action,
+            Action::ClearChat | Action::ConfigureBot(_) | Action::DisconnectBot
+        ) {
+            match d.action {
+                Action::ConfigureBot(add) => {
+                    let get = |i: usize| d.fields[i].1.read(cx).text.trim();
+                    let idx = usize::from(add);
+                    let config = crate::chat_api::Connection::new(
+                        get(idx),
+                        get(idx + 1),
+                        d.chosen(0),
+                        get(idx + 2),
+                    );
+                    let name = if add {
+                        get(0).to_owned()
+                    } else {
+                        String::new()
+                    };
+                    if let Err(message) =
+                        config.and_then(|cfg| self.chat.configure(&name, cfg, add, cx))
+                    {
+                        d.error = message;
+                        self.form = Some(d);
+                        cx.notify();
+                        return;
+                    }
+                }
+                Action::ClearChat => self.chat.clear(cx),
+                Action::DisconnectBot => self.chat.disconnect(cx),
+                _ => unreachable!(),
+            }
+            self.chat.focus(w, cx);
+            cx.notify();
             return;
         }
         let result = match d.action {
@@ -619,7 +693,9 @@ impl Dashboard {
 impl Dashboard {
     pub(super) fn cancel_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.form = None;
-        if self.page == Page::Terminal {
+        if self.page == Page::Chat {
+            self.chat.focus(w, cx);
+        } else if self.page == Page::Terminal {
             w.focus(&self.command.read(cx).focus.clone(), cx);
         } else {
             w.focus(&self.focus, cx);
