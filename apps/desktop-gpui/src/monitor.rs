@@ -188,3 +188,42 @@ pub const DISKS: [Disk; 2] = [
         total: 2000,
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn samples_remain_bounded_and_in_order() {
+        let mut monitor = Monitor::demo();
+        let capacity = monitor.samples.capacity();
+        for _ in 0..(HISTORY * 12) {
+            monitor.advance();
+            let point = monitor.current();
+            assert!((0.0..=100.0).contains(&point.cpu));
+            assert!((0.0..=100.0).contains(&point.ram_percent()));
+            assert!(point.rx >= 0.0 && point.tx >= 0.0);
+        }
+        assert_eq!(monitor.samples.capacity(), capacity);
+        assert_eq!(monitor.samples.len(), HISTORY);
+        let start = monitor.samples.front().unwrap().second;
+        assert_eq!(start, (HISTORY * 12) as u64);
+        for (i, point) in monitor.samples.iter().enumerate() {
+            assert_eq!(point.second, start + i as u64);
+        }
+    }
+
+    #[test]
+    fn pausing_stops_the_demo_clock_and_resumes_from_the_same_sample() {
+        let mut monitor = Monitor::demo();
+        let current = monitor.current();
+        monitor.paused = true;
+        for _ in 0..10 {
+            monitor.advance();
+        }
+        assert_eq!(monitor.current(), current);
+        monitor.paused = false;
+        monitor.advance();
+        assert_eq!(monitor.current().second, current.second + 1);
+    }
+}

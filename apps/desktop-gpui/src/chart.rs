@@ -148,3 +148,45 @@ fn paint(b: Bounds<Pixels>, samples: &[Sample], selected: Option<usize>, window:
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::size;
+
+    #[test]
+    fn pin_tracks_the_same_sample_until_it_leaves_the_visible_history() {
+        let mut chart = Chart::default();
+        chart.bounds.set(Bounds::new(
+            point(px(10.), px(10.)),
+            size(px(590.), px(200.)),
+        ));
+        chart.toggle_pin(px(210.), 60, 299);
+        assert_eq!(chart.selection(240, 60), Some(20));
+        chart.leave();
+        assert!(!chart.move_to(px(600.), 60));
+        assert_eq!(chart.selection(241, 60), Some(19));
+        assert_eq!(chart.selection(260, 60), Some(0));
+        assert_eq!(chart.selection(261, 60), None);
+        chart.toggle_pin(px(250.), 60, 320);
+        assert_eq!(chart.pinned, None);
+    }
+
+    #[test]
+    fn pointer_stays_in_bounds_and_reset_clears_selection() {
+        let mut chart = Chart::default();
+        assert!(!chart.move_to(px(15.), 300));
+        chart.bounds.set(Bounds::new(
+            point(px(10.), px(5.)),
+            size(px(200.), px(100.)),
+        ));
+        chart.move_to(px(-50.), 300);
+        assert_eq!(chart.selection(0, 300), Some(0));
+        chart.move_to(px(210.), 300);
+        assert_eq!(chart.selection(0, 300), Some(299));
+        chart.toggle_pin(px(410.), 300, 299);
+        assert_eq!(chart.pinned, Some(299));
+        chart.reset();
+        assert_eq!(chart.selection(240, 60), None);
+    }
+}
