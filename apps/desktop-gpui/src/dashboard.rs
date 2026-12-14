@@ -2,9 +2,11 @@ use crate::chart::{CPU, Chart, MEMORY};
 use crate::monitor::{CONTAINERS, DISKS, Monitor, Sample, Status, running_count};
 use crate::{Command, run_command};
 use gpui::{
-    ClickEvent, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseMoveEvent, SharedString,
-    Stateful, Svg, Window, div, prelude::*, px, relative, rgb, svg,
+    ClickEvent, Div, Entity, FocusHandle, FontWeight, Image, ImageFormat, KeyDownEvent,
+    MouseMoveEvent, SharedString, Stateful, Svg, Window, div, img, prelude::*, px, relative, rgb,
+    svg,
 };
+use std::sync::Arc;
 
 const INK: u32 = 0x192338;
 const MUTED: u32 = 0x66748b;
@@ -14,7 +16,6 @@ const ORANGE: u32 = 0xc16a14;
 const BLUE_BG: u32 = 0xe9f0ff;
 
 const PULSE: &str = "M2 12h5l3-9 4 18 3-9h5";
-const SERVER: &str = "M2 11l9-8q1-1 2 0l9 8 M5 12h14v3H5z M5 19h14v3H5z";
 const BOX: &str = "m12 2 9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10 M7.5 4.5l9 5";
 const DRIVE: &str = "M2 14l3-10h14l3 10v6H2z M2 14h20 M6 17h1 M10 17h1";
 const TIMER: &str = "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l3 2";
@@ -82,6 +83,7 @@ enum Page {
 
 pub struct Dashboard {
     monitor: Entity<Monitor>,
+    app_icon: Arc<Image>,
     focus: FocusHandle,
     page: Page,
     range: usize,
@@ -107,6 +109,10 @@ impl Dashboard {
         .detach();
         Self {
             monitor,
+            app_icon: Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                include_bytes!("../icons/sidebar.png").to_vec(),
+            )),
             focus,
             page: Page::Overview,
             range: 60,
@@ -170,12 +176,10 @@ impl Dashboard {
                     .mt(px(6.))
                     .ml(px(4.))
                     .child(
-                        row()
-                            .size(px(27.))
-                            .justify_center()
-                            .rounded(px(8.))
-                            .bg(rgb(CPU))
-                            .child(icon(SERVER, 0xffffff, 18.)),
+                        img(self.app_icon.clone())
+                            .size(px(34.))
+                            .m(px(-3.5))
+                            .flex_shrink_0(),
                     )
                     .child(bold("Home Server", 17.)),
             )
