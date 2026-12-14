@@ -1,4 +1,8 @@
 use super::*;
+use crate::shell::Line;
+
+const SURFACE: u32 = 0x14171d;
+const OUTPUT: u32 = 0xbcc6d6;
 
 impl Dashboard {
     pub(super) fn open_shell(
@@ -159,32 +163,42 @@ impl Dashboard {
 
     pub(super) fn terminal(&self, h: &Host, cx: &Context<Self>) -> Div {
         let Some(shell) = self.shells.get(self.tab) else {
-            return card()
-                .p(px(20.))
+            return col()
+                .flex_1()
+                .rounded(px(12.))
+                .bg(rgb(SURFACE))
+                .items_center()
+                .justify_center()
                 .gap(px(12.))
-                .child(bold("터미널 세션이 없습니다.", 15.))
-                .child(label(
-                    "데모 명령은 로컬에서만 해석됩니다. 실제 SSH 연결은 시작되지 않습니다.",
-                    13.,
-                    MUTED,
-                ))
-                .child(row().child(self.act(
-                    "new-terminal",
-                    "터미널 열기",
-                    Action::Console(None),
-                    cx,
-                )));
+                .child(icon("M4 5l7 7-7 7 M12 18h8", 0x8db9ff, 32.))
+                .child(
+                    label("열린 터미널이 없습니다", 17., 0xf1f4fa)
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(label("로컬 데모에서만 명령을 실행합니다.", 13., OUTPUT))
+                .child(
+                    row()
+                        .id("new-terminal")
+                        .cursor_pointer()
+                        .mt(px(6.))
+                        .px(px(15.))
+                        .h(px(34.))
+                        .gap(px(9.))
+                        .rounded(px(8.))
+                        .bg(rgb(0x2b3951))
+                        .hover(|s| s.bg(rgb(0x364a6b)))
+                        .child(label("새 탭 열기", 13., 0xe1ebff))
+                        .child(label("⌘T", 12., 0xaac9ff))
+                        .on_click(
+                            cx.listener(|this, _, w, cx| this.prompt(Action::Console(None), w, cx)),
+                        ),
+                );
         };
         let target = shell.container.unwrap_or(&h.name);
-        let title = if let Some(container) = shell.container {
-            format!("{}   ›   Docker   ›   {container}", h.name)
-        } else {
-            format!("{}   —   {}", h.name, h.kind)
-        };
+        let radius = px(if self.fullscreen { 0. } else { 12. });
         let controls = row()
             .group("lights")
             .gap(px(8.))
-            .w(px(92.))
             .flex_shrink_0()
             .child(
                 light("close-tab", 0xff605c, "×")
@@ -199,96 +213,26 @@ impl Dashboard {
             .child(light("zoom", 0x28c840, "+").on_click(cx.listener(Self::toggle_terminal_size)));
         let titlebar = row()
             .flex_shrink_0()
-            .h(px(41.))
-            .px(px(16.))
-            .bg(rgb(0x343538))
-            .border_b_1()
-            .border_color(rgb(0x17181b))
+            .h(px(46.))
+            .pl(px(16.))
+            .pr(px(10.))
+            .gap(px(12.))
+            .rounded_t(radius)
+            .bg(rgb(0x282b32))
             .child(controls)
+            .child(self.terminal_tabs(h, cx))
             .child(
                 row()
-                    .justify_center()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(8.))
-                    .child(
-                        icon("M3 5h18v14H3z M6 9l3 3-3 3 M12 15h5", 0xbfc2cb, 16.).flex_shrink_0(),
-                    )
-                    .child(
-                        label(title, 13., 0xefeff2)
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM),
-                    ),
-            )
-            .child(row().justify_end().w(px(92.)).flex_shrink_0().child(
-                tool("new-tab", "M12 5v14 M5 12h14", "새 탭").on_click(
-                    cx.listener(|this, _, w, cx| this.prompt(Action::Console(None), w, cx)),
-                ),
-            ));
-        let prefix = format!("{target} ~ % ");
-        let body = col()
-            .id("scrollback")
-            .track_scroll(&shell.scroll)
-            .overflow_y_scroll()
-            .flex_1()
-            .min_h_0()
-            .px(px(20.))
-            .py(px(16.))
-            .font_family("Menlo")
-            .text_size(px(13.))
-            .line_height(px(22.))
-            .text_color(rgb(0xd5d7df))
-            .on_click(
-                cx.listener(|this, _, w, cx| w.focus(&this.command.read(cx).focus.clone(), cx)),
-            )
-            .children(shell.lines.iter().map(|line| {
-                if let Some(cmd) = line.strip_prefix(&prefix) {
-                    row()
-                        .items_start()
-                        .flex_shrink_0()
-                        .gap(px(8.))
-                        .child(prompt(target))
-                        .child(label(cmd.to_owned(), 13., 0xf3f4f6).flex_1().min_w_0())
-                } else {
-                    div()
-                        .flex_shrink_0()
-                        .when(line.starts_with("Home Server ·"), |r| {
-                            r.text_color(rgb(0x969ba9)).mb(px(9.))
-                        })
-                        .child(line.clone())
-                }
-            }))
-            .child(
-                row()
-                    .gap(px(8.))
                     .flex_shrink_0()
-                    .child(prompt(target))
-                    .child(div().flex_1().min_w_0().child(self.command.clone())),
-            );
-        let footer = row()
-            .h(px(34.))
-            .px(px(12.))
-            .flex_shrink_0()
-            .border_t_1()
-            .border_color(rgb(0x393a3f))
-            .bg(rgb(0x26272b))
-            .gap(px(7.))
-            .child(dot(0x61c799))
-            .child(label("모의 셸", 12., 0xc6c9d0))
-            .child(label(
-                format!("·  탭 {} / {}", self.tab + 1, self.shells.len()),
-                12.,
-                0xa6aab6,
-            ))
-            .child(
-                row()
-                    .ml_auto()
                     .gap(px(3.))
+                    .child(tool("new-tab", "M12 5v14 M5 12h14", "새 탭  ⌘T").on_click(
+                        cx.listener(|this, _, w, cx| this.prompt(Action::Console(None), w, cx)),
+                    ))
                     .child(
                         tool(
                             "clear-output",
-                            "M4 6h16 M5 11h10 M5 16h6 M15 15l5 5 M20 15l-5 5",
-                            "지우기",
+                            "M4 6h16 M4 11h11 M4 16h6 M15 15l5 5 M20 15l-5 5",
+                            "화면 지우기  ⌘K",
                         )
                         .on_click(cx.listener(|this, _, w, cx| {
                             if let Some(shell) = this.shells.get_mut(this.tab) {
@@ -307,7 +251,7 @@ impl Dashboard {
                                 "M3 9V3h6 M15 3h6v6 M3 15v6h6 M15 21h6v-6"
                             },
                             if self.fullscreen {
-                                "축소"
+                                "축소  Esc"
                             } else {
                                 "전체 화면"
                             },
@@ -315,23 +259,122 @@ impl Dashboard {
                         .on_click(cx.listener(Self::toggle_terminal_size)),
                     ),
             );
+        let body = col()
+            .id("scrollback")
+            .track_scroll(&shell.scroll)
+            .overflow_y_scroll()
+            .flex_1()
+            .min_h_0()
+            .px(px(22.))
+            .py(px(19.))
+            .cursor_text()
+            .font_family("Menlo")
+            .text_size(px(14.))
+            .line_height(px(22.))
+            .text_color(rgb(OUTPUT))
+            .on_click(
+                cx.listener(|this, _, w, cx| w.focus(&this.command.read(cx).focus.clone(), cx)),
+            )
+            .children(shell.lines.iter().enumerate().map(|(i, line)| {
+                match line {
+                    Line::Welcome => self.command_hints(h.docker, shell.container.is_some(), cx),
+                    Line::Command(cmd) => command_row(target, i > 0)
+                        .child(label(cmd.clone(), 14., 0xf2f4f8).flex_1().min_w_0()),
+                    Line::Output(text) => div().flex_shrink_0().child(text.clone()),
+                    Line::DockerHeader => docker_row("NAME", "STATUS", "PORTS", None),
+                    Line::Container { name, status, port } => {
+                        docker_row(name, status.label(), port, Some(*status))
+                    }
+                }
+            }))
+            .child(
+                command_row(target, !shell.lines.is_empty())
+                    .child(div().flex_1().min_w_0().child(self.command.clone())),
+            );
+        let footer = row()
+            .h(px(35.))
+            .px(px(17.))
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(rgb(0x2b3039))
+            .rounded_b(radius)
+            .bg(rgb(0x1b1e25))
+            .gap(px(9.))
+            .child(dot(0x89b4ff).flex_shrink_0())
+            .child(label("로컬 데모", 12., 0xc1ccde).flex_shrink_0())
+            .child(icon("M15 4L9 20", 0x687388, 13.).flex_shrink_0())
+            .child(label(h.name.clone(), 12., 0xbcc6d6).truncate())
+            .child(icon("M9 6l6 6-6 6", 0x788396, 13.).flex_shrink_0())
+            .child(
+                label(
+                    if let Some(name) = shell.container {
+                        format!("Docker · {name}")
+                    } else {
+                        h.kind.to_string()
+                    },
+                    12.,
+                    0xbcc6d6,
+                )
+                .truncate(),
+            )
+            .child(
+                row()
+                    .ml_auto()
+                    .gap(px(16.))
+                    .flex_shrink_0()
+                    .child(if self.shells.len() > 2 {
+                        shortcut("⌃Tab", "탭 전환")
+                    } else {
+                        shortcut("↑ ↓", "기록")
+                    })
+                    .child(shortcut("⌘K", "지우기"))
+                    .child(shortcut("⌘T", "새 탭")),
+            );
         col()
             .flex_1()
             .min_h_0()
-            .when(!self.fullscreen, |r| {
-                r.rounded(px(12.))
-                    .shadow_sm()
-                    .border_1()
-                    .border_color(rgb(0x25262c))
-            })
+            .rounded(radius)
+            .when(!self.fullscreen, |r| r.shadow_sm())
             .overflow_hidden()
-            .bg(rgb(0x1b1c20))
+            .bg(rgb(SURFACE))
             .child(titlebar)
-            .when(self.shells.len() > 1, |r| {
-                r.child(self.terminal_tabs(h, cx))
-            })
             .child(body)
             .child(footer)
+    }
+
+    fn command_hints(&self, docker: bool, inside: bool, cx: &Context<Self>) -> Div {
+        let commands = if inside {
+            ["help", "pwd", "ls -la", "env"]
+        } else if docker {
+            ["help", "docker ps -a", "df -h", "uptime"]
+        } else {
+            ["help", "free -h", "df -h", "uptime"]
+        };
+        let field = self.command.read(cx);
+        let enabled = !field.composing()
+            && (field.text.is_empty() || commands.contains(&field.text.as_str()));
+        row()
+            .gap(px(8.))
+            .flex_shrink_0()
+            .mb(px(5.))
+            .child(label("빠른 입력", 12., 0x9ba7bc).mr(px(4.)))
+            .children(commands.into_iter().map(|cmd| {
+                label(cmd, 12., 0xc3d7fa)
+                    .id(cmd)
+                    .px(px(9.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .bg(rgb(0x242d3d))
+                    .when(!enabled, |r| r.opacity(0.55))
+                    .when(enabled, |r| {
+                        r.cursor_pointer()
+                            .hover(|s| s.bg(rgb(0x314666)))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.command.update(cx, |f, c| f.set(cmd.to_owned(), c));
+                                w.focus(&this.command.read(cx).focus.clone(), cx);
+                            }))
+                    })
+            }))
     }
 
     fn toggle_terminal_size(&mut self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -345,25 +388,33 @@ impl Dashboard {
             .id("tabs")
             .track_scroll(&self.tabs_scroll)
             .overflow_x_scroll()
-            .flex_shrink_0()
-            .h(px(34.))
-            .bg(rgb(0x26272a))
+            .flex_1()
+            .min_w_0()
+            .gap(px(3.))
+            .h_full()
+            .pt(px(7.))
             .children(self.shells.iter().enumerate().map(|(i, s)| {
                 let on = self.tab == i;
-                let color = if on { 0xeff0f5 } else { 0xafb3bf };
+                let color = if on { 0xf1f4fa } else { 0xb5bdcb };
+                let title: SharedString = s.container.unwrap_or(&h.name).to_owned().into();
+                let duplicate = self.shells[..i]
+                    .iter()
+                    .filter(|other| other.container == s.container)
+                    .count();
                 row()
                     .id(("shell", i))
+                    .group("terminal-tab")
                     .cursor_pointer()
-                    .gap(px(7.))
+                    .gap(px(9.))
                     .flex_1()
-                    .min_w(px(138.))
+                    .min_w(px(153.))
+                    .max_w(px(216.))
                     .h_full()
-                    .justify_center()
-                    .px(px(12.))
-                    .border_r_1()
-                    .border_color(rgb(0x18191c))
-                    .when(on, |r| r.bg(rgb(0x424348)))
-                    .when(!on, |r| r.hover(|r| r.bg(rgb(0x34363d))))
+                    .pl(px(14.))
+                    .pr(px(8.))
+                    .rounded_t(px(9.))
+                    .when(on, |r| r.bg(rgb(SURFACE)))
+                    .when(!on, |r| r.hover(|r| r.bg(rgb(0x333841))))
                     .child(
                         icon(
                             if s.container.is_some() {
@@ -371,30 +422,125 @@ impl Dashboard {
                             } else {
                                 "M4 5l7 7-7 7 M12 18h8"
                             },
-                            color,
-                            14.,
+                            if on { 0x8db9ff } else { color },
+                            16.,
                         )
                         .flex_shrink_0(),
                     )
-                    .child(label(s.container.unwrap_or(&h.name).to_string(), 12., color).truncate())
-                    .child(label(format!("{}", i + 1), 11., 0xb1b4c1))
+                    .child(
+                        label(title.clone(), 13., color)
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .id(("shell-title", i))
+                            .tooltip(move |_, cx| cx.new(|_| ToolLabel(title.clone())).into()),
+                    )
+                    .when(duplicate > 0, |r| {
+                        r.child(
+                            label(format!("({})", duplicate + 1), 12., 0xb5bdcb).flex_shrink_0(),
+                        )
+                    })
+                    .when(self.shells.len() > 1, |r| {
+                        r.child(
+                            row()
+                                .id(("close-shell", i))
+                                .ml_auto()
+                                .justify_center()
+                                .size(px(21.))
+                                .flex_shrink_0()
+                                .rounded(px(5.))
+                                .when(!on, |b| {
+                                    b.opacity(0.).group_hover("terminal-tab", |s| s.opacity(1.))
+                                })
+                                .hover(|s| s.bg(rgb(0x424852)))
+                                .child(icon("M6 6l12 12 M18 6L6 18", color, 14.))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    cx.stop_propagation();
+                                    if this.tab == i {
+                                        this.close_tab(w, cx);
+                                    } else {
+                                        this.shells.remove(i);
+                                        if i < this.tab {
+                                            this.tab -= 1;
+                                        }
+                                        this.tabs_scroll.scroll_to_item(this.tab);
+                                        w.focus(&this.command.read(cx).focus.clone(), cx);
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, w, cx| this.select_tab(i, w, cx)))
             }))
     }
 }
 
-fn prompt(target: &str) -> Div {
+fn command_row(target: &str, spaced: bool) -> Div {
     row()
-        .gap(px(7.))
-        .max_w(relative(0.5))
+        .items_start()
         .flex_shrink_0()
+        .gap(px(9.))
+        .when(spaced, |r| r.mt(px(12.)))
         .child(
-            label(target.to_string(), 13., 0x92def0)
+            label(target.to_string(), 14., 0x74dbc1)
+                .max_w(relative(0.4))
+                .flex_shrink_0()
                 .font_weight(FontWeight::SEMIBOLD)
                 .truncate(),
         )
-        .child(label("~", 13., 0xc7b5ff))
-        .child(label("%", 13., 0xe7e9f0))
+        .child(label("~", 14., 0xbba6ff))
+        .child(label("%", 14., 0xa8b5ca))
+}
+
+fn docker_row(
+    name: &'static str,
+    status: &'static str,
+    port: &'static str,
+    state: Option<Status>,
+) -> Div {
+    let color = if state.is_some() { OUTPUT } else { 0x8d9db5 };
+    let state_color = match state {
+        Some(Status::Running) => 0x77d6ae,
+        Some(Status::Restarting) => 0xf4bd76,
+        Some(Status::Stopped) => 0xf49a9e,
+        None => color,
+    };
+    row()
+        .flex_shrink_0()
+        .child(label(name, 14., color).w(px(210.)))
+        .child(label(status, 14., state_color).w(px(126.)))
+        .child(label(port, 14., color))
+}
+
+fn shortcut(keys: &'static str, text: &'static str) -> Div {
+    row()
+        .gap(px(5.))
+        .child(label(keys, 12., 0xc4cede))
+        .child(label(text, 12., 0x99a5b9))
+}
+
+struct ToolLabel(SharedString);
+
+impl Render for ToolLabel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        label(self.0.clone(), 12., 0xf6f7fb)
+            .bg(rgb(0x363b46))
+            .rounded(px(6.))
+            .px(px(9.))
+            .py(px(5.))
+            .shadow_sm()
+    }
+}
+
+fn tool(id: &'static str, path: &'static str, title: &'static str) -> Stateful<Div> {
+    row()
+        .id(id)
+        .cursor_pointer()
+        .justify_center()
+        .size(px(29.))
+        .rounded(px(7.))
+        .hover(|s| s.bg(rgb(0x414751)))
+        .tooltip(move |_, cx| cx.new(|_| ToolLabel(title.into())).into())
+        .child(icon(path, 0xcdd3de, 17.))
 }
 
 fn light(id: &'static str, color: u32, glyph: &'static str) -> Stateful<Div> {
@@ -412,17 +558,4 @@ fn light(id: &'static str, color: u32, glyph: &'static str) -> Stateful<Div> {
                 .opacity(0.)
                 .group_hover("lights", |s| s.opacity(0.8)),
         )
-}
-
-fn tool(id: &'static str, path: &'static str, title: &'static str) -> Stateful<Div> {
-    row()
-        .id(id)
-        .cursor_pointer()
-        .gap(px(5.))
-        .px(px(8.))
-        .h(px(25.))
-        .rounded(px(6.))
-        .hover(|s| s.bg(rgb(0x474950)))
-        .child(icon(path, 0xc4c7cf, 15.))
-        .child(label(title, 12., 0xd9dbe2))
 }

@@ -294,13 +294,17 @@ impl Render for Input {
                         let color = if empty {
                             0x8491a5
                         } else if field.terminal {
-                            0xe6ebef
+                            0xf2f4f8
                         } else {
                             0x192338
                         };
                         let run = TextRun {
                             len: text.len(),
-                            font: w.text_style().font(),
+                            font: if field.terminal {
+                                gpui::font("Menlo")
+                            } else {
+                                w.text_style().font()
+                            },
                             color: rgb(color).into(),
                             background_color: None,
                             underline: None,
@@ -308,27 +312,31 @@ impl Render for Input {
                         };
                         let line = w.text_system().shape_line(
                             text.to_owned().into(),
-                            px(13.),
+                            px(if field.terminal { 14. } else { 13. }),
                             &[run],
                             None,
                         );
                         let cursor = line.x_for_index(field.selection.end);
                         let start = line.x_for_index(field.selection.start);
-                        let x = bounds.left() - (cursor - bounds.size.width + px(4.)).max(px(0.));
+                        let block = field.terminal
+                            && field.selection.is_empty()
+                            && field.selection.end == field.text.len();
+                        let caret = px(if block {
+                            8.
+                        } else if field.terminal {
+                            2.
+                        } else {
+                            1.5
+                        });
+                        let x = bounds.left()
+                            - (cursor - bounds.size.width + caret.max(px(4.))).max(px(0.));
                         if field.focus.is_focused(w) {
                             w.paint_quad(fill(
                                 Bounds::new(
                                     point(x + start, bounds.center().y - px(9.)),
-                                    size(
-                                        (cursor - start).max(px(if field.terminal {
-                                            2.
-                                        } else {
-                                            1.5
-                                        })),
-                                        px(18.),
-                                    ),
+                                    size((cursor - start).max(caret), px(18.)),
                                 ),
-                                rgb(if field.terminal { 0xa1d9ff } else { 0x4786ec })
+                                rgb(if field.terminal { 0xb6ceef } else { 0x4786ec })
                                     .alpha(if start == cursor { 1. } else { 0.3 }),
                             ));
                         }

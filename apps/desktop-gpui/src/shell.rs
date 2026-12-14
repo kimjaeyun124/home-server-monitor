@@ -6,10 +6,23 @@ use crate::{
 use gpui::ScrollHandle;
 use std::collections::VecDeque;
 
+// 출력에 프롬프트와 같은 문자열이 포함돼도 입력한 명령과 구별한다.
+pub enum Line {
+    Welcome,
+    Command(String),
+    Output(String),
+    DockerHeader,
+    Container {
+        name: &'static str,
+        status: Status,
+        port: &'static str,
+    },
+}
+
 pub struct Shell {
     pub host: u32,
     pub container: Option<&'static str>,
-    pub lines: VecDeque<String>,
+    pub lines: VecDeque<Line>,
     pub history: VecDeque<String>,
     pub cursor: usize,
     pub draft: String,
@@ -21,7 +34,7 @@ impl Shell {
         Self {
             host,
             container,
-            lines: VecDeque::from(["Home Server · 모의 터미널   /   help로 명령 목록 보기".into()]),
+            lines: VecDeque::from([Line::Welcome]),
             history: VecDeque::new(),
             cursor: 0,
             draft: String::new(),
@@ -50,8 +63,13 @@ impl Shell {
             .unwrap_or_default()
     }
     pub fn write(&mut self, text: impl Into<String>) {
-        let text = text.into();
-        self.lines.extend(text.lines().map(str::to_owned));
+        self.append(text.into().lines().map(|line| Line::Output(line.into())));
+    }
+    fn append(&mut self, lines: impl IntoIterator<Item = Line>) {
+        if matches!(self.lines.front(), Some(Line::Welcome)) {
+            self.lines.pop_front();
+        }
+        self.lines.extend(lines);
         while self.lines.len() > 160 {
             self.lines.pop_front();
         }
@@ -89,7 +107,7 @@ impl Shell {
         self.history.truncate(50);
         self.cursor = 0;
         let target = self.container.unwrap_or(&h.name);
-        self.write(format!("{target} ~ % {command}"));
+        self.append([Line::Command(command.into())]);
         let words: Vec<_> = command.split_whitespace().collect();
         let inside = self.container.is_some();
         let output = match words.as_slice() {
@@ -129,7 +147,11 @@ impl Shell {
             ["uptime"] if !inside => "up 12 days, 2:21, 1 user".into(),
             ["free", "-h"] if !inside => format!("Mem: {} GiB total", h.ram),
             ["df", "-h"] if !inside => format!(
-                "Volume   Used   Avail   Mounted\n{}   {}G   {}G   /mnt/data",
+                "{:<20} {:>8}  {:>8}   {}\n{:<20} {:>7}G  {:>7}G   /mnt/data",
+                "VOLUME",
+                "USED",
+                "AVAIL",
+                "MOUNTED",
                 h.storage,
                 h.used,
                 h.capacity - h.used
@@ -144,18 +166,17 @@ impl Shell {
                 .join("\n"),
             ["docker", ..] if inside || !h.docker => "현재 대상에 Docker가 없습니다.".into(),
             ["docker", "ps"] | ["docker", "ps", "-a"] => {
-                let mut lines = vec!["NAME                  STATUS      PORTS".to_string()];
-                for c in &h.containers {
-                    if words.len() == 3 || c.status == Status::Running {
-                        lines.push(format!(
-                            "{:<21} {}     {}",
-                            c.name,
-                            c.status.label(),
-                            c.port
-                        ));
-                    }
-                }
-                lines.join("\n")
+                let rows = h
+                    .containers
+                    .iter()
+                    .filter(|c| words.len() == 3 || c.status == Status::Running)
+                    .map(|c| Line::Container {
+                        name: c.name,
+                        status: c.status,
+                        port: c.port,
+                    });
+                self.append(std::iter::once(Line::DockerHeader).chain(rows));
+                return None;
             }
             ["docker", verb, name] => match h.containers.iter().find(|c| c.name == *name) {
                 Some(c) => match *verb {
