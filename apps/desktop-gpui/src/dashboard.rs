@@ -118,6 +118,7 @@ pub struct Dashboard {
     guest: Option<u32>,
     clean_selection: Vec<&'static str>,
     shells: Vec<Shell>,
+    tabs_scroll: gpui::ScrollHandle,
     command: Entity<Input>,
     tab: usize,
     fullscreen: bool,
@@ -169,6 +170,7 @@ impl Dashboard {
             guest,
             clean_selection: vec![],
             shells: vec![],
+            tabs_scroll: gpui::ScrollHandle::new(),
             command: Input::new(cx, "", "", true),
             tab: 0,
             fullscreen: false,
@@ -1016,7 +1018,7 @@ impl Render for Dashboard {
                                 })),
                         ),
                 );
-            } else {
+            } else if self.page != Page::Terminal {
                 body = body.child(header);
             }
             if !self.notice.is_empty() {

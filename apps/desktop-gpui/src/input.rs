@@ -243,7 +243,7 @@ impl Render for Input {
         let focused = self.focus.is_focused(w);
         div()
             .w_full()
-            .h(px(32.))
+            .h(px(if self.terminal { 22. } else { 32. }))
             .min_w_0()
             .flex_shrink_0()
             .overflow_hidden()
@@ -318,10 +318,18 @@ impl Render for Input {
                         if field.focus.is_focused(w) {
                             w.paint_quad(fill(
                                 Bounds::new(
-                                    point(x + start, bounds.top() + px(6.)),
-                                    size((cursor - start).max(px(1.5)), px(19.)),
+                                    point(x + start, bounds.center().y - px(9.)),
+                                    size(
+                                        (cursor - start).max(px(if field.terminal {
+                                            2.
+                                        } else {
+                                            1.5
+                                        })),
+                                        px(18.),
+                                    ),
                                 ),
-                                rgb(0x4786ec).alpha(if start == cursor { 1. } else { 0.3 }),
+                                rgb(if field.terminal { 0xa1d9ff } else { 0x4786ec })
+                                    .alpha(if start == cursor { 1. } else { 0.3 }),
                             ));
                         }
                         let _ = line.paint(

@@ -21,7 +21,9 @@ impl Dashboard {
         }
         let tab = self.shells.len();
         self.shells.push(shell);
+        let keep_fullscreen = self.fullscreen;
         self.navigate(Page::Terminal, cx);
+        self.fullscreen = keep_fullscreen;
         if tab == 0 {
             self.focus_command(w, cx);
         } else {
@@ -40,6 +42,7 @@ impl Dashboard {
         }
     }
     fn focus_command(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.tabs_scroll.scroll_to_item(self.tab);
         let draft = std::mem::take(&mut self.shells[self.tab].draft);
         self.command.update(cx, |input, c| input.set(draft, c));
         w.focus(&self.command.read(cx).focus.clone(), cx);
@@ -148,6 +151,7 @@ impl Dashboard {
                 self.command.update(cx, |f, c| f.set(text, c));
             }
             "l" if e.keystroke.modifiers.control => shell.lines.clear(),
+            "k" if e.keystroke.modifiers.platform => shell.lines.clear(),
             _ => return,
         }
         cx.notify();
@@ -171,100 +175,254 @@ impl Dashboard {
                     cx,
                 )));
         };
-        let tabbar =
-            row()
-                .gap(px(6.))
-                .flex_shrink_0()
-                .px(px(10.))
-                .py(px(6.))
-                .bg(rgb(0x303136))
-                .child(
-                    row()
-                        .id("tabs")
-                        .overflow_x_scroll()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(5.))
-                        .children(self.shells.iter().enumerate().map(|(i, s)| {
-                            row()
-                                .id(("shell", i))
-                                .h(px(30.))
-                                .flex_shrink_0()
-                                .cursor_pointer()
-                                .px(px(10.))
-                                .rounded(px(6.))
-                                .when(i == self.tab, |r| r.bg(rgb(0x505158)))
-                                .child(label(
-                                    format!("{}  {}", i + 1, s.container.unwrap_or(&h.name)),
-                                    12.,
-                                    0xffffff,
-                                ))
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    this.select_tab(i, w, cx);
-                                }))
-                        })),
-                )
-                .child(button("new-tab", "＋", false).on_click(
-                    cx.listener(|this, _, w, cx| this.prompt(Action::Console(None), w, cx)),
-                ))
-                .child(
-                    button(
-                        "zoom",
-                        if self.fullscreen {
-                            "축소"
-                        } else {
-                            "전체 화면"
-                        },
-                        false,
+        let target = shell.container.unwrap_or(&h.name);
+        let title = if let Some(container) = shell.container {
+            format!("{}   ›   Docker   ›   {container}", h.name)
+        } else {
+            format!("{}   —   {}", h.name, h.kind)
+        };
+        let controls = row()
+            .group("lights")
+            .gap(px(8.))
+            .w(px(92.))
+            .flex_shrink_0()
+            .child(
+                light("close-tab", 0xff605c, "×")
+                    .on_click(cx.listener(|this, _, w, cx| this.close_tab(w, cx))),
+            )
+            .child(
+                light("hide-terminal", 0xffbd44, "−").on_click(cx.listener(|this, _, w, cx| {
+                    this.navigate(Page::Overview, cx);
+                    w.focus(&this.focus, cx);
+                })),
+            )
+            .child(light("zoom", 0x28c840, "+").on_click(cx.listener(Self::toggle_terminal_size)));
+        let titlebar = row()
+            .flex_shrink_0()
+            .h(px(41.))
+            .px(px(16.))
+            .bg(rgb(0x343538))
+            .border_b_1()
+            .border_color(rgb(0x17181b))
+            .child(controls)
+            .child(
+                row()
+                    .justify_center()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(
+                        icon("M3 5h18v14H3z M6 9l3 3-3 3 M12 15h5", 0xbfc2cb, 16.).flex_shrink_0(),
                     )
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        this.fullscreen = !this.fullscreen;
-                        w.focus(&this.command.read(cx).focus.clone(), cx);
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    button("exit", "탭 닫기", false)
-                        .on_click(cx.listener(|this, _, w, cx| this.close_tab(w, cx))),
-                );
+                    .child(
+                        label(title, 13., 0xefeff2)
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM),
+                    ),
+            )
+            .child(row().justify_end().w(px(92.)).flex_shrink_0().child(
+                tool("new-tab", "M12 5v14 M5 12h14", "새 탭").on_click(
+                    cx.listener(|this, _, w, cx| this.prompt(Action::Console(None), w, cx)),
+                ),
+            ));
+        let prefix = format!("{target} ~ % ");
         let body = col()
             .id("scrollback")
             .track_scroll(&shell.scroll)
             .overflow_y_scroll()
             .flex_1()
             .min_h_0()
-            .p(px(15.))
+            .px(px(20.))
+            .py(px(16.))
             .font_family("Menlo")
             .text_size(px(13.))
-            .line_height(px(21.))
-            .text_color(rgb(0xe8e9ed))
+            .line_height(px(22.))
+            .text_color(rgb(0xd5d7df))
             .on_click(
                 cx.listener(|this, _, w, cx| w.focus(&this.command.read(cx).focus.clone(), cx)),
             )
-            .children(
-                shell
-                    .lines
-                    .iter()
-                    .map(|line| div().flex_shrink_0().child(line.clone())),
-            )
+            .children(shell.lines.iter().map(|line| {
+                if let Some(cmd) = line.strip_prefix(&prefix) {
+                    row()
+                        .items_start()
+                        .flex_shrink_0()
+                        .gap(px(8.))
+                        .child(prompt(target))
+                        .child(label(cmd.to_owned(), 13., 0xf3f4f6).flex_1().min_w_0())
+                } else {
+                    div()
+                        .flex_shrink_0()
+                        .when(line.starts_with("Home Server ·"), |r| {
+                            r.text_color(rgb(0x969ba9)).mb(px(9.))
+                        })
+                        .child(line.clone())
+                }
+            }))
             .child(
                 row()
                     .gap(px(8.))
                     .flex_shrink_0()
-                    .child(label(
-                        format!("{} ~ %", shell.container.unwrap_or(&h.name)),
-                        13.,
-                        0xb3dcff,
-                    ))
+                    .child(prompt(target))
                     .child(div().flex_1().min_w_0().child(self.command.clone())),
+            );
+        let footer = row()
+            .h(px(34.))
+            .px(px(12.))
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(rgb(0x393a3f))
+            .bg(rgb(0x26272b))
+            .gap(px(7.))
+            .child(dot(0x61c799))
+            .child(label("모의 셸", 12., 0xc6c9d0))
+            .child(label(
+                format!("·  탭 {} / {}", self.tab + 1, self.shells.len()),
+                12.,
+                0xa6aab6,
+            ))
+            .child(
+                row()
+                    .ml_auto()
+                    .gap(px(3.))
+                    .child(
+                        tool(
+                            "clear-output",
+                            "M4 6h16 M5 11h10 M5 16h6 M15 15l5 5 M20 15l-5 5",
+                            "지우기",
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            if let Some(shell) = this.shells.get_mut(this.tab) {
+                                shell.lines.clear();
+                            }
+                            w.focus(&this.command.read(cx).focus.clone(), cx);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        tool(
+                            "terminal-size",
+                            if self.fullscreen {
+                                "M9 3v6H3 M15 3v6h6 M3 15h6v6 M21 15h-6v6"
+                            } else {
+                                "M3 9V3h6 M15 3h6v6 M3 15v6h6 M15 21h6v-6"
+                            },
+                            if self.fullscreen {
+                                "축소"
+                            } else {
+                                "전체 화면"
+                            },
+                        )
+                        .on_click(cx.listener(Self::toggle_terminal_size)),
+                    ),
             );
         col()
             .flex_1()
             .min_h_0()
-            .rounded(px(11.))
+            .when(!self.fullscreen, |r| {
+                r.rounded(px(12.))
+                    .shadow_sm()
+                    .border_1()
+                    .border_color(rgb(0x25262c))
+            })
             .overflow_hidden()
-            .bg(rgb(0x1c1c1e))
-            .child(tabbar)
+            .bg(rgb(0x1b1c20))
+            .child(titlebar)
+            .when(self.shells.len() > 1, |r| {
+                r.child(self.terminal_tabs(h, cx))
+            })
             .child(body)
+            .child(footer)
     }
+
+    fn toggle_terminal_size(&mut self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.fullscreen = !self.fullscreen;
+        w.focus(&self.command.read(cx).focus.clone(), cx);
+        cx.notify();
+    }
+
+    fn terminal_tabs(&self, h: &Host, cx: &Context<Self>) -> Stateful<Div> {
+        row()
+            .id("tabs")
+            .track_scroll(&self.tabs_scroll)
+            .overflow_x_scroll()
+            .flex_shrink_0()
+            .h(px(34.))
+            .bg(rgb(0x26272a))
+            .children(self.shells.iter().enumerate().map(|(i, s)| {
+                let on = self.tab == i;
+                let color = if on { 0xeff0f5 } else { 0xafb3bf };
+                row()
+                    .id(("shell", i))
+                    .cursor_pointer()
+                    .gap(px(7.))
+                    .flex_1()
+                    .min_w(px(138.))
+                    .h_full()
+                    .justify_center()
+                    .px(px(12.))
+                    .border_r_1()
+                    .border_color(rgb(0x18191c))
+                    .when(on, |r| r.bg(rgb(0x424348)))
+                    .when(!on, |r| r.hover(|r| r.bg(rgb(0x34363d))))
+                    .child(
+                        icon(
+                            if s.container.is_some() {
+                                BOX
+                            } else {
+                                "M4 5l7 7-7 7 M12 18h8"
+                            },
+                            color,
+                            14.,
+                        )
+                        .flex_shrink_0(),
+                    )
+                    .child(label(s.container.unwrap_or(&h.name).to_string(), 12., color).truncate())
+                    .child(label(format!("{}", i + 1), 11., 0xb1b4c1))
+                    .on_click(cx.listener(move |this, _, w, cx| this.select_tab(i, w, cx)))
+            }))
+    }
+}
+
+fn prompt(target: &str) -> Div {
+    row()
+        .gap(px(7.))
+        .max_w(relative(0.5))
+        .flex_shrink_0()
+        .child(
+            label(target.to_string(), 13., 0x92def0)
+                .font_weight(FontWeight::SEMIBOLD)
+                .truncate(),
+        )
+        .child(label("~", 13., 0xc7b5ff))
+        .child(label("%", 13., 0xe7e9f0))
+}
+
+fn light(id: &'static str, color: u32, glyph: &'static str) -> Stateful<Div> {
+    row()
+        .id(id)
+        .size(px(13.))
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .bg(rgb(color))
+        .child(
+            label(glyph, 11., 0x302521)
+                .line_height(px(12.))
+                .font_weight(FontWeight::BOLD)
+                .opacity(0.)
+                .group_hover("lights", |s| s.opacity(0.8)),
+        )
+}
+
+fn tool(id: &'static str, path: &'static str, title: &'static str) -> Stateful<Div> {
+    row()
+        .id(id)
+        .cursor_pointer()
+        .gap(px(5.))
+        .px(px(8.))
+        .h(px(25.))
+        .rounded(px(6.))
+        .hover(|s| s.bg(rgb(0x474950)))
+        .child(icon(path, 0xc4c7cf, 15.))
+        .child(label(title, 12., 0xd9dbe2))
 }
