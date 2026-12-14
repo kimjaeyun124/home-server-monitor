@@ -1,36 +1,36 @@
 use crate::{
-    Close, Command, Session,
+    Close, Command, Session, dashboard_window,
     monitor::{Monitor, Sample, Status},
     run_command,
 };
 use gpui::{
-    App, Bounds, DisplayId, Div, Entity, FocusHandle, FontWeight, Image, ImageFormat, KeyDownEvent,
-    PathBuilder, Pixels, Window, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowKind, WindowOptions, canvas, div, fill, img, point, prelude::*, px, relative, rgb, rgba,
-    size, svg,
+    App, Bounds, DisplayId, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, PathBuilder,
+    Pixels, Window, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowOptions, canvas, div, point, prelude::*, px, relative, rgb, rgba, size, svg,
 };
-use std::sync::Arc;
 use tray_icon::Rect;
 
-const WIDTH: f32 = 352.;
+const WIDTH: f32 = 332.;
 const SAMPLES: usize = 60;
-const HEADER: f32 = 60.;
-const METRIC_ROW: f32 = 32.;
+const HEADER: f32 = 43.;
+const METRIC_ROW: f32 = 29.;
 const METRIC_PAD: f32 = 5.;
-const LABEL: f32 = 78.;
-const DISKS: f32 = 50.;
-const NETWORK: f32 = 36.;
-const DOCKER: f32 = 36.;
-const DOCKER_PAD: f32 = 8.;
-const ISSUE: f32 = 24.;
+const LABEL: f32 = 64.;
+const VALUE: f32 = 104.;
+const DISK_ROW: f32 = 24.;
+const NETWORK: f32 = 32.;
+const DOCKER: f32 = 31.;
+const DOCKER_PAD: f32 = 6.;
+const ISSUE: f32 = 22.;
 const MAX_ISSUES: usize = 2;
-const FOOTER: f32 = 106.;
-const DIVIDER: u32 = 0x8293ad35;
+const MENU_ROW: f32 = 26.;
+const FOOTER: f32 = 3. * MENU_ROW + 18.;
+const DIVIDER: u32 = 0x80808840;
 
 struct TrayPanel {
     monitor: Entity<Monitor>,
     focus: FocusHandle,
-    icon: Arc<Image>,
+    dashboard_open: bool,
 }
 
 // GPUI의 Mac 디스플레이 좌표는 각 화면의 왼쪽 위에서 시작한다.
@@ -52,7 +52,7 @@ fn panel_bounds(center: f32, bar: f32, visible: Bounds<Pixels>) -> Bounds<Pixels
     let height = HEADER
         + 3. * METRIC_ROW
         + 2. * METRIC_PAD
-        + DISKS
+        + 2. * DISK_ROW
         + NETWORK
         + DOCKER
         + ISSUE * MAX_ISSUES as f32
@@ -125,6 +125,13 @@ pub fn toggle(rect: Rect, cx: &mut App) {
         0
     };
     bounds.size.height -= px(ISSUE * (MAX_ISSUES - issues) as f32);
+    if issues == 0 {
+        bounds.size.height -= px(DOCKER_PAD);
+    }
+    let dashboard_open = dashboard_window(cx).is_some();
+    if !dashboard_open {
+        bounds.size.height -= px(MENU_ROW);
+    }
     let options = WindowOptions {
         kind: WindowKind::PopUp,
         window_background: WindowBackgroundAppearance::Blurred,
@@ -152,10 +159,7 @@ pub fn toggle(rect: Rect, cx: &mut App) {
             TrayPanel {
                 monitor,
                 focus,
-                icon: Arc::new(Image::from_bytes(
-                    ImageFormat::Png,
-                    include_bytes!("../icons/sidebar.png").to_vec(),
-                )),
+                dashboard_open,
             }
         })
     });
@@ -176,7 +180,6 @@ fn row() -> Div {
 #[derive(Clone, Copy)]
 struct Palette {
     background: u32,
-    surface: u32,
     text: u32,
     muted: u32,
     blue: u32,
@@ -188,13 +191,12 @@ impl Palette {
     fn new(dark: bool) -> Self {
         let color = |day, night| if dark { night } else { day };
         Self {
-            background: color(0xeff4fa, 0x171f2e),
-            surface: color(0xffffff, 0x243146),
-            text: color(0x17243b, 0xf1f5ff),
-            muted: color(0x51617a, 0xaebfd7),
-            blue: color(0x2262d2, 0x72c5ff),
-            orange: color(0xaa4b09, 0xffb665),
-            green: color(0x087655, 0x54daaa),
+            background: color(0xfafafa, 0x252527),
+            text: color(0x1d1d1f, 0xf5f5f7),
+            muted: color(0x5b5b61, 0xbdbdc3),
+            blue: color(0x0867d4, 0x45a5ff),
+            orange: color(0xa14c00, 0xffb252),
+            green: color(0x178345, 0x36c970),
         }
     }
 }
@@ -228,13 +230,11 @@ fn sparkline(values: Vec<f32>, min_span: f32, color: u32) -> impl IntoElement {
                 .fold((first, first), |(lo, hi), &v| (lo.min(v), hi.max(v)));
             let span = (high - low).max(min_span);
             let floor = ((high + low - span) * 0.5).max(0.);
-            let mut line = PathBuilder::stroke(px(1.4));
-            let mut end = b.center();
+            let mut line = PathBuilder::stroke(px(1.3));
             for (i, v) in values.iter().enumerate() {
-                let x = b.left()
-                    + (b.size.width - px(3.)) * (i as f32 / (values.len() - 1).max(1) as f32);
+                let x = b.left() + b.size.width * (i as f32 / (values.len() - 1).max(1) as f32);
                 let y = b.bottom() - px(3.) - (b.size.height - px(6.)) * ((v - floor) / span);
-                end = point(x, y);
+                let end = point(x, y);
                 if i == 0 {
                     line.move_to(end);
                 } else {
@@ -244,20 +244,22 @@ fn sparkline(values: Vec<f32>, min_span: f32, color: u32) -> impl IntoElement {
             if let Ok(path) = line.build() {
                 window.paint_path(path, rgb(color));
             }
-            let dot = Bounds::centered_at(end, size(px(4.5), px(4.5)));
-            window.paint_quad(fill(dot, rgb(color)).corner_radii(px(2.25)));
         },
     )
     .w_full()
-    .h(px(24.))
+    .h(px(21.))
 }
 
-fn metric_label(path: &str, name: &'static str, colors: Palette) -> Div {
-    row()
-        .w(px(LABEL))
-        .gap(px(8.))
-        .child(icon(path, colors.muted).size(px(15.)))
-        .child(div().font_weight(FontWeight::MEDIUM).child(name))
+fn metric_label(name: &'static str, colors: Palette) -> Div {
+    div().w(px(LABEL)).text_color(rgb(colors.muted)).child(name)
+}
+
+fn reading(value: String, high: bool, colors: Palette) -> Div {
+    div()
+        .w(px(VALUE))
+        .text_right()
+        .when(high, |v| v.text_color(rgb(colors.orange)))
+        .child(value)
 }
 
 fn metrics(model: &Monitor, colors: Palette) -> Div {
@@ -265,37 +267,26 @@ fn metrics(model: &Monitor, colors: Palette) -> Div {
     let [temperature, cpu, memory, ..] = model.readings();
     let ram = model.lab.current().ram;
     let start = model.samples.len().saturating_sub(SAMPLES);
-    let metric = |name, path: &str, value: String, high, get: fn(Sample) -> f32, span| {
+    let metric = |name, value: String, high, get: fn(Sample) -> f32, span| {
         let values = model.samples.range(start..).copied().map(get).collect();
         row()
             .h(px(METRIC_ROW))
-            .child(metric_label(path, name, colors))
+            .child(metric_label(name, colors))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .child(sparkline(values, span, colors.blue)),
             )
-            .child(
-                div()
-                    .w(px(106.))
-                    .text_right()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(high, |v| v.text_color(rgb(colors.orange)))
-                    .child(value),
-            )
+            .child(reading(value, high, colors))
     };
     div()
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .px(px(10.))
         .py(px(METRIC_PAD))
-        .rounded(px(12.))
-        .bg(rgb(colors.surface))
         .child(metric(
             "CPU",
-            "M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3",
             format!("{:.0}%", sample.cpu),
             cpu.high(),
             |s| s.cpu,
@@ -303,7 +294,6 @@ fn metrics(model: &Monitor, colors: Palette) -> Div {
         ))
         .child(metric(
             "온도",
-            "M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0 M12 8v10 M18 5h3 M18 9h2",
             format!("{:.0}°C", sample.temperature),
             temperature.high(),
             |s| s.temperature,
@@ -311,7 +301,6 @@ fn metrics(model: &Monitor, colors: Palette) -> Div {
         ))
         .child(metric(
             "메모리",
-            "M2 5h20v12H2z M6 9v4m4-4v4m4-4v4m4-4v4 M5 17v3m5-3v3m5-3v3m4-3v3",
             format!(
                 "{:.1} / {ram} GiB",
                 sample.ram_percent() * ram as f32 / 100.
@@ -324,82 +313,52 @@ fn metrics(model: &Monitor, colors: Palette) -> Div {
 
 fn resources(model: &Monitor, colors: Palette) -> Div {
     let sample = model.current();
-    let disks = row()
-        .h(px(DISKS))
-        .gap(px(20.))
-        .pt(px(6.))
-        .children(model.disks().into_iter().map(|disk| {
-            let ratio = disk.used as f32 / disk.total as f32;
-            let warning = ratio >= model.disk_alert as f32 / 100.;
-            let accent = if warning { colors.orange } else { colors.blue };
-            let glyph = if disk.mount == "/" {
-                "M2 14l3-10h14l3 10v6H2z M2 14h20 M6 17h1 M10 17h1"
-            } else {
-                concat!(
-                    "M4 6a8 3.5 0 1 0 16 0a8 3.5 0 1 0-16 0v12a8 3.5 0 0 0 16 0V6",
-                    " M4 12a8 3.5 0 0 0 16 0"
-                )
-            };
-            let heading = row()
-                .gap(px(6.))
-                .child(icon(glyph, colors.muted).size(px(15.)))
-                .child(caption(disk.name, colors.muted))
-                .child(
-                    div()
-                        .ml_auto()
-                        .font_weight(FontWeight::MEDIUM)
-                        .when(warning, |v| v.text_color(rgb(accent)))
-                        .child(format!("{:.0}%", ratio * 100.)),
-                );
-            let track = div().h(px(4.)).rounded_full().bg(rgba(0x8a9eb735)).child(
+    let disks = model.disks().into_iter().map(|disk| {
+        let ratio = disk.used as f32 / disk.total as f32;
+        let warning = ratio >= model.disk_alert as f32 / 100.;
+        let bar = div()
+            .flex_1()
+            .h(px(4.))
+            .rounded_full()
+            .bg(rgba(0x88888e35))
+            .child(
                 div()
                     .h_full()
                     .rounded_full()
-                    .bg(rgb(accent))
+                    .bg(rgb(if warning { colors.orange } else { colors.muted }))
                     .w(relative(ratio)),
             );
-            div()
-                .id(disk.mount)
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(heading)
-                .child(track)
-                .tooltip(move |_, cx| {
-                    let usage = format!("{} / {} GB", disk.used, disk.total);
-                    let detail = format!("{} 디스크 · {} · {usage}", disk.name, disk.mount);
-                    cx.new(|_| Hint(detail.into())).into()
-                })
-        }));
+        row()
+            .id(disk.mount)
+            .h(px(DISK_ROW))
+            .child(metric_label(disk.name, colors))
+            .child(bar)
+            .child(reading(format!("{:.0}%", ratio * 100.), warning, colors))
+            .tooltip(move |_, cx| {
+                let usage = format!("{} / {} GB", disk.used, disk.total);
+                let detail = format!("{} 디스크 · {} · {usage}", disk.name, disk.mount);
+                cx.new(|_| Hint(detail.into())).into()
+            })
+    });
     let speed = |arrow, value| {
         row()
             .gap(px(4.))
-            .child(icon(arrow, colors.blue).size(px(14.)))
-            .child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(format!("{value:.1}")),
-            )
-            .child(caption("MB/s", colors.muted).text_size(px(11.)))
+            .child(icon(arrow, colors.muted).size(px(13.)))
+            .child(format!("{value:.1}"))
+            .child(caption("MB/s", colors.muted))
     };
-    let network = row()
-        .h(px(NETWORK))
-        .justify_between()
-        .child(metric_label(
-            "M5 4h14v7H5z M12 11v5 M3 16h18 M5 16v4 M19 16v4 M12 16v4",
-            "네트워크",
-            colors,
-        ))
-        .child(speed("M12 3v18m-7-7 7 7 7-7", sample.rx))
-        .child(speed("M12 21V3m-7 7 7-7 7 7", sample.tx));
     div()
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .px(px(9.))
-        .child(disks)
-        .child(network)
+        .children(disks)
+        .child(
+            row()
+                .h(px(NETWORK))
+                .child(metric_label("네트워크", colors))
+                .child(speed("M12 3v18m-7-7 7 7 7-7", sample.rx))
+                .child(speed("M12 21V3m-7 7 7-7 7 7", sample.tx).ml_auto()),
+        )
 }
 
 fn docker(model: &Monitor, colors: Palette) -> Div {
@@ -416,30 +375,14 @@ fn docker(model: &Monitor, colors: Palette) -> Div {
     div()
         .flex()
         .flex_col()
-        .pb(px(DOCKER_PAD))
-        .px(px(9.))
+        .when(host.docker && running < total, |v| v.pb(px(DOCKER_PAD)))
         .flex_shrink_0()
         .child(div().h(px(1.)).bg(rgba(DIVIDER)))
         .child(
             row()
                 .h(px(DOCKER - 1.))
-                .gap(px(8.))
-                .child(icon(
-                    "m12 2 9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10 M7.5 4.5l9 5",
-                    colors.muted,
-                ))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Docker"))
-                .child(
-                    caption(
-                        summary,
-                        if host.docker && total > 0 && running == total {
-                            colors.green
-                        } else {
-                            colors.muted
-                        },
-                    )
-                    .ml_auto(),
-                ),
+                .child(metric_label("Docker", colors))
+                .child(div().child(summary)),
         )
         .children(
             host.containers
@@ -453,17 +396,11 @@ fn docker(model: &Monitor, colors: Palette) -> Div {
                     } else {
                         colors.muted
                     };
-                    let glyph = if restarting {
-                        "M3 11a9 9 0 1 1 2 7M3 5v6h6"
-                    } else {
-                        "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0 M10 10h4v4h-4z"
-                    };
                     row()
                         .h(px(ISSUE))
-                        .pl(px(24.))
-                        .gap(px(6.))
+                        .pl(px(LABEL))
+                        .gap(px(8.))
                         .child(div().flex_1().truncate().text_size(px(12.)).child(c.name))
-                        .child(icon(glyph, accent).size(px(13.)))
                         .child(caption(c.status.label(), accent))
                 }),
         )
@@ -490,7 +427,7 @@ struct Hint(gpui::SharedString);
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         caption(self.0.clone(), 0xffffff)
-            .bg(rgb(0x353943))
+            .bg(rgb(0x363638))
             .px(px(9.))
             .py(px(5.))
             .rounded(px(6.))
@@ -498,13 +435,13 @@ impl Render for Hint {
     }
 }
 
-fn footer(colors: Palette) -> Div {
+fn footer(colors: Palette, dashboard_open: bool) -> Div {
     let item = |title, shortcut, command| {
         action(title, command)
-            .h(px(29.))
+            .h(px(MENU_ROW))
             .rounded(px(6.))
             .px(px(10.))
-            .hover(|s| s.bg(rgb(colors.blue).alpha(0.14)))
+            .hover(|s| s.bg(rgba(0x88888e2b)))
             .child(title)
             .child(caption(shortcut, colors.muted).ml_auto())
     };
@@ -512,12 +449,14 @@ fn footer(colors: Palette) -> Div {
     div()
         .flex()
         .flex_col()
-        .mx(px(-1.))
-        .h(px(FOOTER))
+        .mx(px(-10.))
+        .pb(px(4.))
         .flex_shrink_0()
         .child(rule().mb(px(4.)))
         .child(item("대시보드 열기", "⌘1", Command::Open))
-        .child(item("대시보드 닫기", "", Command::Close))
+        .when(dashboard_open, |v| {
+            v.child(item("대시보드 닫기", "", Command::Close))
+        })
         .child(rule().my(px(4.)))
         .child(item("Home Server 미리보기 종료", "⌘Q", Command::Quit))
 }
@@ -532,17 +471,11 @@ impl Render for TrayPanel {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
         let colors = Palette::new(dark);
-        let bg = colors.background;
         let tool = |title, command, path, active: bool| {
             action(title, command)
-                .size(px(30.))
+                .size(px(28.))
                 .justify_center()
-                .rounded_full()
-                .bg(if active {
-                    rgb(colors.orange).alpha(0.15)
-                } else {
-                    rgb(colors.surface)
-                })
+                .rounded(px(6.))
                 .hover(|r| r.bg(rgba(0x8a92a03d)))
                 .tooltip(move |_, cx| cx.new(|_| Hint(title.into())).into())
                 .child(icon(
@@ -550,61 +483,29 @@ impl Render for TrayPanel {
                     if active { colors.orange } else { colors.muted },
                 ))
         };
-        let logo = row()
-            .size(px(32.))
-            .relative()
-            .mr(px(3.))
-            .rounded(px(10.))
-            .bg(rgb(if dark { 0x000000 } else { 0xffffff }))
-            .child(img(self.icon.clone()).size_full())
+        let name = host.name.clone();
+        let detail = format!("{name} · {}", host.kind);
+        let title = row()
+            .flex_1()
+            .min_w_0()
+            .gap(px(7.))
+            .id("host-name")
+            .tooltip(move |_, cx| cx.new(|_| Hint(detail.clone().into())).into())
             .child(
                 div()
-                    .absolute()
-                    .right(px(-2.))
-                    .bottom(px(-2.))
+                    .flex_shrink_0()
+                    .size(px(7.))
                     .rounded_full()
-                    .size(px(12.))
-                    .border_2()
-                    .border_color(rgb(bg))
                     .bg(rgb(if paused { colors.orange } else { colors.green })),
-            );
-        let name = host.name.clone();
-        let title = row()
-            .gap(px(7.))
+            )
             .child(
                 div()
                     .truncate()
-                    .text_size(px(15.))
+                    .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .id("host-name")
-                    .child(name.clone())
-                    .tooltip(move |_, cx| cx.new(|_| Hint(name.clone().into())).into()),
+                    .child(name),
             )
-            .child(
-                caption("데모", colors.blue)
-                    .text_size(px(10.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .rounded(px(5.))
-                    .px(px(5.))
-                    .py(px(1.))
-                    .flex_shrink_0()
-                    .bg(rgb(colors.blue).alpha(0.12)),
-            );
-        let subtitle = row()
-            .gap(px(5.))
-            .child(caption(host.kind, colors.muted).truncate())
-            .child(caption("·", colors.muted))
-            .child(
-                caption(
-                    if paused {
-                        "일시 정지됨"
-                    } else {
-                        "최근 1분"
-                    },
-                    if paused { colors.orange } else { colors.muted },
-                )
-                .flex_shrink_0(),
-            );
+            .child(caption("데모", colors.muted).flex_shrink_0());
         let pause = if paused {
             tool("갱신 재개", Command::Pause, "M7 4v16l13-8z", true)
         } else {
@@ -616,28 +517,31 @@ impl Render for TrayPanel {
         );
         let header = row()
             .h(px(HEADER))
-            .px(px(6.))
-            .gap(px(8.))
+            .gap(px(4.))
             .flex_shrink_0()
-            .child(logo)
+            .border_b_1()
+            .border_color(rgba(DIVIDER))
+            .child(title.mr(px(8.)))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .child(title)
-                    .child(subtitle),
+                caption(
+                    if paused {
+                        "일시 정지됨"
+                    } else {
+                        "최근 1분"
+                    },
+                    if paused { colors.orange } else { colors.muted },
+                )
+                .mr(px(4.))
+                .flex_shrink_0(),
             )
             .child(pause)
-            .child(tool("설정 열기  ⌘,", Command::Settings, gear, false));
+            .child(tool("설정 열기  ⌘,", Command::Settings, gear, false).mr(px(-6.)));
         div()
             .size_full()
             .flex()
             .flex_col()
-            .px(px(12.))
-            .bg(rgb(bg).alpha(if dark { 0.91 } else { 0.975 }))
+            .px(px(16.))
+            .bg(rgb(colors.background).alpha(if dark { 0.91 } else { 0.97 }))
             .text_size(px(13.))
             .text_color(rgb(colors.text))
             .track_focus(&self.focus)
@@ -651,7 +555,7 @@ impl Render for TrayPanel {
             .child(metrics(monitor, colors))
             .child(resources(monitor, colors))
             .child(docker(monitor, colors))
-            .child(footer(colors))
+            .child(footer(colors, self.dashboard_open))
     }
 }
 
