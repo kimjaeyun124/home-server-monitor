@@ -1,0 +1,22 @@
+{
+  "fill-specializations": [
+    { "value": { "solid": "srgb:1.00000,1.00000,1.00000,1.00000" } },
+    { "appearance": "dark", "value": { "solid": "srgb:0.00000,0.00000,0.00000,1.00000" } }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "Stack.png",
+          "name": "Stack",
+          "position": { "scale": 1.22, "translation-in-points": [4, 0] }
+        }
+      ],
+      "shadow": { "kind": "neutral", "opacity": 0.3 },
+      "specular": false,
+      "translucency": { "enabled": false, "value": 0.5 }
+    }
+  ],
+  "supported-platforms": { "squares": ["macOS"] }
+}

@@ -3,8 +3,8 @@ use crate::monitor::{CONTAINERS, DISKS, Monitor, Sample, Status, running_count};
 use crate::{Command, run_command};
 use gpui::{
     ClickEvent, Div, Entity, FocusHandle, FontWeight, Image, ImageFormat, KeyDownEvent,
-    MouseMoveEvent, SharedString, Stateful, Svg, Window, div, img, prelude::*, px, relative, rgb,
-    svg,
+    MouseMoveEvent, SharedString, Stateful, Svg, Window, WindowAppearance, div, img, prelude::*,
+    px, relative, rgb, svg,
 };
 use std::sync::Arc;
 
@@ -96,6 +96,8 @@ impl Dashboard {
     pub fn new(monitor: Entity<Monitor>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
         cx.observe(&monitor, |this, model, cx| {
             if this
                 .chart
@@ -160,7 +162,11 @@ impl Dashboard {
             }))
     }
 
-    fn sidebar(&self, cx: &Context<Self>) -> Div {
+    fn sidebar(&self, appearance: WindowAppearance, cx: &Context<Self>) -> Div {
+        let icon_bg = match appearance {
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => 0x000000,
+            WindowAppearance::Light | WindowAppearance::VibrantLight => 0xffffff,
+        };
         col()
             .w(px(197.))
             .flex_shrink_0()
@@ -176,10 +182,14 @@ impl Dashboard {
                     .mt(px(6.))
                     .ml(px(4.))
                     .child(
-                        img(self.app_icon.clone())
-                            .size(px(34.))
-                            .m(px(-3.5))
-                            .flex_shrink_0(),
+                        row()
+                            .size(px(28.))
+                            .flex_shrink_0()
+                            .justify_center()
+                            .rounded(px(7.))
+                            .bg(rgb(icon_bg))
+                            .shadow_sm()
+                            .child(img(self.app_icon.clone()).size(px(34.)).flex_shrink_0()),
                     )
                     .child(bold("Home Server", 17.)),
             )
@@ -668,7 +678,9 @@ impl Render for Dashboard {
                     cx.notify();
                 }
             }))
-            .when(!narrow, |el| el.child(self.sidebar(cx)))
+            .when(!narrow, |el| {
+                el.child(self.sidebar(window.appearance(), cx))
+            })
             .child(div().flex_1().min_w_0().h_full().child(body))
             .when_some(self.selected, |el, i| el.child(self.drawer(i, s, cx)))
     }
