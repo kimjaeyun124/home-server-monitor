@@ -1,11 +1,13 @@
 use crate::monitor::{CONTAINERS, DISKS, Monitor, RAM_GIB, Status, running_count};
 use async_channel::Sender;
 use tray_icon::{
-    Icon, TrayIcon, TrayIconBuilder,
+    Icon, MouseButton, MouseButtonState, Rect, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 
+#[derive(Clone, Copy)]
 pub enum Command {
+    TogglePanel(Rect),
     Open,
     Close,
     Pause,
@@ -68,18 +70,28 @@ impl StatusBar {
             None,
         ))?;
 
-        let icon = Icon::from_rgba(
-            include_bytes!("../../desktop/src-tauri/icons/tray/pulse.rgba").to_vec(),
-            64,
-            72,
-        )?;
+        let icon = Icon::from_rgba(include_bytes!("../icons/server.rgba").to_vec(), 72, 72)?;
         let tray = TrayIconBuilder::new()
             .with_icon(icon)
             .with_icon_as_template(true)
             .with_menu(Box::new(menu))
-            .with_tooltip("G10 데모 · CPU / 온도 / 메모리")
+            .with_menu_on_left_click(false)
+            .with_menu_on_right_click(true)
+            .with_tooltip("G10 데모 · 클릭하여 사용량 보기 · 우클릭으로 메뉴 열기")
             .build()?;
         // AppKit의 메뉴 콜백에서 창을 직접 변경하지 않고 GPUI 이벤트 루프에 전달한다.
+        let panel_sender = sender.clone();
+        TrayIconEvent::set_event_handler(Some(move |event| {
+            if let TrayIconEvent::Click {
+                rect,
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let _ = panel_sender.try_send(Command::TogglePanel(rect));
+            }
+        }));
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             let command = match event.id().as_ref() {
                 "open" => Command::Open,
@@ -100,6 +112,11 @@ impl StatusBar {
             next_title: 0,
             paused: false,
         })
+    }
+
+    pub fn panel_anchor(&self) -> impl Fn() -> Rect + use<> {
+        let tray = self.tray.clone();
+        move || tray.rect().unwrap_or_default()
     }
 
     pub fn refresh(&mut self, monitor: &Monitor) {

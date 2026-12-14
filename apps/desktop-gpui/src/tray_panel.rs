@@ -1,0 +1,351 @@
+use crate::{
+    Close, Command, Session,
+    monitor::{CONTAINERS, DISKS, Monitor, RAM_GIB, Sample, Status, running_count},
+    run_command,
+};
+use gpui::{
+    App, Bounds, DisplayId, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, PathBuilder,
+    Pixels, Window, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowOptions, canvas, div, point, prelude::*, px, relative, rgb, rgba, size,
+};
+use tray_icon::Rect;
+
+const WIDTH: f32 = 328.;
+const LABEL: f32 = 64.;
+const GRAPH: f32 = 120.;
+const SAMPLES: usize = 60;
+const DIVIDER: u32 = 0x80808038;
+const BLUE: u32 = 0x0a84ff;
+const HEADER: f32 = 37.;
+const ROW: f32 = 35.;
+const STORAGE: f32 = 43.;
+const ISSUE: f32 = 21.;
+const ACTION: f32 = 26.;
+const GREEN: u32 = 0x36d475;
+const AMBER: u32 = 0xffb340;
+
+struct TrayPanel {
+    monitor: Entity<Monitor>,
+    focus: FocusHandle,
+}
+
+// GPUI의 Mac 디스플레이 좌표는 각 화면의 왼쪽 위에서 시작한다.
+// tray-icon이 전달한 전체 데스크톱 좌표를 옮길 때만 전역 원점이 필요하다.
+#[repr(C)]
+struct DisplayFrame {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGDisplayBounds(display: u32) -> DisplayFrame;
+}
+
+fn panel_bounds(center: f32, bar: f32, visible: Bounds<Pixels>) -> Bounds<Pixels> {
+    let docker = 37. + (CONTAINERS.len() - running_count()) as f32 * ISSUE;
+    let height = HEADER + 4. * ROW + STORAGE + docker + 4. * ACTION + 21.;
+    let x = (px(center - WIDTH * 0.5))
+        .min(visible.right() - px(WIDTH + 6.))
+        .max(visible.left() + px(6.));
+    let y = (visible.top().max(px(bar)) + px(5.))
+        .min(visible.bottom() - px(height + 5.))
+        .max(visible.top());
+    Bounds::new(point(x.round(), y.round()), size(px(WIDTH), px(height)))
+}
+
+impl DisplayFrame {
+    fn panel_at(&self, rect: Rect, visible: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+        // tray-icon은 물리 픽셀을 사용한다. 자동 숨김으로 메뉴 높이를
+        // 알 수 없으면 표준 메뉴 높이를 기준으로 배율을 추정한다.
+        let bar = visible.top().as_f32().max(24.);
+        let scale = (rect.size.height as f32 / bar).round().clamp(1., 2.) as f64;
+        let x = (rect.position.x + rect.size.width as f64 * 0.5) / scale - self.x;
+        let y = rect.position.y / scale - self.y;
+        if rect.size.width == 0 || !(0.0..self.width).contains(&x) || y.abs() >= 10. {
+            return None;
+        }
+        let bottom = y + rect.size.height as f64 / scale;
+        Some(panel_bounds(x as f32, bottom as f32, visible))
+    }
+}
+
+fn placement(rect: Rect, cx: &App) -> Option<(DisplayId, Bounds<Pixels>)> {
+    for display in cx.displays() {
+        // SAFETY: macOS의 GPUI DisplayId는 CGDirectDisplayID이며 CGRect는 네 개의 CGFloat이다.
+        let frame = unsafe { CGDisplayBounds(u64::from(display.id()) as u32) };
+        if let Some(bounds) = frame.panel_at(rect, display.visible_bounds()) {
+            return Some((display.id(), bounds));
+        }
+    }
+    // 노치에 아이콘이 가려진 상태에서도 단축키로 패널을 열 수 있다.
+    let primary = cx.primary_display()?;
+    let visible = primary.visible_bounds();
+    Some((
+        primary.id(),
+        panel_bounds(visible.right().as_f32(), 0., visible),
+    ))
+}
+
+pub fn toggle(rect: Rect, cx: &mut App) {
+    if let Some(handle) = cx
+        .windows()
+        .into_iter()
+        .find_map(|w| w.downcast::<TrayPanel>())
+    {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+        return;
+    }
+    let Some((display_id, bounds)) = placement(rect, cx) else {
+        return;
+    };
+    let session = cx.global_mut::<Session>();
+    if session.panel_opening {
+        return;
+    }
+    session.panel_opening = true;
+    let monitor = session.monitor.clone();
+    let options = WindowOptions {
+        kind: WindowKind::PopUp,
+        window_background: WindowBackgroundAppearance::Blurred,
+        titlebar: None,
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id: Some(display_id),
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        ..Default::default()
+    };
+    let opening = cx.open_window(options, move |window, cx| {
+        cx.new(|cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            cx.observe(&monitor, |_, _, cx| cx.notify()).detach();
+            cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+                .detach();
+            cx.observe_window_activation(window, |_, window, _| {
+                if !window.is_window_active() {
+                    window.remove_window();
+                }
+            })
+            .detach();
+            TrayPanel { monitor, focus }
+        })
+    });
+    cx.spawn(async move |cx| {
+        let result = opening.await;
+        cx.update(|cx| cx.global_mut::<Session>().panel_opening = false);
+        if let Err(error) = result {
+            eprintln!("메뉴 막대 패널을 열 수 없습니다. {error}");
+        }
+    })
+    .detach();
+}
+
+fn row() -> Div {
+    div().flex().items_center()
+}
+
+fn line(height: f32) -> Div {
+    row()
+        .h(px(height))
+        .flex_shrink_0()
+        .border_b_1()
+        .border_color(rgba(DIVIDER))
+}
+
+fn marker(color: u32) -> Div {
+    div().size(px(7.)).rounded_full().bg(rgb(color))
+}
+
+fn label(name: &'static str) -> Div {
+    div().w(px(LABEL)).opacity(0.68).child(name)
+}
+
+fn metric(name: &'static str, value: String, monitor: &Monitor, get: fn(Sample) -> f32) -> Div {
+    let start = monitor.samples.len().saturating_sub(SAMPLES);
+    let values: Vec<_> = monitor.samples.range(start..).copied().map(get).collect();
+    let plot = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let mut path = PathBuilder::stroke(px(1.5));
+            for (i, value) in values.iter().enumerate() {
+                let x = bounds.left()
+                    + bounds.size.width * (i as f32 / (values.len() - 1).max(1) as f32);
+                let y = bounds.bottom() - bounds.size.height * (value / 100.).clamp(0., 1.);
+                if i == 0 {
+                    path.move_to(point(x, y));
+                } else {
+                    path.line_to(point(x, y));
+                }
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(BLUE));
+            }
+        },
+    );
+    line(ROW)
+        .child(label(name))
+        .child(plot.w(px(GRAPH)).h(px(24.)))
+        .child(div().ml_auto().child(value))
+}
+
+fn disks() -> Div {
+    let usage = DISKS.map(|d| d.used as f32 / d.total as f32);
+    let bars = div()
+        .flex()
+        .flex_col()
+        .w(px(GRAPH))
+        .gap(px(5.))
+        .children(usage.map(|pct| {
+            div().rounded_full().bg(rgba(DIVIDER)).h(px(4.)).child(
+                div()
+                    .rounded_full()
+                    .bg(rgb(0x99999e))
+                    .h_full()
+                    .w(relative(pct)),
+            )
+        }));
+    line(STORAGE)
+        .child(label("디스크"))
+        .child(bars)
+        .child(
+            div()
+                .ml_auto()
+                .child(format!("{:.0}% · {:.0}%", usage[0] * 100., usage[1] * 100.)),
+        )
+}
+
+fn docker() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .py(px(7.))
+        .border_b_1()
+        .border_color(rgba(DIVIDER))
+        .child(row().h(px(22.)).child(label("Docker")).child(format!(
+            "{}개 중 {}개 실행 중",
+            CONTAINERS.len(),
+            running_count()
+        )))
+        .children(
+            CONTAINERS
+                .iter()
+                .filter(|c| c.status != Status::Running)
+                .map(|c| {
+                    row()
+                        .h(px(ISSUE))
+                        .ml(px(LABEL))
+                        .gap(px(7.))
+                        .text_size(px(12.))
+                        .child(marker(if c.status == Status::Restarting {
+                            AMBER
+                        } else {
+                            0x99999e
+                        }))
+                        .child(div().opacity(0.72).child(c.name))
+                        .child(div().ml_auto().opacity(0.72).child(c.status.label()))
+                }),
+        )
+}
+
+fn action(title: &'static str, shortcut: &'static str, command: Command) -> impl IntoElement {
+    row()
+        .id(title)
+        .mx(px(-8.))
+        .px(px(8.))
+        .h(px(ACTION))
+        .rounded(px(6.))
+        .hover(|el| el.bg(rgb(0x1674df)).text_color(rgb(0xffffff)))
+        .on_click(move |_, window, cx| {
+            if matches!(command, Command::Pause) {
+                run_command(command, cx);
+            } else {
+                window.remove_window();
+                cx.defer(move |cx| run_command(command, cx));
+            }
+        })
+        .child(title)
+        .child(div().ml_auto().opacity(0.72).child(shortcut))
+}
+
+impl Render for TrayPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let monitor = self.monitor.read(cx);
+        let s = monitor.current();
+        let paused = monitor.paused;
+        let dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        let header = line(HEADER)
+            .gap(px(7.))
+            .child(marker(if paused { AMBER } else { GREEN }))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("G10"))
+            .child(div().opacity(0.7).child("데모"))
+            .child(
+                div()
+                    .ml_auto()
+                    .opacity(0.68)
+                    .text_size(px(12.))
+                    .child(if paused {
+                        "일시 정지됨"
+                    } else {
+                        "최근 1분"
+                    }),
+            );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .px(px(15.))
+            .bg(rgba(if dark { 0x242426db } else { 0xf8f8fada }))
+            .text_size(px(13.))
+            .text_color(rgb(if dark { 0xececee } else { 0x202024 }))
+            .track_focus(&self.focus)
+            .on_key_down(|e: &KeyDownEvent, window, _| {
+                if e.keystroke.key == "escape" {
+                    window.remove_window();
+                }
+            })
+            .on_action(|_: &Close, window, _| window.remove_window())
+            .child(header)
+            .child(metric("CPU", format!("{:.0}%", s.cpu), monitor, |s| s.cpu))
+            .child(metric(
+                "온도",
+                format!("{:.0}°C", s.temperature),
+                monitor,
+                |s| s.temperature,
+            ))
+            .child(metric(
+                "메모리",
+                format!("{:.1} / {RAM_GIB:.0} GB", s.ram),
+                monitor,
+                Sample::ram_percent,
+            ))
+            .child(disks())
+            .child(
+                line(ROW)
+                    .child(label("네트워크"))
+                    .child(format!("↓ {:.1} MB/s", s.rx))
+                    .child(div().ml_auto().child(format!("↑ {:.1} MB/s", s.tx))),
+            )
+            .child(docker())
+            .child(div().h(px(5.)))
+            .child(action("대시보드 열기", "⌘1", Command::Open))
+            .child(action("대시보드 닫기", "", Command::Close))
+            .child(action(
+                if paused {
+                    "갱신 재개"
+                } else {
+                    "갱신 일시 정지"
+                },
+                "",
+                Command::Pause,
+            ))
+            .child(div().my(px(5.)).h(px(1.)).bg(rgba(DIVIDER)))
+            .child(action("Home Server 미리보기 종료", "⌘Q", Command::Quit))
+    }
+}

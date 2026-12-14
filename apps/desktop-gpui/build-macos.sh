@@ -8,7 +8,7 @@ app="$base/target/release/Home Server Preview.app"
 cargo build --release --locked --target-dir "$base/target"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 target/release/home-server-preview "$app/Contents/MacOS/home-server-preview"
-install -m 644 ../desktop/src-tauri/icons/icon.icns "$app/Contents/Resources/AppIcon.icns"
+install -m 644 icons/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

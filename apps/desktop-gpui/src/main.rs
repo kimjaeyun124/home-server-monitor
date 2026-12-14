@@ -2,6 +2,7 @@ mod chart;
 mod dashboard;
 mod monitor;
 mod tray;
+mod tray_panel;
 
 use dashboard::Dashboard;
 use gpui::{
@@ -12,17 +13,24 @@ use monitor::Monitor;
 use std::time::Duration;
 use tray::{Command, StatusBar};
 
-actions!(home_server, [Show, Close, Quit]);
+actions!(home_server, [Show, ShowPanel, Close, Quit]);
 
 struct Session {
     monitor: Entity<Monitor>,
     opening: bool,
+    panel_opening: bool,
 }
 impl Global for Session {}
 
+fn dashboard_window(cx: &App) -> Option<gpui::WindowHandle<Dashboard>> {
+    cx.windows()
+        .into_iter()
+        .find_map(|w| w.downcast::<Dashboard>())
+}
+
 fn open_dashboard(cx: &mut App) {
     cx.activate(true);
-    if let Some(handle) = cx.windows().first() {
+    if let Some(handle) = dashboard_window(cx) {
         let _ = handle.update(cx, |_, window, _| window.activate_window());
         return;
     }
@@ -63,9 +71,10 @@ fn open_dashboard(cx: &mut App) {
 
 fn run_command(command: Command, cx: &mut App) {
     match command {
+        Command::TogglePanel(rect) => tray_panel::toggle(rect, cx),
         Command::Open => open_dashboard(cx),
         Command::Close => {
-            if let Some(handle) = cx.windows().first() {
+            if let Some(handle) = dashboard_window(cx) {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
             }
         }
@@ -92,11 +101,17 @@ fn main() {
         cx.set_global(Session {
             monitor: monitor.clone(),
             opening: false,
+            panel_opening: false,
         });
         let (sender, commands) = async_channel::unbounded();
         match StatusBar::new(sender) {
             Ok(mut bar) => {
                 bar.refresh(monitor.read(cx));
+                let anchor = bar.panel_anchor();
+                cx.on_action(move |_: &ShowPanel, cx| {
+                    let rect = anchor();
+                    cx.defer(move |cx| tray_panel::toggle(rect, cx));
+                });
                 cx.observe(&monitor, move |model, cx| bar.refresh(model.read(cx)))
                     .detach();
             }
@@ -110,6 +125,7 @@ fn main() {
             KeyBinding::new("cmd-w", Close, None),
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-1", Show, None),
+            KeyBinding::new("cmd-2", ShowPanel, None),
         ]);
         // 단축키 전달 중에는 GPUI가 현재 창을 빌리고 있어 같은 창을 다시 갱신할 수 없다.
         cx.on_action(|_: &Show, cx| cx.defer(open_dashboard));
@@ -117,6 +133,7 @@ fn main() {
         cx.on_action(|_: &Quit, cx| run_command(Command::Quit, cx));
         cx.set_menus([Menu::new("Home Server").items([
             MenuItem::action("대시보드 열기", Show),
+            MenuItem::action("메뉴 막대 패널 열기/닫기", ShowPanel),
             MenuItem::action("대시보드 닫기", Close),
             MenuItem::separator(),
             MenuItem::action("Home Server 미리보기 종료", Quit),
