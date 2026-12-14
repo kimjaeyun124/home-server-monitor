@@ -195,3 +195,63 @@ impl Shell {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn change_requests_require_confirmation_and_never_cross_targets() {
+        let mut lab = Lab::demo();
+        let mut server = Shell::new(1, None);
+        let mut inside = Shell::new(1, Some("postgres"));
+        let stop = "docker stop postgres";
+        assert_eq!(server.run(&lab, stop), Some(("postgres", Operation::Stop)));
+        assert_eq!(lab.current().running_count(), 6);
+        assert_eq!(inside.run(&lab, stop), None);
+        assert_eq!(server.run(&lab, "docker stop postgres ; echo stop"), None);
+        lab.current_mut()
+            .control("postgres", Operation::Stop)
+            .unwrap();
+        assert!(!inside.live(lab.current()));
+        assert_eq!(server.run(&lab, stop), None);
+        lab.active = 2;
+        assert_eq!(server.run(&lab, stop), None);
+        assert_eq!(lab.current().running_count(), 2);
+    }
+
+    #[test]
+    fn completion_only_expands_one_known_target_on_a_live_host() {
+        let lab = Lab::demo();
+        let host = lab.current();
+        let shell = Shell::new(1, None);
+        assert_eq!(
+            shell.complete(host, "docker logs post").as_deref(),
+            Some("docker logs postgres")
+        );
+        assert_eq!(shell.complete(host, "docker logs p"), None);
+        assert_eq!(shell.complete(host, "docker rm post"), None);
+        assert_eq!(
+            shell.complete(lab.host(2).unwrap(), "docker logs post"),
+            None
+        );
+    }
+
+    #[test]
+    fn scrollback_and_history_are_bounded_across_commands() {
+        let lab = Lab::demo();
+        let mut s = Shell::new(1, None);
+        for i in 0..100 {
+            s.run(&lab, &format!("echo {i}"));
+        }
+        assert_eq!(s.lines.len(), 160);
+        assert_eq!(s.history.len(), 50);
+        assert_eq!(s.recall(true), "echo 99");
+        assert_eq!(s.recall(true), "echo 98");
+        assert_eq!(s.recall(false), "echo 99");
+        assert_eq!(s.recall(false), "");
+        s.run(&lab, "clear");
+        assert!(s.lines.is_empty());
+        assert_eq!(s.recall(true), "clear");
+    }
+}

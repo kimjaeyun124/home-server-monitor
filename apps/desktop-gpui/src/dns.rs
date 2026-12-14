@@ -98,3 +98,50 @@ impl Zone {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(kind: &'static str, name: &str, value: &str) -> Record {
+        Record {
+            kind,
+            name: name.into(),
+            value: value.into(),
+            ttl: 300,
+            proxy: true,
+        }
+    }
+
+    #[test]
+    fn invalid_or_conflicting_updates_leave_records_unchanged() {
+        let mut zone = Zone::default();
+        for candidate in [
+            record("AAAA", "@", "192.0.2.1"),
+            record("A", "HOME", "192.0.2.1"),
+            record("A", "bad..label", "192.0.2.1"),
+            record("CNAME", "api", "192.0.2.1"),
+            Record {
+                ttl: 30,
+                ..record("TXT", "other", "value")
+            },
+        ] {
+            assert!(zone.save(Some(0), candidate).is_err());
+        }
+        assert_eq!(zone.records[0].value, "192.0.2.20");
+        assert_eq!(zone.records.len(), 3);
+        assert!(zone.save(None, zone.records[0].clone()).is_err());
+    }
+
+    #[test]
+    fn edit_replaces_one_record_and_txt_is_always_dns_only() {
+        let mut zone = Zone::default();
+        zone.save(None, record("AAAA", "API", "2001:db8::1"))
+            .unwrap();
+        assert_eq!(zone.records[3].name, "api");
+        zone.save(Some(3), record("TXT", "api", "데모")).unwrap();
+        assert_eq!(zone.records.len(), 4);
+        assert!(!zone.records[3].proxy);
+        assert!(zone.save(Some(4), record("TXT", "other", "demo")).is_err());
+    }
+}

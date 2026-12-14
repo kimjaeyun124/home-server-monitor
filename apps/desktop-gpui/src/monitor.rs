@@ -338,4 +338,58 @@ mod tests {
         monitor.advance();
         assert_eq!(monitor.current().second, current.second + 1);
     }
+
+    #[test]
+    fn switching_regenerates_samples_and_stopped_targets_leave_selection_alone() {
+        let mut m = Monitor::demo();
+        let g10 = m.current();
+        m.select(101).unwrap();
+        let guest = m.current();
+        assert_ne!(g10.cpu, guest.cpu);
+        assert_eq!(g10.second, guest.second);
+        m.lab
+            .change_state(103, crate::lab::Operation::Stop)
+            .unwrap();
+        assert!(m.select(103).is_err());
+        assert_eq!(m.lab.active, 101);
+        assert_eq!(m.current(), guest);
+        m.select(1).unwrap();
+        assert_eq!(m.current(), g10);
+    }
+
+    #[test]
+    fn long_charts_preserve_values_at_the_same_slot_without_extending_history() {
+        for range in [60, 300, 3600, 21600, 86400] {
+            let mut m = Monitor::demo();
+            let t = Timeline::new(range, m.current().second);
+            let original = t.points(&m);
+            assert!(original.len() <= HISTORY);
+            assert_eq!(original.len() as u64 * t.step, range as u64);
+            for _ in 0..t.step {
+                m.advance();
+            }
+            let next = Timeline::new(range, m.current().second);
+            assert_eq!(next.last, t.last + 1);
+            assert_eq!(original[1..], next.points(&m)[..t.count - 1]);
+            assert_eq!(m.samples.len(), HISTORY);
+        }
+    }
+
+    #[test]
+    fn menu_tracks_disk_and_docker_changes_without_advancing_clock() {
+        let mut m = Monitor::demo();
+        m.paused = true;
+        m.indicators = [false, false, false, false, true, true];
+        m.show_names = true;
+        let title = m.menu_title();
+        assert!(title.contains("디스크 86%") && title.contains("Docker 6/8"));
+        let h = m.lab.current_mut();
+        h.cleanup = true;
+        h.clean(&["backup_old"]).unwrap();
+        h.control("postgres", crate::lab::Operation::Stop).unwrap();
+        let title = m.menu_title();
+        assert!(title.contains("디스크 85%") && title.contains("Docker 5/8"));
+        m.select(3).unwrap();
+        assert!(m.menu_title().contains("Docker —"));
+    }
 }

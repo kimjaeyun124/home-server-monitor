@@ -452,3 +452,149 @@ impl Lab {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Operation::*;
+
+    #[test]
+    fn guest_creation_checks_name_parent_and_limits_before_insertion() {
+        let mut lab = Lab::demo();
+        let count = lab.hosts.len();
+        for (name, parent, cores, ram) in [
+            ("", 3, 2, 4),
+            ("G10", 3, 2, 4),
+            ("Media", 3, 2, 4),
+            ("잘못된 이름", 3, 2, 4),
+            ("new", 1, 2, 4),
+            ("new", 3, 13, 4),
+            ("new", 3, 0, 4),
+            ("new", 3, 2, 33),
+        ] {
+            assert!(lab.add(name, "VM", Some(parent), cores, ram).is_err());
+        }
+        assert_eq!(lab.hosts.len(), count);
+        let id = lab.add("미디어-2", "LXC", Some(3), 1, 1).unwrap();
+        let h = lab.host(id).unwrap();
+        assert!(!h.running);
+        assert!(h.containers.iter().map(|c| c.memory_mib).sum::<u32>() <= 1024);
+        assert!(lab.get_mut(id).unwrap().control("postgres", Start).is_err());
+        lab.change_state(id, Start).unwrap();
+        assert!(lab.change_state(id, Delete).is_err());
+        lab.change_state(id, Restart).unwrap();
+        lab.change_state(id, Stop).unwrap();
+        lab.change_state(id, Delete).unwrap();
+        assert!(lab.host(id).is_err());
+    }
+
+    #[test]
+    fn host_power_and_active_or_nonempty_node_deletion_are_blocked() {
+        let mut lab = Lab::demo();
+        for op in [Start, Stop, Restart, Delete] {
+            assert!(lab.change_state(3, op).is_err());
+        }
+        lab.active = 101;
+        assert!(lab.change_state(101, Stop).is_err());
+        assert!(lab.change_state(101, Delete).is_err());
+        assert!(lab.current().running);
+        assert!(lab.change_state(1, Delete).is_err());
+    }
+
+    #[test]
+    fn tunnel_follows_the_parent_not_the_previous_server() {
+        let mut lab = Lab::demo();
+        lab.get_mut(3).unwrap().connection = "Cloudflare Tunnel";
+        for id in [3, 101, 103] {
+            assert!(lab.via_tunnel(id).unwrap());
+        }
+        for id in [1, 2, 4, 102] {
+            assert!(!lab.via_tunnel(id).unwrap());
+        }
+        assert!(lab.via_tunnel(999).is_err());
+    }
+
+    #[test]
+    fn snapshot_requires_stopped_guest_and_restores_independent_docker_state() {
+        let mut lab = Lab::demo();
+        let point = lab
+            .copies
+            .iter()
+            .find(|p| !p.backup && p.source == 101)
+            .unwrap()
+            .id;
+        lab.get_mut(101)
+            .unwrap()
+            .control("homeassistant", Stop)
+            .unwrap();
+        assert!(lab.restore(point, "").is_err());
+        assert_eq!(lab.host(101).unwrap().running_count(), 2);
+        lab.change_state(101, Stop).unwrap();
+        lab.get_mut(101).unwrap().resources(4, 8).unwrap();
+        assert_eq!(lab.restore(point, ""), Ok(101));
+        let restored = lab.host(101).unwrap();
+        assert!(!restored.running);
+        assert_eq!(restored.ram, 4);
+        assert_eq!(restored.running_count(), 3);
+        lab.change_state(101, Delete).unwrap();
+        assert!(lab.restore(point, "").is_err());
+    }
+
+    #[test]
+    fn backup_restore_never_overwrites_an_existing_guest() {
+        let mut lab = Lab::demo();
+        let point = lab
+            .copies
+            .iter()
+            .find(|p| p.backup && p.source == 102)
+            .unwrap()
+            .id;
+        assert!(lab.restore(point, "ubuntu-services").is_err());
+        let new_id = lab.restore(point, "services-copy").unwrap();
+        let copy = lab.host(new_id).unwrap();
+        assert_ne!(new_id, 102);
+        assert_eq!(copy.parent, Some(4));
+        assert!(!copy.running);
+        assert!(!copy.cleanup);
+        lab.change_state(new_id, Start).unwrap();
+        lab.get_mut(new_id)
+            .unwrap()
+            .control("postgres", Stop)
+            .unwrap();
+        assert_eq!(lab.host(102).unwrap().running_count(), 3);
+    }
+
+    #[test]
+    fn cleanup_is_per_host_and_checks_the_entire_selection_before_deleting() {
+        let mut lab = Lab::demo();
+        let h = lab.current_mut();
+        let before = h.used;
+        assert!(h.clean(&["backup_old"]).is_err());
+        assert!(h.control("backup-cron", Delete).is_err());
+        h.cleanup = true;
+        assert!(h.control("postgres", Delete).is_err());
+        h.control("backup-cron", Delete).unwrap();
+        assert!(h.clean(&["backup_old", "unknown"]).is_err());
+        assert_eq!(h.used, before);
+        assert_eq!(h.clean(&["backup_old", "nginx:1.24"]), Ok(10));
+        assert!(h.clean(&["backup_old"]).is_err());
+        assert_eq!(h.used, before - 10);
+        assert!(!lab.host(2).unwrap().cleanup);
+        assert_eq!(lab.host(2).unwrap().unused.len(), 3);
+    }
+
+    #[test]
+    fn events_are_scoped_by_host_id_even_after_rename_and_have_a_limit() {
+        let mut lab = Lab::demo();
+        lab.log("G10", "중지", Some((1, "postgres")));
+        lab.current_mut().name = "이름변경".into();
+        assert_eq!(lab.logs("postgres").count(), 1);
+        lab.active = 2;
+        assert_eq!(lab.logs("postgres").count(), 0);
+        for i in 0..120 {
+            lab.log("ubuntu-home", i.to_string(), None);
+        }
+        assert_eq!(lab.events.len(), 100);
+        assert_eq!(lab.events.front().unwrap().detail, "119");
+    }
+}
