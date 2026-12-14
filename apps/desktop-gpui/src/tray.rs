@@ -25,6 +25,13 @@ struct TitleSettings {
     docker: Option<(usize, usize)>,
 }
 
+impl TitleSettings {
+    fn due(&self, now: u64, next: u64) -> bool {
+        // 데모 초기화로 표본 시각이 직전 표시 시점보다 앞서면 즉시 갱신한다.
+        now >= next || now < next.saturating_sub(self.interval)
+    }
+}
+
 pub struct StatusBar {
     tray: TrayIcon,
     server: MenuItem,
@@ -143,7 +150,7 @@ impl StatusBar {
             docker: h.docker.then(|| (h.running_count(), h.containers.len())),
         };
         if self.paused != monitor.paused
-            || s.second >= self.next_title
+            || settings.due(s.second, self.next_title)
             || settings != self.last_settings
         {
             self.last_settings = settings;
