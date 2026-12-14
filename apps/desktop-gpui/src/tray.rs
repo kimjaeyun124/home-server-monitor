@@ -208,3 +208,23 @@ impl StatusBar {
             .set_text(format!("네트워크   ↓ {:.1}   ↑ {:.1} MB/s", s.rx, s.tx));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_clock_refreshes_immediately_without_changing_normal_intervals() {
+        for interval in [1, 5, 10] {
+            let settings = TitleSettings {
+                interval,
+                ..Default::default()
+            };
+            let next = 500 + interval;
+            assert!(!settings.due(500, next));
+            assert!(!settings.due(next - 1, next));
+            assert!(settings.due(next, next));
+            assert!(settings.due(299, next));
+        }
+    }
+}
