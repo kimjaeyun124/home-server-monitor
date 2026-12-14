@@ -1,8 +1,12 @@
 use super::*;
 use crate::shell::Line;
 
-const SURFACE: u32 = 0x14171d;
-const OUTPUT: u32 = 0xbcc6d6;
+const SURFACE: u32 = 0x18191c;
+const BAR: u32 = 0x232428;
+const HOVER: u32 = 0x34363c;
+const DIM: u32 = 0xa7acb8;
+const ACCENT: u32 = 0x91bfff;
+const OUTPUT: u32 = 0xc7c9d1;
 
 impl Dashboard {
     pub(super) fn open_shell(
@@ -53,6 +57,10 @@ impl Dashboard {
         cx.notify();
     }
     pub(super) fn close_tab(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_menu.is_some() {
+            self.dismiss_quick_menu(w, cx);
+            return;
+        }
         if self.tab < self.shells.len() {
             self.shells.remove(self.tab);
         }
@@ -74,6 +82,20 @@ impl Dashboard {
                 "enter" if !e.is_held && !d.composing(cx) && !d.fields.is_empty() => {
                     self.submit(w, cx)
                 }
+                _ => {}
+            }
+            return;
+        }
+        if let Some(index) = self.quick_menu {
+            let count = self.quick_commands(cx).len();
+            match key {
+                "escape" => self.dismiss_quick_menu(w, cx),
+                "up" | "down" => {
+                    let step = if key == "up" { count - 1 } else { 1 };
+                    self.quick_menu = Some((index + step) % count);
+                    cx.notify();
+                }
+                "enter" if !e.is_held => self.insert_command(index, w, cx),
                 _ => {}
             }
             return;
@@ -165,7 +187,6 @@ impl Dashboard {
         let Some(shell) = self.shells.get(self.tab) else {
             return col()
                 .flex_1()
-                .rounded(px(12.))
                 .bg(rgb(SURFACE))
                 .items_center()
                 .justify_center()
@@ -195,91 +216,110 @@ impl Dashboard {
                 );
         };
         let target = shell.container.unwrap_or(&h.name);
-        let radius = px(if self.fullscreen { 0. } else { 12. });
-        let controls = row()
-            .group("lights")
-            .gap(px(8.))
-            .flex_shrink_0()
-            .child(
-                light("close-tab", 0xff605c, "×")
-                    .on_click(cx.listener(|this, _, w, cx| this.close_tab(w, cx))),
-            )
-            .child(
-                light("hide-terminal", 0xffbd44, "−").on_click(cx.listener(|this, _, w, cx| {
-                    this.navigate(Page::Overview, cx);
-                    w.focus(&this.focus, cx);
-                })),
-            )
-            .child(light("zoom", 0x28c840, "+").on_click(cx.listener(Self::toggle_terminal_size)));
-        let titlebar = row()
-            .flex_shrink_0()
-            .h(px(46.))
-            .pl(px(16.))
-            .pr(px(10.))
-            .gap(px(12.))
-            .rounded_t(radius)
-            .bg(rgb(0x282b32))
-            .child(controls)
-            .child(self.terminal_tabs(h, cx))
-            .child(
-                row()
-                    .flex_shrink_0()
-                    .gap(px(3.))
-                    .child(tool("new-tab", "M12 5v14 M5 12h14", "새 탭  ⌘T").on_click(
-                        cx.listener(|this, _, w, cx| this.prompt(Action::Console(None), w, cx)),
-                    ))
-                    .child(
-                        tool(
-                            "clear-output",
-                            "M4 6h16 M4 11h11 M4 16h6 M15 15l5 5 M20 15l-5 5",
-                            "화면 지우기  ⌘K",
+        let toolbar =
+            row()
+                .h(px(49.))
+                .bg(rgb(BAR))
+                .border_b_1()
+                .border_color(rgb(0x323337))
+                .flex_shrink_0()
+                .px(px(12.))
+                .gap(px(7.))
+                .child(self.terminal_tabs(h, cx))
+                .child(tool("new-tab", "M12 5v14 M5 12h14", "새 탭  ⌘T").on_click(
+                    cx.listener(|this, _, w, cx| this.prompt(Action::Console(None), w, cx)),
+                ))
+                .child(
+                    row()
+                        .ml_auto()
+                        .flex_shrink_0()
+                        .gap(px(4.))
+                        .child(label("로컬 데모", 12., DIM).mr(px(10.)))
+                        .child(div().w(px(1.)).h(px(15.)).bg(rgb(0x414349)).mr(px(5.)))
+                        .child(
+                            row()
+                                .id("quick-input")
+                                .cursor_pointer()
+                                .gap(px(5.))
+                                .px(px(8.))
+                                .h(px(30.))
+                                .rounded(px(7.))
+                                .when(self.quick_menu.is_some(), |r| r.bg(rgb(0x344663)))
+                                .hover(|s| s.bg(rgb(HOVER)))
+                                .child(icon("M13 2L4 14h7l-1 8 10-13h-8z", OUTPUT, 15.))
+                                .child(label("빠른 입력", 13., 0xf0f1f5))
+                                .child(icon("M6 9l6 6 6-6", DIM, 13.))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    if !this.command.read(cx).composing() {
+                                        this.quick_menu = Some(0);
+                                        w.focus(&this.focus, cx);
+                                        cx.notify();
+                                    }
+                                })),
                         )
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            if let Some(shell) = this.shells.get_mut(this.tab) {
-                                shell.lines.clear();
-                            }
-                            w.focus(&this.command.read(cx).focus.clone(), cx);
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        tool(
-                            "terminal-size",
-                            if self.fullscreen {
-                                "M9 3v6H3 M15 3v6h6 M3 15h6v6 M21 15h-6v6"
-                            } else {
-                                "M3 9V3h6 M15 3h6v6 M3 15v6h6 M15 21h6v-6"
-                            },
-                            if self.fullscreen {
-                                "축소  Esc"
-                            } else {
-                                "전체 화면"
-                            },
+                        .child(
+                            tool(
+                                "clear-output",
+                                "M4 19l-2-2 12-13a2 2 0 0 1 3 0l4 4a2 2 0 0 1 0 3l-9 9H5z M7 12l7 7 M11 20h10",
+                                "화면 지우기  ⌘K",
+                            )
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                if let Some(shell) = this.shells.get_mut(this.tab) {
+                                    shell.lines.clear();
+                                }
+                                w.focus(&this.command.read(cx).focus.clone(), cx);
+                                cx.notify();
+                            })),
                         )
-                        .on_click(cx.listener(Self::toggle_terminal_size)),
-                    ),
-            );
+                        .child(
+                            tool(
+                                "terminal-size",
+                                if self.fullscreen {
+                                    "M9 3v6H3 M15 3v6h6 M3 15h6v6 M21 15h-6v6"
+                                } else {
+                                    "M3 9V3h6 M15 3h6v6 M3 15v6h6 M15 21h6v-6"
+                                },
+                                if self.fullscreen {
+                                    "축소  Esc"
+                                } else {
+                                    "전체 화면"
+                                },
+                            )
+                            .on_click(cx.listener(Self::toggle_terminal_size)),
+                        ),
+                );
         let body = col()
             .id("scrollback")
+            .bg(rgb(SURFACE))
             .track_scroll(&shell.scroll)
             .overflow_y_scroll()
             .flex_1()
             .min_h_0()
-            .px(px(22.))
-            .py(px(19.))
+            .px(px(24.))
+            .py(px(22.))
             .cursor_text()
             .font_family("Menlo")
-            .text_size(px(14.))
-            .line_height(px(22.))
+            .text_size(px(15.))
+            .line_height(px(24.))
             .text_color(rgb(OUTPUT))
             .on_click(
                 cx.listener(|this, _, w, cx| w.focus(&this.command.read(cx).focus.clone(), cx)),
             )
             .children(shell.lines.iter().enumerate().map(|(i, line)| {
                 match line {
-                    Line::Welcome => self.command_hints(h.docker, shell.container.is_some(), cx),
+                    Line::Welcome => label(
+                        if let Some(container) = shell.container {
+                            format!("{}  /  Docker  /  {container}", h.name)
+                        } else {
+                            format!("{}  ·  CPU {}코어  ·  RAM {} GiB", h.kind, h.cores, h.ram)
+                        },
+                        13.,
+                        0x9da2ae,
+                    )
+                    .flex_shrink_0()
+                    .truncate(),
                     Line::Command(cmd) => command_row(target, i > 0)
-                        .child(label(cmd.clone(), 14., 0xf2f4f8).flex_1().min_w_0()),
+                        .child(label(cmd.clone(), 15., 0xf2f4f8).flex_1().min_w_0()),
                     Line::Output(text) => div().flex_shrink_0().child(text.clone()),
                     Line::DockerHeader => docker_row("NAME", "STATUS", "PORTS", None),
                     Line::Container { name, status, port } => {
@@ -291,90 +331,121 @@ impl Dashboard {
                 command_row(target, !shell.lines.is_empty())
                     .child(div().flex_1().min_w_0().child(self.command.clone())),
             );
-        let footer = row()
-            .h(px(35.))
-            .px(px(17.))
-            .flex_shrink_0()
-            .border_t_1()
-            .border_color(rgb(0x2b3039))
-            .rounded_b(radius)
-            .bg(rgb(0x1b1e25))
-            .gap(px(9.))
-            .child(dot(0x89b4ff).flex_shrink_0())
-            .child(label("로컬 데모", 12., 0xc1ccde).flex_shrink_0())
-            .child(icon("M15 4L9 20", 0x687388, 13.).flex_shrink_0())
-            .child(label(h.name.clone(), 12., 0xbcc6d6).truncate())
-            .child(icon("M9 6l6 6-6 6", 0x788396, 13.).flex_shrink_0())
-            .child(
-                label(
-                    if let Some(name) = shell.container {
-                        format!("Docker · {name}")
-                    } else {
-                        h.kind.to_string()
-                    },
-                    12.,
-                    0xbcc6d6,
-                )
-                .truncate(),
-            )
-            .child(
-                row()
-                    .ml_auto()
-                    .gap(px(16.))
-                    .flex_shrink_0()
-                    .child(if self.shells.len() > 2 {
-                        shortcut("⌃Tab", "탭 전환")
-                    } else {
-                        shortcut("↑ ↓", "기록")
-                    })
-                    .child(shortcut("⌘K", "지우기"))
-                    .child(shortcut("⌘T", "새 탭")),
-            );
         col()
+            .relative()
             .flex_1()
             .min_h_0()
-            .rounded(radius)
-            .when(!self.fullscreen, |r| r.shadow_sm())
-            .overflow_hidden()
-            .bg(rgb(SURFACE))
-            .child(titlebar)
+            .child(toolbar)
             .child(body)
-            .child(footer)
+            .when_some(self.quick_menu, |r, index| {
+                r.child(self.command_menu(index, cx))
+            })
     }
 
-    fn command_hints(&self, docker: bool, inside: bool, cx: &Context<Self>) -> Div {
-        let commands = if inside {
-            ["help", "pwd", "ls -la", "env"]
-        } else if docker {
-            ["help", "docker ps -a", "df -h", "uptime"]
+    fn quick_commands(&self, cx: &Context<Self>) -> [(&'static str, &'static str); 4] {
+        let help = ("help", "명령어 목록");
+        if self.shells[self.tab].container.is_some() {
+            [
+                help,
+                ("pwd", "현재 경로"),
+                ("ls -la", "파일 목록"),
+                ("env", "환경 변수"),
+            ]
         } else {
-            ["help", "free -h", "df -h", "uptime"]
-        };
-        let field = self.command.read(cx);
-        let enabled = !field.composing()
-            && (field.text.is_empty() || commands.contains(&field.text.as_str()));
-        row()
-            .gap(px(8.))
-            .flex_shrink_0()
-            .mb(px(5.))
-            .child(label("빠른 입력", 12., 0x9ba7bc).mr(px(4.)))
-            .children(commands.into_iter().map(|cmd| {
-                label(cmd, 12., 0xc3d7fa)
-                    .id(cmd)
-                    .px(px(9.))
-                    .py(px(2.))
-                    .rounded(px(6.))
-                    .bg(rgb(0x242d3d))
-                    .when(!enabled, |r| r.opacity(0.55))
-                    .when(enabled, |r| {
-                        r.cursor_pointer()
-                            .hover(|s| s.bg(rgb(0x314666)))
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                this.command.update(cx, |f, c| f.set(cmd.to_owned(), c));
-                                w.focus(&this.command.read(cx).focus.clone(), cx);
-                            }))
-                    })
-            }))
+            let info = if self.monitor.read(cx).lab.current().docker {
+                ("docker ps -a", "컨테이너 목록")
+            } else {
+                ("free -h", "메모리 사용량")
+            };
+            [
+                help,
+                info,
+                ("df -h", "디스크 사용량"),
+                ("uptime", "가동 시간"),
+            ]
+        }
+    }
+
+    fn dismiss_quick_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.quick_menu = None;
+        w.focus(&self.command.read(cx).focus.clone(), cx);
+        cx.notify();
+    }
+
+    fn accepts_quick_command(&self, commands: &[(&str, &str)], cx: &Context<Self>) -> bool {
+        let input = self.command.read(cx);
+        !input.composing()
+            && (input.text.is_empty() || commands.iter().any(|(cmd, _)| *cmd == input.text))
+    }
+
+    fn insert_command(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let commands = self.quick_commands(cx);
+        if self.accepts_quick_command(&commands, cx) {
+            self.command
+                .update(cx, |input, cx| input.set(commands[index].0.into(), cx));
+            self.shells[self.tab].scroll.scroll_to_bottom();
+        }
+        self.dismiss_quick_menu(w, cx);
+    }
+
+    fn command_menu(&self, selected: usize, cx: &Context<Self>) -> Div {
+        let commands = self.quick_commands(cx);
+        let enabled = self.accepts_quick_command(&commands, cx);
+        let menu = col()
+            .absolute()
+            .right(px(76.))
+            .top(px(45.))
+            .w(px(260.))
+            .occlude()
+            .bg(rgb(0x282a30))
+            .border_1()
+            .border_color(rgb(0x414349))
+            .rounded(px(11.))
+            .shadow_lg()
+            .p(px(5.))
+            .when(!enabled, |r| {
+                r.child(label("작성 중인 명령을 먼저 지워 주세요.", 12., DIM).p(px(9.)))
+            })
+            .children(
+                commands
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (cmd, description))| {
+                        row()
+                            .id(("quick-command", i))
+                            .h(px(35.))
+                            .px(px(10.))
+                            .rounded(px(6.))
+                            .child(label(cmd, 13., 0xf0f1f5).font_family("Menlo"))
+                            .child(label(description, 12., DIM).ml_auto())
+                            .when(!enabled, |r| r.opacity(0.55))
+                            .when(enabled, |r| {
+                                r.cursor_pointer()
+                                    .when(i == selected, |r| r.bg(rgb(0x344663)))
+                                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                        if this.quick_menu != Some(i) {
+                                            this.quick_menu = Some(i);
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.insert_command(i, w, cx)
+                                    }))
+                            })
+                    }),
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .child(
+                div()
+                    .id("dismiss-menu")
+                    .absolute()
+                    .inset_0()
+                    .on_click(cx.listener(|this, _, w, cx| this.dismiss_quick_menu(w, cx))),
+            )
+            .child(menu)
     }
 
     fn toggle_terminal_size(&mut self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -388,15 +459,19 @@ impl Dashboard {
             .id("tabs")
             .track_scroll(&self.tabs_scroll)
             .overflow_x_scroll()
-            .flex_1()
+            .flex_initial()
             .min_w_0()
-            .gap(px(3.))
-            .h_full()
-            .pt(px(7.))
+            .gap(px(4.))
+            .h(px(34.))
             .children(self.shells.iter().enumerate().map(|(i, s)| {
                 let on = self.tab == i;
-                let color = if on { 0xf1f4fa } else { 0xb5bdcb };
-                let title: SharedString = s.container.unwrap_or(&h.name).to_owned().into();
+                let color = if on { 0xfafaff } else { 0xc2c6ce };
+                let title = s.container.unwrap_or(&h.name).to_owned();
+                let location: SharedString = match s.container {
+                    Some(name) => format!("{}  ›  Docker  ›  {name}", h.name),
+                    None => format!("{}  ·  {}", h.name, h.kind),
+                }
+                .into();
                 let duplicate = self.shells[..i]
                     .iter()
                     .filter(|other| other.container == s.container)
@@ -405,16 +480,16 @@ impl Dashboard {
                     .id(("shell", i))
                     .group("terminal-tab")
                     .cursor_pointer()
-                    .gap(px(9.))
-                    .flex_1()
-                    .min_w(px(153.))
-                    .max_w(px(216.))
+                    .gap(px(7.))
+                    .flex_initial()
+                    .min_w(px(128.))
+                    .max_w(px(220.))
                     .h_full()
-                    .pl(px(14.))
-                    .pr(px(8.))
-                    .rounded_t(px(9.))
-                    .when(on, |r| r.bg(rgb(SURFACE)))
-                    .when(!on, |r| r.hover(|r| r.bg(rgb(0x333841))))
+                    .pl(px(11.))
+                    .pr(px(6.))
+                    .rounded(px(8.))
+                    .when(on, |r| r.bg(rgb(0x3a3c42)))
+                    .when(!on, |r| r.hover(|r| r.bg(rgb(HOVER))))
                     .child(
                         icon(
                             if s.container.is_some() {
@@ -422,53 +497,49 @@ impl Dashboard {
                             } else {
                                 "M4 5l7 7-7 7 M12 18h8"
                             },
-                            if on { 0x8db9ff } else { color },
+                            if on { ACCENT } else { DIM },
                             16.,
                         )
                         .flex_shrink_0(),
                     )
                     .child(
-                        label(title.clone(), 13., color)
+                        label(title, 13., color)
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
                             .id(("shell-title", i))
-                            .tooltip(move |_, cx| cx.new(|_| ToolLabel(title.clone())).into()),
+                            .tooltip(move |_, cx| cx.new(|_| ToolLabel(location.clone())).into()),
                     )
                     .when(duplicate > 0, |r| {
-                        r.child(
-                            label(format!("({})", duplicate + 1), 12., 0xb5bdcb).flex_shrink_0(),
-                        )
+                        r.child(label(format!("({})", duplicate + 1), 12., DIM).flex_shrink_0())
                     })
-                    .when(self.shells.len() > 1, |r| {
-                        r.child(
-                            row()
-                                .id(("close-shell", i))
-                                .ml_auto()
-                                .justify_center()
-                                .size(px(21.))
-                                .flex_shrink_0()
-                                .rounded(px(5.))
-                                .when(!on, |b| {
-                                    b.opacity(0.).group_hover("terminal-tab", |s| s.opacity(1.))
-                                })
-                                .hover(|s| s.bg(rgb(0x424852)))
-                                .child(icon("M6 6l12 12 M18 6L6 18", color, 14.))
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    cx.stop_propagation();
-                                    if this.tab == i {
-                                        this.close_tab(w, cx);
-                                    } else {
-                                        this.shells.remove(i);
-                                        if i < this.tab {
-                                            this.tab -= 1;
-                                        }
-                                        this.tabs_scroll.scroll_to_item(this.tab);
-                                        w.focus(&this.command.read(cx).focus.clone(), cx);
-                                        cx.notify();
+                    .child(
+                        row()
+                            .id(("close-shell", i))
+                            .ml_auto()
+                            .justify_center()
+                            .size(px(21.))
+                            .flex_shrink_0()
+                            .rounded(px(5.))
+                            .when(!on, |b| {
+                                b.opacity(0.).group_hover("terminal-tab", |s| s.opacity(1.))
+                            })
+                            .hover(|s| s.bg(rgb(0x4d5058)))
+                            .child(icon("M6 6l12 12 M18 6L6 18", color, 14.))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                cx.stop_propagation();
+                                if this.tab == i {
+                                    this.close_tab(w, cx);
+                                } else {
+                                    this.shells.remove(i);
+                                    if i < this.tab {
+                                        this.tab -= 1;
                                     }
-                                })),
-                        )
-                    })
+                                    this.tabs_scroll.scroll_to_item(this.tab);
+                                    w.focus(&this.command.read(cx).focus.clone(), cx);
+                                    cx.notify();
+                                }
+                            })),
+                    )
                     .on_click(cx.listener(move |this, _, w, cx| this.select_tab(i, w, cx)))
             }))
     }
@@ -478,17 +549,15 @@ fn command_row(target: &str, spaced: bool) -> Div {
     row()
         .items_start()
         .flex_shrink_0()
-        .gap(px(9.))
+        .gap(px(8.))
         .when(spaced, |r| r.mt(px(12.)))
         .child(
-            label(target.to_string(), 14., 0x74dbc1)
+            label(format!("demo@{target}"), 15., ACCENT)
                 .max_w(relative(0.4))
                 .flex_shrink_0()
-                .font_weight(FontWeight::SEMIBOLD)
                 .truncate(),
         )
-        .child(label("~", 14., 0xbba6ff))
-        .child(label("%", 14., 0xa8b5ca))
+        .child(label("~ %", 15., 0xb4bac6).flex_shrink_0())
 }
 
 fn docker_row(
@@ -506,16 +575,9 @@ fn docker_row(
     };
     row()
         .flex_shrink_0()
-        .child(label(name, 14., color).w(px(210.)))
-        .child(label(status, 14., state_color).w(px(126.)))
-        .child(label(port, 14., color))
-}
-
-fn shortcut(keys: &'static str, text: &'static str) -> Div {
-    row()
-        .gap(px(5.))
-        .child(label(keys, 12., 0xc4cede))
-        .child(label(text, 12., 0x99a5b9))
+        .child(label(name, 15., color).w(px(225.)))
+        .child(label(status, 15., state_color).w(px(126.)))
+        .child(label(port, 15., color))
 }
 
 struct ToolLabel(SharedString);
@@ -537,25 +599,9 @@ fn tool(id: &'static str, path: &'static str, title: &'static str) -> Stateful<D
         .cursor_pointer()
         .justify_center()
         .size(px(29.))
+        .flex_shrink_0()
         .rounded(px(7.))
-        .hover(|s| s.bg(rgb(0x414751)))
+        .hover(|s| s.bg(rgb(HOVER)))
         .tooltip(move |_, cx| cx.new(|_| ToolLabel(title.into())).into())
-        .child(icon(path, 0xcdd3de, 17.))
-}
-
-fn light(id: &'static str, color: u32, glyph: &'static str) -> Stateful<Div> {
-    row()
-        .id(id)
-        .size(px(13.))
-        .justify_center()
-        .rounded_full()
-        .cursor_pointer()
-        .bg(rgb(color))
-        .child(
-            label(glyph, 11., 0x302521)
-                .line_height(px(12.))
-                .font_weight(FontWeight::BOLD)
-                .opacity(0.)
-                .group_hover("lights", |s| s.opacity(0.8)),
-        )
+        .child(icon(path, OUTPUT, 17.))
 }

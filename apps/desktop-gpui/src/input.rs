@@ -243,7 +243,7 @@ impl Render for Input {
         let focused = self.focus.is_focused(w);
         div()
             .w_full()
-            .h(px(if self.terminal { 22. } else { 32. }))
+            .h(px(if self.terminal { 24. } else { 32. }))
             .min_w_0()
             .flex_shrink_0()
             .overflow_hidden()
@@ -312,7 +312,7 @@ impl Render for Input {
                         };
                         let line = w.text_system().shape_line(
                             text.to_owned().into(),
-                            px(if field.terminal { 14. } else { 13. }),
+                            px(if field.terminal { 15. } else { 13. }),
                             &[run],
                             None,
                         );
@@ -322,7 +322,7 @@ impl Render for Input {
                             && field.selection.is_empty()
                             && field.selection.end == field.text.len();
                         let caret = px(if block {
-                            8.
+                            9.
                         } else if field.terminal {
                             2.
                         } else {

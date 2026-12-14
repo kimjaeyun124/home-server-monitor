@@ -120,6 +120,7 @@ pub struct Dashboard {
     shells: Vec<Shell>,
     tabs_scroll: gpui::ScrollHandle,
     command: Entity<Input>,
+    quick_menu: Option<usize>,
     tab: usize,
     fullscreen: bool,
     notice: String,
@@ -172,6 +173,7 @@ impl Dashboard {
             shells: vec![],
             tabs_scroll: gpui::ScrollHandle::new(),
             command: Input::new(cx, "", "", true),
+            quick_menu: None,
             tab: 0,
             fullscreen: false,
             notice: String::new(),
@@ -183,6 +185,7 @@ impl Dashboard {
         self.page = page;
         self.form = None;
         self.fullscreen = false;
+        self.quick_menu = None;
         self.notice.clear();
         self.selected = None;
         self.chart.reset();
@@ -993,13 +996,18 @@ impl Render for Dashboard {
                 !matches!(self.page, Page::Terminal | Page::Proxmox | Page::Chat),
                 |r| r.child(self.act("ssh", "터미널", Action::Console(None), cx)),
             );
+        let terminal = self.page == Page::Terminal;
         let mut body = col()
             .size_full()
-            .p(px(if self.fullscreen { 0. } else { 18. }))
-            .gap(px(12.));
+            .when(!terminal, |r| r.p(px(18.)).gap(px(12.)));
         if !self.fullscreen {
             if narrow {
-                body = body.child(self.navigation(true, cx));
+                body = body.child(self.navigation(true, cx).when(terminal, |r| {
+                    r.px(px(16.))
+                        .py(px(8.))
+                        .border_b_1()
+                        .border_color(rgb(LINE))
+                }));
             }
             if self.page == Page::Chat {
                 body = body.child(
@@ -1025,6 +1033,7 @@ impl Render for Dashboard {
                 body =
                     body.child(
                         row()
+                            .when(terminal, |r| r.mx(px(14.)).mt(px(8.)))
                             .px(px(12.))
                             .py(px(7.))
                             .rounded(px(8.))
