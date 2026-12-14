@@ -1159,3 +1159,28 @@ impl Render for Dashboard {
             .when_some(self.form.as_ref(), |r, d| r.child(self.dialog(d, cx)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxmox_navigation_requires_a_node_or_its_guest() {
+        let mut m = Monitor::demo();
+        for (id, show) in [
+            (1, false),
+            (2, false),
+            (3, true),
+            (101, true),
+            (103, true),
+            (4, true),
+            (1, false),
+        ] {
+            m.select(id).unwrap();
+            let host = m.lab.current();
+            assert_eq!(Page::Proxmox.available_for(host), show, "{}", host.name);
+            assert!(Page::Hosts.available_for(host));
+            assert!(Page::Deployments.available_for(host));
+        }
+    }
+}
