@@ -1,6 +1,18 @@
 use crate::chart::{CPU, Chart, MEMORY};
-use crate::monitor::{CONTAINERS, DISKS, Monitor, Sample, Status, running_count};
+use crate::monitor::{Monitor, Sample, Status, Timeline};
+use crate::{
+    input::Input,
+    lab::{Host, Operation, PVE},
+    shell::Shell,
+};
+#[path = "actions.rs"]
+mod actions;
+#[path = "console.rs"]
+mod console;
+#[path = "pages.rs"]
+mod pages;
 use crate::{Command, run_command};
+use actions::{Action, Dialog};
 use gpui::{
     ClickEvent, Div, Entity, FocusHandle, FontWeight, Image, ImageFormat, KeyDownEvent,
     MouseMoveEvent, SharedString, Stateful, Svg, Window, WindowAppearance, div, img, prelude::*,
@@ -60,7 +72,7 @@ fn card() -> Div {
         .rounded(px(13.))
         .flex_shrink_0()
 }
-fn button(id: &'static str, text: &'static str, active: bool) -> Stateful<Div> {
+fn button(id: impl Into<gpui::ElementId>, text: &'static str, active: bool) -> Stateful<Div> {
     let base = if active { BLUE_BG } else { 0xffffff };
     row()
         .id(id)
@@ -79,6 +91,12 @@ enum Page {
     Overview,
     Docker,
     Storage,
+    Hosts,
+    Proxmox,
+    Terminal,
+    Dns,
+    Activity,
+    Settings,
 }
 
 pub struct Dashboard {
@@ -89,7 +107,18 @@ pub struct Dashboard {
     range: usize,
     chart: Chart,
     selected: Option<usize>,
-    only_issues: bool,
+    filter: usize,
+    sort: usize,
+    search: Entity<Input>,
+    form: Option<Dialog>,
+    node: u32,
+    guest: Option<u32>,
+    clean_selection: Vec<&'static str>,
+    shells: Vec<Shell>,
+    command: Entity<Input>,
+    tab: usize,
+    fullscreen: bool,
+    notice: String,
 }
 
 impl Dashboard {
@@ -99,16 +128,24 @@ impl Dashboard {
         cx.observe_window_appearance(window, |_, _, cx| cx.notify())
             .detach();
         cx.observe(&monitor, |this, model, cx| {
+            let timeline = Timeline::new(this.range, model.read(cx).current().second);
             if this
                 .chart
                 .pinned
-                .is_some_and(|t| model.read(cx).current().second - t >= this.range as u64)
+                .is_some_and(|slot| timeline.last.saturating_sub(slot) >= timeline.count as u64)
             {
                 this.chart.reset();
             }
             cx.notify();
         })
         .detach();
+        let search = Input::new(cx, "이름 또는 이미지 검색", "", false);
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        let active = monitor.read(cx).lab.current();
+        let node = active
+            .parent
+            .unwrap_or(if active.kind == PVE { active.id } else { 3 });
+        let guest = active.parent.map(|_| active.id);
         Self {
             monitor,
             app_icon: Arc::new(Image::from_bytes(
@@ -120,54 +157,153 @@ impl Dashboard {
             range: 60,
             chart: Chart::default(),
             selected: None,
-            only_issues: false,
+            filter: 0,
+            sort: 0,
+            search,
+            form: None,
+            node,
+            guest,
+            clean_selection: vec![],
+            shells: vec![],
+            command: Input::new(cx, "", "", true),
+            tab: 0,
+            fullscreen: false,
+            notice: String::new(),
         }
     }
 
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
+        self.form = None;
+        self.fullscreen = false;
+        self.notice.clear();
         self.selected = None;
-        self.only_issues = false;
         self.chart.reset();
         cx.notify();
+    }
+
+    pub fn settings(&mut self, cx: &mut Context<Self>) {
+        self.navigate(Page::Settings, cx);
+    }
+    fn switch_to(&mut self, id: u32, cx: &mut Context<Self>) {
+        let result = self.monitor.update(cx, |m, c| {
+            m.select(id)?;
+            let h = m.lab.current();
+            if h.kind == PVE {
+                self.node = id;
+                self.guest = None;
+            }
+            if let Some(node) = h.parent {
+                self.node = node;
+                self.guest = Some(id);
+            }
+            m.lab.log(h.name.clone(), "서버 전환", None);
+            c.notify();
+            Ok::<_, &'static str>(())
+        });
+        if let Err(msg) = result {
+            self.notice = msg.into();
+            cx.notify();
+            return;
+        }
+        self.filter = 0;
+        self.clean_selection.clear();
+        self.search.update(cx, |s, c| s.set(String::new(), c));
+        self.command.update(cx, |s, c| s.set(String::new(), c));
+        self.shells.clear();
+        self.tab = 0;
+        self.navigate(Page::Overview, cx);
     }
 
     fn navigation(&self, narrow: bool, cx: &Context<Self>) -> Div {
         let links = [
             (Page::Overview, "개요", PULSE),
+            (
+                Page::Hosts,
+                "서버",
+                "M3 4h18v6H3z M3 14h18v6H3z M6 7h1M6 17h1",
+            ),
+            (
+                Page::Proxmox,
+                "Proxmox",
+                "M3 3h18v13H3z M12 16v5 M8 21h8 M7 7l3 3-3 3 M13 12h4",
+            ),
             (Page::Docker, "Docker", BOX),
+            (Page::Terminal, "터미널", "M4 5l7 7-7 7 M13 18h7"),
             (Page::Storage, "저장 공간", DRIVE),
+            (
+                Page::Dns,
+                "DNS",
+                "M2 12h20 M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20 M12 2c-6 5-6 15 0 20 6-5 6-15 0-20",
+            ),
+            (Page::Activity, "활동", TIMER),
+            (
+                Page::Settings,
+                "설정",
+                "M3 7h6 M13 7h8 M3 17h10 M17 17h4 M9 5h4v4H9z M13 15h4v4h-4z",
+            ),
         ];
         let group = if narrow { row() } else { col() };
         group
-            .gap(px(4.))
+            .flex_shrink_0()
+            .when(narrow, |el| el.flex_wrap())
+            .gap(px(3.))
             .children(links.into_iter().map(|(page, title, path)| {
                 let active = self.page == page;
                 let color = if active { CPU } else { 0x4b586c };
                 row()
                     .id(title)
-                    .gap(px(10.))
-                    .px(px(12.))
-                    .h(px(37.))
+                    .gap(px(if narrow { 4. } else { 10. }))
+                    .px(px(if narrow { 7. } else { 12. }))
+                    .h(px(34.))
                     .rounded(px(8.))
                     .cursor_pointer()
                     .when(active, |el| el.bg(rgb(0xe2ebff)))
                     .when(!active, |el| el.hover(|s| s.bg(rgb(0xeceff4))))
-                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(page, cx)))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if page == Page::Terminal && this.shells.is_empty() {
+                            this.prompt(Action::Console(None), w, cx);
+                        } else {
+                            this.navigate(page, cx);
+                            if page == Page::Terminal {
+                                w.focus(&this.command.read(cx).focus.clone(), cx);
+                            } else {
+                                w.focus(&this.focus, cx);
+                            }
+                        }
+                    }))
                     .child(icon(path, color, 17.))
                     .child(label(title, 13., color).font_weight(FontWeight::SEMIBOLD))
-                    .when(!narrow && page == Page::Docker, |el| {
-                        el.child(label(format!("{}", CONTAINERS.len()), 12., MUTED).ml_auto())
-                    })
+                    .when(
+                        !narrow
+                            && page == Page::Docker
+                            && self.monitor.read(cx).lab.current().docker,
+                        |el| {
+                            el.child(
+                                label(
+                                    format!(
+                                        "{}",
+                                        self.monitor.read(cx).lab.current().containers.len()
+                                    ),
+                                    12.,
+                                    MUTED,
+                                )
+                                .ml_auto(),
+                            )
+                        },
+                    )
             }))
     }
 
-    fn sidebar(&self, appearance: WindowAppearance, cx: &Context<Self>) -> Div {
+    fn sidebar(&self, appearance: WindowAppearance, cx: &Context<Self>) -> Stateful<Div> {
+        let h = self.monitor.read(cx).lab.current();
         let icon_bg = match appearance {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => 0x000000,
             WindowAppearance::Light | WindowAppearance::VibrantLight => 0xffffff,
         };
         col()
+            .id("sidebar")
+            .overflow_y_scroll()
             .w(px(197.))
             .flex_shrink_0()
             .h_full()
@@ -175,7 +311,7 @@ impl Dashboard {
             .border_r_1()
             .border_color(rgb(LINE))
             .p(px(15.))
-            .gap(px(22.))
+            .gap(px(16.))
             .child(
                 row()
                     .gap(px(9.))
@@ -199,13 +335,17 @@ impl Dashboard {
                     .child(label("서버", 11., MUTED).ml(px(9.)))
                     .child(
                         card()
+                            .id("server-picker")
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(rgb(CPU)))
+                            .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Hosts, cx)))
                             .p(px(12.))
                             .gap(px(4.))
                             .child(
                                 row()
                                     .gap(px(7.))
                                     .child(dot(GREEN))
-                                    .child(bold("G10", 15.))
+                                    .child(bold(h.name.clone(), 15.).truncate().flex_1())
                                     .child(
                                         label("데모", 11., CPU)
                                             .ml_auto()
@@ -215,7 +355,7 @@ impl Dashboard {
                                             .rounded(px(4.)),
                                     ),
                             )
-                            .child(label("Ubuntu 24.04 LTS", 12., MUTED)),
+                            .child(label(format!("{}  ›", h.kind), 12., MUTED)),
                     ),
             )
             .child(self.navigation(false, cx))
@@ -229,9 +369,15 @@ impl Dashboard {
             )
     }
 
-    fn metrics(&self, s: Sample) -> Div {
+    fn metrics(&self, s: Sample, h: &Host) -> Div {
         let cards = [
-            ("CPU", CHIP, CPU, format!("{:.1}%", s.cpu), "8코어".into()),
+            (
+                "CPU",
+                CHIP,
+                CPU,
+                format!("{:.1}%", s.cpu),
+                format!("{}코어", h.cores),
+            ),
             (
                 "CPU 온도",
                 TEMP,
@@ -244,7 +390,11 @@ impl Dashboard {
                 MEMORY_ICON,
                 MEMORY,
                 format!("{:.0}%", s.ram_percent()),
-                format!("{:.1} / 16 GB", s.ram),
+                format!(
+                    "{:.1} / {} GiB",
+                    s.ram_percent() * h.ram as f32 / 100.,
+                    h.ram
+                ),
             ),
             (
                 "네트워크",
@@ -274,15 +424,22 @@ impl Dashboard {
     }
 
     fn graph(&self, model: &Monitor, cx: &Context<Self>) -> Div {
-        let ranges = [(60, "1분"), (300, "5분")];
-        let now = model.current().second;
+        let ranges = [
+            (60, "1분"),
+            (300, "5분"),
+            (3600, "1시간"),
+            (21600, "6시간"),
+            (86400, "24시간"),
+        ];
+        let timeline = Timeline::new(self.range, model.current().second);
         let pinned = self.chart.pinned.is_some();
         card()
             .p(px(17.))
             .gap(px(12.))
             .child(
                 row()
-                    .gap(px(14.))
+                    .gap(px(10.))
+                    .flex_wrap()
                     .child(bold("리소스 사용 추이", 15.))
                     .child(
                         row()
@@ -309,13 +466,13 @@ impl Dashboard {
                                 )))
                             })
                             .children(ranges.into_iter().map(|(len, text)| {
-                                button(text, text, self.range == len).on_click(cx.listener(
-                                    move |this, _, _, cx| {
+                                button(text, text, self.range == len).px(px(8.)).on_click(
+                                    cx.listener(move |this, _, _, cx| {
                                         this.range = len;
                                         this.chart.reset();
                                         cx.notify();
-                                    },
-                                ))
+                                    }),
+                                )
                             })),
                     ),
             )
@@ -339,8 +496,8 @@ impl Dashboard {
                             .flex_1()
                             .h_full()
                             .cursor(gpui::CursorStyle::Crosshair)
-                            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
-                                if this.chart.move_to(e.position.x, this.range) {
+                            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+                                if this.chart.move_to(e.position.x, timeline.count) {
                                     cx.notify();
                                 }
                             }))
@@ -351,17 +508,29 @@ impl Dashboard {
                                 }
                             }))
                             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                                this.chart.toggle_pin(e.position().x, this.range, now);
+                                this.chart.toggle_pin(
+                                    e.position().x,
+                                    timeline.count,
+                                    timeline.last,
+                                );
                                 cx.notify();
                             }))
-                            .child(self.chart.draw(model, self.range)),
+                            .child(self.chart.draw(model, timeline)),
                     ),
             )
             .child(
                 row()
                     .ml(px(46.))
                     .justify_between()
-                    .child(label(format!("{}분 전", self.range / 60), 11., MUTED))
+                    .child(label(
+                        if self.range >= 3600 {
+                            format!("{}시간 전", self.range / 3600)
+                        } else {
+                            format!("{}분 전", self.range / 60)
+                        },
+                        11.,
+                        MUTED,
+                    ))
                     .child(label(
                         if pinned {
                             "클릭하여 고정 해제"
@@ -371,18 +540,30 @@ impl Dashboard {
                         11.,
                         MUTED,
                     ))
-                    .child(label("현재", 11., MUTED)),
+                    .child(label(
+                        if timeline.step == 1 {
+                            "현재".into()
+                        } else {
+                            format!("{}초 간격 · 모의 표본", timeline.step)
+                        },
+                        11.,
+                        MUTED,
+                    )),
             )
     }
 
-    fn storage(&self) -> Div {
+    fn storage(&self, m: &Monitor) -> Div {
         card()
             .p(px(17.))
             .gap(px(13.))
             .child(bold("저장 공간", 15.))
-            .child(row().gap(px(28.)).children(DISKS.iter().map(|disk| {
+            .child(row().gap(px(28.)).children(m.disks().iter().map(|disk| {
                 let percent = disk.used as f32 / disk.total as f32;
-                let color = if percent >= 0.85 { ORANGE } else { CPU };
+                let color = if percent >= m.disk_alert as f32 / 100. {
+                    ORANGE
+                } else {
+                    CPU
+                };
                 col()
                     .flex_1()
                     .gap(px(7.))
@@ -425,18 +606,47 @@ impl Dashboard {
     }
 
     fn docker(&self, sample: Sample, cx: &Context<Self>) -> Div {
+        let host = self.monitor.read(cx).lab.current();
         let overview = self.page == Page::Overview;
-        let count = CONTAINERS.len();
-        let filter = if self.only_issues {
-            "전체 표시"
-        } else {
-            "실행 중 제외"
-        };
-        let rows = CONTAINERS
+        if !host.docker {
+            return card().p(px(18.)).child(label("이 대상에는 Docker가 설치되어 있지 않습니다. 서버 또는 게스트 편집에서 변경하세요.",13.,MUTED));
+        }
+        let count = host.containers.len();
+        let query = self.search.read(cx).text.to_lowercase();
+        let mut rows: Vec<_> = host
+            .containers
             .iter()
             .enumerate()
-            .filter(|(_, c)| !self.only_issues || c.status != Status::Running)
-            .take(if overview { 3 } else { count });
+            .filter(|(_, c)| {
+                overview
+                    || ((match self.filter {
+                        1 => c.status == Status::Running,
+                        2 => c.status == Status::Stopped,
+                        3 => c.status == Status::Restarting,
+                        _ => true,
+                    }) && (query.is_empty()
+                        || c.name.contains(&query)
+                        || c.image.to_lowercase().contains(&query)))
+            })
+            .collect();
+        if overview {
+            rows.sort_by_key(|(_, c)| c.status == Status::Running);
+            rows.truncate(3);
+        } else {
+            match self.sort {
+                1 => rows.sort_by(|a, b| b.1.cpu(sample).total_cmp(&a.1.cpu(sample))),
+                2 => rows.sort_by_key(|(_, c)| {
+                    std::cmp::Reverse(if c.status == Status::Running {
+                        c.memory_mib
+                    } else {
+                        0
+                    })
+                }),
+                3 => rows.sort_by_key(|(_, c)| c.name),
+                _ => {}
+            }
+        }
+        let empty = rows.is_empty();
         card()
             .px(px(17.))
             .pt(px(11.))
@@ -447,27 +657,58 @@ impl Dashboard {
                     .mb(px(10.))
                     .child(bold("Docker 컨테이너", 15.))
                     .child(label(
-                        format!("{}개 중 {}개 실행 중", count, running_count()),
+                        format!("{}개 중 {}개 실행 중", count, host.running_count()),
                         12.,
                         MUTED,
                     ))
-                    .child(
-                        button(
-                            "docker-filter",
-                            if overview { "전체 보기" } else { filter },
-                            self.only_issues,
+                    .when(overview, |el| {
+                        el.child(
+                            button("docker-filter", "전체 보기", true)
+                                .ml_auto()
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.navigate(Page::Docker, cx)),
+                                ),
                         )
-                        .ml_auto()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if overview {
-                                this.navigate(Page::Docker, cx);
-                            } else {
-                                this.only_issues = !this.only_issues;
-                                cx.notify();
-                            }
-                        })),
-                    ),
+                    })
+                    .when(!overview, |el| {
+                        el.child(div().ml_auto().w(px(230.)).child(self.search.clone()))
+                    }),
             )
+            .when(!overview, |el| {
+                el.child(
+                    row()
+                        .mb(px(9.))
+                        .gap(px(3.))
+                        .flex_wrap()
+                        .children(
+                            ["전체", "실행 중", "정지", "재시작 중"]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, t)| {
+                                    button(("filter", i), t, self.filter == i).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.filter = i;
+                                            cx.notify();
+                                        }),
+                                    )
+                                }),
+                        )
+                        .child(label("정렬", 12., MUTED).ml_auto())
+                        .children(
+                            ["기본", "CPU", "메모리", "이름"]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, t)| {
+                                    button(("sort", i), t, self.sort == i).on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.sort = i;
+                                            cx.notify();
+                                        },
+                                    ))
+                                }),
+                        ),
+                )
+            })
             .child(
                 row()
                     .h(px(30.))
@@ -485,7 +726,10 @@ impl Dashboard {
                             .mr(px(26.)),
                     ),
             )
-            .children(rows.map(|(i, c)| {
+            .when(empty, |el| {
+                el.child(label("표시할 컨테이너가 없습니다.", 13., MUTED).my(px(18.)))
+            })
+            .children(rows.into_iter().map(|(i, c)| {
                 let color = match c.status {
                     Status::Restarting => ORANGE,
                     Status::Running => GREEN,
@@ -500,7 +744,8 @@ impl Dashboard {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(0xf4f7fd)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        w.focus(&this.focus, cx);
                         this.selected = Some(i);
                         cx.notify();
                     }))
@@ -524,7 +769,10 @@ impl Dashboard {
     }
 
     fn drawer(&self, index: usize, sample: Sample, cx: &Context<Self>) -> Div {
-        let c = &CONTAINERS[index];
+        let h = self.monitor.read(cx).lab.current();
+        let Some(c) = h.containers.get(index) else {
+            return div();
+        };
         let (cpu, ram) = usage(c, sample);
         let fields = [
             ("상태", c.status.label().to_string()),
@@ -546,6 +794,8 @@ impl Dashboard {
             )))
             .child(
                 col()
+                    .id("details")
+                    .overflow_y_scroll()
                     .w(px(390.))
                     .h_full()
                     .bg(rgb(0xffffff))
@@ -575,6 +825,7 @@ impl Dashboard {
                             .child(icon(BOX, CPU, 22.))
                             .child(bold(c.name, 21.)),
                     )
+                    .child(label(format!("{} · {}", h.name, h.address), 12., MUTED).truncate())
                     .children(fields.into_iter().map(|(name, value)| {
                         row()
                             .border_b_1()
@@ -582,8 +833,65 @@ impl Dashboard {
                             .h(px(39.))
                             .justify_between()
                             .child(label(name, 13., MUTED))
-                            .child(label(value, 13., INK))
-                    })),
+                            .child(label(value, 13., INK).max_w(px(250.)).truncate())
+                    }))
+                    .child(
+                        row()
+                            .gap(px(6.))
+                            .flex_wrap()
+                            .children(
+                                [
+                                    Operation::Start,
+                                    Operation::Stop,
+                                    Operation::Restart,
+                                    Operation::Delete,
+                                ]
+                                .into_iter()
+                                .filter(|op| {
+                                    op.available(c.status)
+                                        && (*op != Operation::Delete || h.cleanup)
+                                })
+                                .map(|op| {
+                                    self.act(
+                                        op.title(),
+                                        op.title(),
+                                        Action::Container(c.name, op),
+                                        cx,
+                                    )
+                                }),
+                            )
+                            .when(c.status == Status::Running, |r| {
+                                r.child(self.act(
+                                    "open-shell",
+                                    "터미널",
+                                    Action::Console(Some(c.name)),
+                                    cx,
+                                ))
+                            }),
+                    )
+                    .child(label(
+                        if h.cleanup {
+                            "정지된 컨테이너만 삭제할 수 있습니다."
+                        } else {
+                            "삭제하려면 설정에서 이 대상의 Docker 정리를 허용하세요."
+                        },
+                        12.,
+                        MUTED,
+                    ))
+                    .child(bold("최근 상태", 13.))
+                    .child(label(
+                        format!("{} · {}", c.name, c.status.label()),
+                        12.,
+                        MUTED,
+                    ))
+                    .children(
+                        self.monitor
+                            .read(cx)
+                            .lab
+                            .logs(c.name)
+                            .take(5)
+                            .map(|e| label(format!("{} · {}", e.age(), e.detail), 12., MUTED)),
+                    ),
             )
     }
 }
@@ -601,29 +909,50 @@ fn usage(c: &crate::monitor::Container, sample: Sample) -> (String, String) {
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let model = self.monitor.read(cx);
-        let s = model.current();
-        let paused = model.paused;
+        let m = self.monitor.read(cx);
+        let h = m.lab.current();
+        let s = m.current();
         let narrow = window.viewport_size().width < px(970.);
         let title = match self.page {
             Page::Overview => "개요",
+            Page::Hosts => "서버",
             Page::Docker => "Docker",
             Page::Storage => "저장 공간",
+            Page::Terminal => "터미널",
+            Page::Proxmox => "Proxmox",
+            Page::Dns => "도메인 · DNS",
+            Page::Activity => "활동과 알림",
+            Page::Settings => "설정",
         };
         let header = row()
-            .gap(px(11.))
-            .h(px(44.))
+            .gap(px(10.))
+            .h(px(39.))
             .flex_shrink_0()
             .child(bold(title, 21.))
-            .when(narrow, |el| el.child(label("G10 · 데모", 12., MUTED)))
+            .child(
+                label(
+                    format!(
+                        "{}  ·  데모",
+                        if self.page == Page::Proxmox {
+                            "home-cluster"
+                        } else {
+                            &h.name
+                        }
+                    ),
+                    12.,
+                    MUTED,
+                )
+                .truncate()
+                .max_w(px(175.)),
+            )
             .child(
                 row()
                     .ml_auto()
                     .gap(px(6.))
                     .child(icon(TIMER, MUTED, 15.))
                     .child(label(
-                        if paused {
-                            "갱신 정지됨"
+                        if m.paused {
+                            "정지됨"
                         } else {
                             "1초마다 갱신"
                         },
@@ -634,36 +963,79 @@ impl Render for Dashboard {
             .child(
                 button(
                     "toggle-pause",
-                    if paused {
+                    if m.paused {
                         "갱신 재개"
                     } else {
                         "일시 정지"
                     },
-                    paused,
+                    m.paused,
                 )
                 .border_1()
                 .border_color(rgb(LINE))
                 .on_click(|_, _, cx| run_command(Command::Pause, cx)),
-            );
-
+            )
+            .when(!matches!(self.page, Page::Terminal | Page::Proxmox), |r| {
+                r.child(self.act("ssh", "터미널", Action::Console(None), cx))
+            });
         let mut body = col()
-            .id(("body", self.page as usize))
             .size_full()
-            .overflow_y_scroll()
-            .p(px(20.))
-            .pt(px(10.))
-            .gap(px(14.))
-            .when(narrow, |el| el.child(self.navigation(true, cx)))
-            .child(header);
-        body = match self.page {
-            Page::Overview => body
-                .child(self.metrics(s))
-                .child(self.graph(model, cx))
-                .child(self.storage())
-                .child(self.docker(s, cx)),
-            Page::Docker => body.child(self.docker(s, cx)),
-            Page::Storage => body.child(self.storage()),
-        };
+            .p(px(if self.fullscreen { 0. } else { 18. }))
+            .gap(px(12.));
+        if !self.fullscreen {
+            if narrow {
+                body = body.child(self.navigation(true, cx));
+            }
+            body = body.child(header);
+            if !self.notice.is_empty() {
+                body =
+                    body.child(
+                        row()
+                            .px(px(12.))
+                            .py(px(7.))
+                            .rounded(px(8.))
+                            .bg(rgb(BLUE_BG))
+                            .flex_shrink_0()
+                            .child(label(self.notice.clone(), 12., CPU).truncate())
+                            .child(button("clear-msg", "닫기", true).ml_auto().on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.notice.clear();
+                                    cx.notify();
+                                }),
+                            )),
+                    );
+            }
+        }
+        if self.page == Page::Terminal {
+            body = body.child(self.terminal(h, cx));
+        } else {
+            let mut scroll = col()
+                .id(("body", self.page as usize))
+                .overflow_y_scroll()
+                .flex_1()
+                .min_h_0()
+                .gap(px(14.))
+                .pb(px(5.));
+            scroll = match self.page {
+                Page::Overview => scroll
+                    .child(self.metrics(s, h))
+                    .child(self.graph(m, cx))
+                    .child(self.storage(m))
+                    .child(self.docker(s, cx)),
+                Page::Hosts => scroll.child(self.hosts(m, cx)),
+                Page::Proxmox => scroll.child(self.proxmox(m, cx)),
+                Page::Docker => scroll
+                    .child(self.docker(s, cx))
+                    .when(h.docker, |r| r.child(self.cleanup_page(h, cx))),
+                Page::Storage => scroll
+                    .child(self.storage(m))
+                    .when(h.docker, |r| r.child(self.cleanup_page(h, cx))),
+                Page::Dns => scroll.child(self.dns_page(m, cx)),
+                Page::Activity => scroll.child(self.activity(m)),
+                Page::Settings => scroll.child(self.preferences(m, cx)),
+                Page::Terminal => unreachable!(),
+            };
+            body = body.child(scroll);
+        }
         row()
             .relative()
             .size_full()
@@ -671,17 +1043,23 @@ impl Render for Dashboard {
             .bg(rgb(0xfafbfd))
             .text_size(px(13.))
             .text_color(rgb(INK))
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" {
-                    this.selected = None;
-                    this.chart.reset();
+            .on_key_down(cx.listener(Self::handle_key))
+            .on_action(cx.listener(|this, _: &crate::Close, w, cx| {
+                if this.form.is_some() {
+                    this.cancel_dialog(w, cx);
+                } else if this.selected.take().is_some() {
                     cx.notify();
+                } else if this.page == Page::Terminal && !this.shells.is_empty() {
+                    this.close_tab(w, cx);
+                } else {
+                    cx.propagate();
                 }
             }))
-            .when(!narrow, |el| {
-                el.child(self.sidebar(window.appearance(), cx))
+            .when(!narrow && !self.fullscreen, |r| {
+                r.child(self.sidebar(window.appearance(), cx))
             })
             .child(div().flex_1().min_w_0().h_full().child(body))
-            .when_some(self.selected, |el, i| el.child(self.drawer(i, s, cx)))
+            .when_some(self.selected, |r, i| r.child(self.drawer(i, s, cx)))
+            .when_some(self.form.as_ref(), |r, d| r.child(self.dialog(d, cx)))
     }
 }

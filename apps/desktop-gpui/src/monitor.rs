@@ -1,5 +1,6 @@
-//! 서버 연결 없이 기존 Mac 데모와 같은 8개 컨테이너를 표시한다.
+//! 서버 없이 현재 선택한 대상의 측정값을 생성한다.
 //! 한 번의 갱신으로 메뉴 막대와 대시보드가 같은 표본을 사용한다.
+use crate::lab::{Lab, Result};
 use std::collections::VecDeque;
 
 pub const HISTORY: usize = 300;
@@ -16,8 +17,8 @@ pub struct Sample {
 }
 
 impl Sample {
-    fn demo(second: u64) -> Self {
-        let x = second as f32;
+    fn demo(second: u64, id: u32, elapsed: i64) -> Self {
+        let x = (elapsed + i64::from(id - 1) * 53) as f32;
         let burst = (x * 0.091).sin().max(0.0).powi(8);
         let cpu = 19.0 + 6.0 * (x * 0.16).sin() + 3.0 * (x * 0.77).cos() + 26.0 * burst;
         Self {
@@ -30,31 +31,98 @@ impl Sample {
         }
     }
 
+    fn for_host(second: u64, id: u32) -> Self {
+        Self::demo(second, id, second as i64)
+    }
     pub fn ram_percent(self) -> f32 {
         self.ram / RAM_GIB * 100.0
+    }
+}
+
+// 긴 범위는 현재 시각에 정렬한 고정 간격 표본만 생성한다.
+// 하루치 1초 표본을 보관하지 않고도 고정된 지점은 같은 값을 유지한다.
+#[derive(Clone, Copy)]
+pub struct Timeline {
+    pub last: u64,
+    pub count: usize,
+    pub step: u64,
+}
+
+impl Timeline {
+    const PREVIEW_SECONDS: u64 = 86_400;
+    pub fn new(seconds: usize, now: u64) -> Self {
+        let step = seconds.div_ceil(HISTORY) as u64;
+        let last = (now + Self::PREVIEW_SECONDS) / step;
+        Self {
+            last,
+            step,
+            count: seconds.min(HISTORY),
+        }
+    }
+    pub fn points(self, m: &Monitor) -> Vec<Sample> {
+        if self.step == 1 {
+            return m
+                .samples
+                .range(m.samples.len() - self.count..)
+                .copied()
+                .collect();
+        }
+        (self.last + 1 - self.count as u64..=self.last)
+            .map(|slot| {
+                let elapsed = (slot * self.step) as i64 - Self::PREVIEW_SECONDS as i64;
+                Sample::demo(slot * self.step, m.lab.active, elapsed)
+            })
+            .collect()
     }
 }
 
 pub struct Monitor {
     pub samples: VecDeque<Sample>,
     pub paused: bool,
+    pub lab: Lab,
+    pub indicators: [bool; 6],
+    pub show_names: bool,
+    pub interval: u64,
+    pub disk_alert: u32,
+    pub dns: crate::dns::Zone,
 }
 
 impl Monitor {
     pub fn demo() -> Self {
         Self {
-            samples: (0..HISTORY as u64).map(Sample::demo).collect(),
+            samples: (0..HISTORY as u64)
+                .map(|t| Sample::for_host(t, 1))
+                .collect(),
             paused: false,
+            lab: Lab::demo(),
+            indicators: [true, true, true, false, false, false],
+            show_names: false,
+            interval: 5,
+            disk_alert: 85,
+            dns: Default::default(),
         }
     }
 
+    pub fn select(&mut self, id: u32) -> Result<()> {
+        let target = self.lab.host(id)?;
+        if !target.running {
+            return Err("먼저 게스트를 시작하세요.");
+        }
+        if self.lab.active != id {
+            self.lab.active = id;
+            for point in &mut self.samples {
+                *point = Sample::for_host(point.second, id);
+            }
+        }
+        Ok(())
+    }
     pub fn current(&self) -> Sample {
         *self.samples.back().expect("데모 표본 초기화")
     }
 
     pub fn advance(&mut self) {
         if !self.paused {
-            let next = Sample::demo(self.current().second + 1);
+            let next = Sample::for_host(self.current().second + 1, self.lab.active);
             self.samples.pop_front();
             self.samples.push_back(next);
         }
@@ -78,18 +146,23 @@ impl Status {
     }
 }
 
+#[derive(Clone)]
 pub struct Container {
     pub name: &'static str,
     pub image: &'static str,
     pub port: &'static str,
     pub status: Status,
     pub memory_mib: u32,
-    share: f32,
+    pub share: f32,
 }
 
 impl Container {
     pub fn cpu(&self, sample: Sample) -> f32 {
-        self.share * sample.cpu / 23.0
+        if self.status == Status::Running {
+            self.share * sample.cpu / 23.0
+        } else {
+            0.0
+        }
     }
 }
 
@@ -160,13 +233,6 @@ pub const CONTAINERS: [Container; 8] = [
     },
 ];
 
-pub fn running_count() -> usize {
-    CONTAINERS
-        .iter()
-        .filter(|c| c.status == Status::Running)
-        .count()
-}
-
 pub struct Disk {
     pub name: &'static str,
     pub mount: &'static str,
@@ -188,6 +254,52 @@ pub const DISKS: [Disk; 2] = [
         total: 2000,
     },
 ];
+
+pub const METRIC_NAMES: [&str; 6] = ["CPU", "온도", "메모리", "수신", "디스크", "Docker"];
+impl Monitor {
+    pub fn disks(&self) -> [Disk; 2] {
+        let mut disks = DISKS;
+        disks[1].used = self.lab.current().used;
+        disks[1].total = self.lab.current().capacity;
+        disks
+    }
+    pub fn menu_title(&self) -> String {
+        let h = self.lab.current();
+        let s = self.current();
+        let mut items = Vec::new();
+        for (i, enabled) in self.indicators.iter().enumerate() {
+            if !enabled {
+                continue;
+            }
+            let value = match i {
+                0 => format!("{:.0}%", s.cpu),
+                1 => format!("{:.0}°", s.temperature),
+                2 => format!("{:.0}%", s.ram_percent()),
+                3 => format!("↓{:.1}M", s.rx),
+                4 => format!(
+                    "{}%",
+                    self.disks()
+                        .iter()
+                        .map(|d| d.used * 100 / d.total)
+                        .max()
+                        .unwrap_or(0)
+                ),
+                _ if h.docker => format!("{}/{}", h.running_count(), h.containers.len()),
+                _ => "—".into(),
+            };
+            items.push(if self.show_names {
+                format!("{} {value}", METRIC_NAMES[i])
+            } else {
+                value
+            });
+        }
+        format!(
+            "데모 {}{}",
+            if self.paused { "Ⅱ " } else { "" },
+            items.join(" · ")
+        )
+    }
+}
 
 #[cfg(test)]
 mod tests {

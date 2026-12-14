@@ -1,6 +1,6 @@
 use crate::{
     Close, Command, Session,
-    monitor::{CONTAINERS, DISKS, Monitor, RAM_GIB, Sample, Status, running_count},
+    monitor::{Monitor, Sample, Status},
     run_command,
 };
 use gpui::{
@@ -45,8 +45,8 @@ unsafe extern "C" {
 }
 
 fn panel_bounds(center: f32, bar: f32, visible: Bounds<Pixels>) -> Bounds<Pixels> {
-    let docker = 37. + (CONTAINERS.len() - running_count()) as f32 * ISSUE;
-    let height = HEADER + 4. * ROW + STORAGE + docker + 4. * ACTION + 21.;
+    let docker = 37. + 2. * ISSUE;
+    let height = HEADER + 4. * ROW + STORAGE + docker + 5. * ACTION + 21.;
     let x = (px(center - WIDTH * 0.5))
         .min(visible.right() - px(WIDTH + 6.))
         .max(visible.left() + px(6.));
@@ -192,8 +192,8 @@ fn metric(name: &'static str, value: String, monitor: &Monitor, get: fn(Sample) 
         .child(div().ml_auto().child(value))
 }
 
-fn disks() -> Div {
-    let usage = DISKS.map(|d| d.used as f32 / d.total as f32);
+fn disks(model: &Monitor) -> Div {
+    let usage = model.disks().map(|d| d.used as f32 / d.total as f32);
     let bars = div()
         .flex()
         .flex_col()
@@ -218,22 +218,54 @@ fn disks() -> Div {
         )
 }
 
-fn docker() -> Div {
+fn docker(model: &Monitor) -> Div {
+    let host = model.lab.current();
     div()
         .flex()
         .flex_col()
+        .h(px(37. + ISSUE * 2.))
+        .flex_shrink_0()
         .py(px(7.))
         .border_b_1()
         .border_color(rgba(DIVIDER))
-        .child(row().h(px(22.)).child(label("Docker")).child(format!(
-            "{}개 중 {}개 실행 중",
-            CONTAINERS.len(),
-            running_count()
-        )))
+        .child(
+            row()
+                .h(px(22.))
+                .child(label("Docker"))
+                .child(if host.docker {
+                    format!(
+                        "{}개 중 {}개 실행 중",
+                        host.containers.len(),
+                        host.running_count()
+                    )
+                } else {
+                    "미설치".into()
+                }),
+        )
+        .when(
+            !host.docker || host.running_count() == host.containers.len(),
+            |d| {
+                d.child(
+                    row()
+                        .h(px(ISSUE))
+                        .ml(px(LABEL))
+                        .opacity(0.72)
+                        .text_size(px(12.))
+                        .child(if !host.docker {
+                            "Docker가 없는 대상입니다."
+                        } else if host.containers.is_empty() {
+                            "등록된 컨테이너가 없습니다."
+                        } else {
+                            "모든 컨테이너가 실행 중입니다."
+                        }),
+                )
+            },
+        )
         .children(
-            CONTAINERS
+            host.containers
                 .iter()
-                .filter(|c| c.status != Status::Running)
+                .filter(|c| host.docker && c.status != Status::Running)
+                .take(2)
                 .map(|c| {
                     row()
                         .h(px(ISSUE))
@@ -276,6 +308,7 @@ impl Render for TrayPanel {
         let monitor = self.monitor.read(cx);
         let s = monitor.current();
         let paused = monitor.paused;
+        let host = monitor.lab.current();
         let dark = matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -283,7 +316,13 @@ impl Render for TrayPanel {
         let header = line(HEADER)
             .gap(px(7.))
             .child(marker(if paused { AMBER } else { GREEN }))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("G10"))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .max_w(px(145.))
+                    .truncate()
+                    .child(host.name.clone()),
+            )
             .child(div().opacity(0.7).child("데모"))
             .child(
                 div()
@@ -321,20 +360,25 @@ impl Render for TrayPanel {
             ))
             .child(metric(
                 "메모리",
-                format!("{:.1} / {RAM_GIB:.0} GB", s.ram),
+                format!(
+                    "{:.1} / {} GiB",
+                    s.ram_percent() * host.ram as f32 / 100.,
+                    host.ram
+                ),
                 monitor,
                 Sample::ram_percent,
             ))
-            .child(disks())
+            .child(disks(monitor))
             .child(
                 line(ROW)
                     .child(label("네트워크"))
                     .child(format!("↓ {:.1} MB/s", s.rx))
                     .child(div().ml_auto().child(format!("↑ {:.1} MB/s", s.tx))),
             )
-            .child(docker())
+            .child(docker(monitor))
             .child(div().h(px(5.)))
             .child(action("대시보드 열기", "⌘1", Command::Open))
+            .child(action("설정…", "⌘,", Command::Settings))
             .child(action("대시보드 닫기", "", Command::Close))
             .child(action(
                 if paused {

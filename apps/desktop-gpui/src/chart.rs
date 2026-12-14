@@ -1,4 +1,4 @@
-use crate::monitor::{Monitor, Sample};
+use crate::monitor::{Monitor, Sample, Timeline};
 use gpui::{Bounds, Div, PathBuilder, Pixels, Window, canvas, div, point, prelude::*, px, rgb};
 use std::{cell::Cell, rc::Rc};
 
@@ -50,19 +50,27 @@ impl Chart {
         (i < count).then_some(i)
     }
 
-    pub fn draw(&self, model: &Monitor, range: usize) -> Div {
-        let start = model.samples.len() - range;
-        let points: Vec<_> = model.samples.range(start..).copied().collect();
-        let selected = self.selection(points[0].second, range);
+    pub fn draw(&self, model: &Monitor, timeline: Timeline) -> Div {
+        let range = timeline.count;
+        let points = timeline.points(model);
+        let selected = self.selection(timeline.last + 1 - range as u64, range);
         let measured = self.bounds.clone();
         let mut graph = div().relative().size_full();
         if let Some(i) = selected {
             let s = points[i];
             let x = self.bounds.get().size.width * (i as f32 / (range - 1) as f32);
-            let left = (x - px(104.))
+            let left = (x - px(123.))
                 .max(px(0.))
-                .min((self.bounds.get().size.width - px(208.)).max(px(0.)));
-            let age = range - i - 1;
+                .min((self.bounds.get().size.width - px(246.)).max(px(0.)));
+            let seconds =
+                (range - i - 1) as u64 * timeline.step + model.current().second % timeline.step;
+            let age = if seconds >= 3600 {
+                format!("{}시간 {}분", seconds / 3600, seconds % 3600 / 60)
+            } else if seconds >= 60 {
+                format!("{}분 {}초", seconds / 60, seconds % 60)
+            } else {
+                format!("{seconds}초")
+            };
             let prefix = if self.pinned.is_some() {
                 "고정  "
             } else {
@@ -73,7 +81,7 @@ impl Chart {
                     .absolute()
                     .top(px(0.))
                     .left(left)
-                    .w(px(208.))
+                    .w(px(246.))
                     .h(px(26.))
                     .bg(rgb(0x26324a))
                     .rounded(px(6.))
@@ -83,7 +91,7 @@ impl Chart {
                     .text_color(rgb(0xffffff))
                     .text_size(px(11.))
                     .child(format!(
-                        "{prefix}{age}초 전    CPU {:.0}%    RAM {:.0}%",
+                        "{prefix}{age} 전    CPU {:.0}%    RAM {:.0}%",
                         s.cpu,
                         s.ram_percent()
                     )),

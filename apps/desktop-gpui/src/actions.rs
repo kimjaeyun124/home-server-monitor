@@ -1,0 +1,726 @@
+use super::*;
+use crate::lab::{Operation, Result, SYSTEMS};
+use gpui::App;
+
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Host(Option<u32>),
+    Guest(u32, Option<u32>),
+    Node(u32),
+    Power(u32, Operation),
+    Copy(u32, bool),
+    Restore(u32),
+    Forget(u32),
+    Container(&'static str, Operation),
+    Clean,
+    Zone,
+    Record(Option<usize>),
+    RemoveRecord(usize),
+    Open(u32, Page),
+    Console(Option<&'static str>),
+    Reset,
+}
+
+pub(super) struct Dialog {
+    target: u32,
+    action: Action,
+    title: String,
+    note: String,
+    pub(super) fields: Vec<(&'static str, Entity<Input>)>,
+    choices: Vec<(&'static str, Vec<&'static str>, usize)>,
+    error: &'static str,
+}
+
+impl Dialog {
+    fn field(&mut self, title: &'static str, value: impl ToString, cx: &mut App) {
+        self.fields
+            .push((title, Input::new(cx, title, &value.to_string(), false)));
+    }
+    fn choice(&mut self, title: &'static str, options: &[&'static str], selected: &str) {
+        self.choices.push((
+            title,
+            options.to_vec(),
+            options.iter().position(|s| *s == selected).unwrap_or(0),
+        ));
+    }
+    fn chosen(&self, i: usize) -> &'static str {
+        let (_, v, j) = &self.choices[i];
+        v[*j]
+    }
+    pub(super) fn next_field(&self, w: &mut Window, cx: &mut App) {
+        if self.fields.is_empty() {
+            return;
+        }
+        let i = self
+            .fields
+            .iter()
+            .position(|(_, f)| f.read(cx).focus.is_focused(w))
+            .map_or(0, |i| (i + 1) % self.fields.len());
+        w.focus(&self.fields[i].1.read(cx).focus.clone(), cx);
+    }
+    pub(super) fn composing(&self, cx: &App) -> bool {
+        self.fields.iter().any(|(_, f)| f.read(cx).composing())
+    }
+}
+
+impl Dashboard {
+    pub(super) fn act(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        title: &'static str,
+        action: Action,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        button(id, title, false)
+            .border_1()
+            .border_color(rgb(LINE))
+            .on_click(cx.listener(move |this, _, w, cx| this.prompt(action, w, cx)))
+    }
+    fn enter_target(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            Action::Console(container) => self.open_shell(container, w, cx),
+            Action::Open(id, page) => {
+                w.focus(&self.focus, cx);
+                if self.monitor.read(cx).lab.active != id {
+                    self.switch_to(id, cx);
+                    if self.monitor.read(cx).lab.active != id {
+                        return;
+                    }
+                }
+                if page == Page::Terminal {
+                    self.open_shell(None, w, cx);
+                } else {
+                    self.navigate(page, cx);
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    pub(super) fn prompt(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        use Action::*;
+        let model = self.monitor.clone();
+        let mut d = Dialog {
+            action,
+            target: model.read(cx).lab.active,
+            title: String::new(),
+            note: String::new(),
+            fields: vec![],
+            choices: vec![],
+            error: "",
+        };
+        let h = model.read(cx).lab.current().clone();
+        d.note = format!("{} · 데모에만 반영됩니다.", h.name);
+        match action {
+            Open(_, _) | Console(_) => {
+                let id = if let Open(id, _) = action { id } else { h.id };
+                let lab = &model.read(cx).lab;
+                let Ok(host) = lab.host(id) else {
+                    return;
+                };
+                if let Ok(false) = lab.via_tunnel(id) {
+                    self.enter_target(action, w, cx);
+                    return;
+                }
+                d.title = format!("{} · Tunnel 연결", host.name);
+                d.note =
+                    "모의 비밀번호 demo를 입력하세요. 실제 계정 정보를 입력하지 마세요.".into();
+                d.field("연습용 비밀번호 · demo", "", cx);
+            }
+            Host(id) => {
+                let old = id.and_then(|id| model.read(cx).lab.host(id).ok()).cloned();
+                d.title = if old.is_some() {
+                    "서버 편집"
+                } else {
+                    "서버 추가"
+                }
+                .into();
+                d.note = "연습용 이름과 주소를 사용하세요. 외부로 연결하지 않습니다.".into();
+                d.field("이름", old.as_ref().map_or("", |o| &o.name), cx);
+                d.field("주소 · 선택", old.as_ref().map_or("", |o| &o.address), cx);
+                d.choice(
+                    "유형",
+                    &SYSTEMS,
+                    old.as_ref().map_or(SYSTEMS[0], |o| o.kind),
+                );
+                d.choice(
+                    "연결",
+                    &["로컬", "Tailscale", "Cloudflare Tunnel"],
+                    old.as_ref().map_or("로컬", |o| o.connection),
+                );
+                d.choice(
+                    "Docker",
+                    &["설치", "미설치"],
+                    if old.as_ref().is_some_and(|o| !o.docker) {
+                        "미설치"
+                    } else {
+                        "설치"
+                    },
+                );
+            }
+            Guest(node, id) => {
+                let old = id.and_then(|id| model.read(cx).lab.host(id).ok()).cloned();
+                d.title = if old.is_some() {
+                    "게스트 편집"
+                } else {
+                    "VM · LXC 만들기"
+                }
+                .into();
+                let Ok(host) = model.read(cx).lab.host(node) else {
+                    return;
+                };
+                d.note = format!(
+                    "{} · 최대 {}코어 / {} GiB · 정지 상태로 구성합니다.",
+                    host.name, host.cores, host.ram
+                );
+                d.field("이름", old.as_ref().map_or("", |o| &o.name), cx);
+                d.field("CPU 코어", old.as_ref().map_or(2, |o| o.cores), cx);
+                d.field("메모리 GiB", old.as_ref().map_or(4, |o| o.ram), cx);
+                if old.is_none() {
+                    d.choice("게스트 유형", &["VM", "LXC"], "VM");
+                }
+                d.choice(
+                    "Docker",
+                    &["설치", "미설치"],
+                    if old.as_ref().is_some_and(|o| !o.docker) {
+                        "미설치"
+                    } else {
+                        "설치"
+                    },
+                );
+            }
+            Node(id) => {
+                let Ok(n) = model.read(cx).lab.host(id).cloned() else {
+                    return;
+                };
+                d.title = format!("{} · 노드 설정", n.name);
+                d.note = "네트워크 · 방화벽 · 스토리지 모의 설정".into();
+                d.field("브리지", n.bridge, cx);
+                d.field("주소", n.address, cx);
+                d.field("게이트웨이", n.gateway, cx);
+                d.field("스토리지", n.storage, cx);
+                d.field("용량 GB", n.capacity, cx);
+                d.choice(
+                    "방화벽",
+                    &["켜짐", "꺼짐"],
+                    if n.firewall { "켜짐" } else { "꺼짐" },
+                );
+                d.choice("인바운드", &["DROP", "REJECT", "ACCEPT"], n.policy);
+            }
+            Power(id, op) => {
+                let Ok(o) = model.read(cx).lab.host(id) else {
+                    return;
+                };
+                d.title = format!("{} · {} {}", o.name, o.kind, op.title());
+                d.note = if op == Operation::Delete {
+                    "대상과 연결된 복사본 및 터미널 기록도 함께 삭제됩니다."
+                } else {
+                    "게스트 안에서 실행 중인 모의 터미널이 종료될 수 있습니다."
+                }
+                .into();
+            }
+            Copy(id, backup) => {
+                let Ok(o) = model.read(cx).lab.host(id) else {
+                    return;
+                };
+                let tag = if backup { "백업" } else { "스냅샷" };
+                d.title = format!("{} · {tag} 만들기", o.name);
+                d.note = "현재 구성과 Docker 상태를 앱 종료 전까지 보관합니다.".into();
+                d.field(
+                    "기록 이름",
+                    format!("{tag}-{}", model.read(cx).current().second),
+                    cx,
+                );
+            }
+            Forget(key) | Restore(key) => {
+                let Some(copy) = model
+                    .read(cx)
+                    .lab
+                    .copies
+                    .iter()
+                    .find(|p| p.id == key)
+                    .cloned()
+                else {
+                    return;
+                };
+                let backup = copy.backup;
+                let name = &copy.state.name;
+                let delete = matches!(action, Forget(_));
+                d.title = format!(
+                    "{} · {}",
+                    copy.label,
+                    if delete {
+                        "복사본 삭제"
+                    } else if backup {
+                        "새 게스트로 복원"
+                    } else {
+                        "스냅샷 복원"
+                    }
+                );
+                d.note = format!(
+                    "{name} · {}코어 / {} GiB · {}",
+                    copy.state.cores,
+                    copy.state.ram,
+                    if delete {
+                        "이 기록만 제거합니다."
+                    } else if backup {
+                        "기존 게스트를 유지합니다."
+                    } else {
+                        "현재 구성을 덮어씁니다. 먼저 중지하세요."
+                    }
+                );
+                if backup && !delete {
+                    d.field("새 이름", format!("{name}-copy"), cx);
+                }
+            }
+            Container(name, op) => {
+                d.title = format!("{name} {}", op.title());
+                d.note = format!("{} · 이 컨테이너를 {}하시겠습니까?", h.name, op.title());
+            }
+            Clean => {
+                let names = self.clean_selection.join(", ");
+                d.title = "Docker 정리".into();
+                d.note = format!("{} · 선택한 항목을 삭제합니다. {names}", h.name);
+            }
+            Zone => {
+                d.title = if model.read(cx).dns.connected {
+                    "Cloudflare 연결 해제"
+                } else {
+                    "Cloudflare 데모 연결"
+                }
+                .into();
+                d.note =
+                    "example.test 영역을 사용합니다. 실제 로그인이나 DNS 변경은 없습니다.".into();
+            }
+            Record(index) => {
+                let old = index
+                    .and_then(|i| model.read(cx).dns.records.get(i))
+                    .cloned();
+                d.title = if old.is_some() {
+                    "DNS 레코드 편집"
+                } else {
+                    "DNS 레코드 추가"
+                }
+                .into();
+                d.note =
+                    "example.test · 프록시 사용 시 TTL은 자동이며 TXT는 DNS 전용입니다.".into();
+                d.field(
+                    "이름 · @ 또는 하위 도메인",
+                    old.as_ref().map_or("", |r| &r.name),
+                    cx,
+                );
+                d.field("값", old.as_ref().map_or("", |r| &r.value), cx);
+                d.field("TTL 초", old.as_ref().map_or(300, |r| r.ttl), cx);
+                d.choice(
+                    "유형",
+                    &["A", "AAAA", "CNAME", "TXT"],
+                    old.as_ref().map_or("A", |r| r.kind),
+                );
+                d.choice(
+                    "라우팅",
+                    &["DNS 전용", "프록시"],
+                    if old.is_some_and(|r| r.proxy) {
+                        "프록시"
+                    } else {
+                        "DNS 전용"
+                    },
+                );
+            }
+            RemoveRecord(i) => {
+                let Some(r) = model.read(cx).dns.records.get(i) else {
+                    return;
+                };
+                d.title = format!("{} · {} 삭제", r.kind, r.name);
+                d.note = format!("example.test · {}", r.value);
+            }
+            Reset => {
+                d.title = "데모 초기화".into();
+                d.note = "서버와 게스트, DNS, 설정, 터미널 및 작업 기록이 처음 상태로 돌아갑니다."
+                    .into();
+            }
+        }
+        if let Some((_, field)) = d.fields.first() {
+            w.focus(&field.read(cx).focus.clone(), cx)
+        } else {
+            w.focus(&self.focus, cx)
+        }
+        self.form = Some(d);
+        cx.notify();
+    }
+
+    fn save_dialog(&mut self, d: &Dialog, m: &mut Monitor, cx: &mut App) -> Result<()> {
+        use Action::*;
+        if m.lab.active != d.target {
+            return Err("선택한 서버가 바뀌었습니다. 다시 시도하세요.");
+        }
+        let v: Vec<String> = d
+            .fields
+            .iter()
+            .map(|(_, f)| f.read(cx).text.trim().to_owned())
+            .collect();
+        let number = |i: usize| v[i].parse::<u32>().map_err(|_| "숫자를 확인하세요.");
+        let lab = &mut m.lab;
+        let mut location = lab.current().name.clone();
+        match d.action {
+            Host(id) => {
+                let address = &v[1];
+                if !address.is_empty()
+                    && (address.len() > 100
+                        || !address
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || ".:-[]".contains(c)))
+                {
+                    return Err("계정 정보나 경로 없이 호스트 이름 또는 IP를 입력하세요.");
+                }
+                lab.validate_name(id.unwrap_or(0), &v[0])?;
+                let id = if let Some(id) = id {
+                    if d.chosen(0) != PVE && lab.hosts.iter().any(|h| h.parent == Some(id)) {
+                        return Err("게스트가 남아 있는 Proxmox 노드의 유형은 변경할 수 없습니다.");
+                    }
+                    id
+                } else {
+                    lab.add(&v[0], d.chosen(0), None, 8, 16)?
+                };
+                let o = lab.get_mut(id)?;
+                o.name = v[0].clone();
+                o.address = if address.is_empty() {
+                    format!("{}.local", o.name)
+                } else {
+                    address.clone()
+                };
+                o.kind = d.chosen(0);
+                o.connection = d.chosen(1);
+                o.docker = d.chosen(2) == "설치";
+                if !o.docker {
+                    o.cleanup = false;
+                }
+                location = o.name.clone();
+                let active = lab.current();
+                if active.id == id || active.parent == Some(id) {
+                    self.shells.clear();
+                    self.tab = 0;
+                    self.clean_selection.clear();
+                }
+            }
+            Guest(node, id) => {
+                let cores = number(1)?;
+                let ram = number(2)?;
+                lab.validate_name(id.unwrap_or(0), &v[0])?;
+                let n = lab.host(node)?;
+                if cores > n.cores || ram > n.ram {
+                    return Err("노드의 최대 자원을 초과합니다.");
+                }
+                let guest = if let Some(id) = id {
+                    let o = lab.get_mut(id)?;
+                    if o.running || o.parent != Some(node) {
+                        return Err("게스트를 먼저 중지하세요.");
+                    }
+                    o.resources(cores, ram)?;
+                    o.name = v[0].clone();
+                    o.address = format!("{}.local", o.name);
+                    id
+                } else {
+                    lab.add(&v[0], d.chosen(0), Some(node), cores, ram)?
+                };
+                let host = lab.get_mut(guest)?;
+                host.docker = d.chosen(usize::from(id.is_none())) == "설치";
+                if !host.docker {
+                    host.cleanup = false;
+                }
+                self.node = node;
+                self.guest = Some(guest);
+                location = v[0].clone();
+            }
+            Node(id) => {
+                let cap = number(4)?;
+                let o = lab.get_mut(id)?;
+                if v[..4]
+                    .iter()
+                    .any(|s| s.is_empty() || s.chars().count() > 48)
+                    || !(o.used..=1000000).contains(&cap)
+                {
+                    return Err("모든 항목과 사용량 이상의 용량을 확인하세요.");
+                }
+                if v[2].parse::<std::net::IpAddr>().is_err() {
+                    return Err("게이트웨이 IP를 확인하세요.");
+                }
+                o.bridge = v[0].clone();
+                o.address = v[1].clone();
+                o.gateway = v[2].clone();
+                o.storage = v[3].clone();
+                o.capacity = cap;
+                o.firewall = d.chosen(0) == "켜짐";
+                o.policy = d.chosen(1);
+                location = o.name.clone();
+            }
+            Power(id, op) => {
+                location = lab.host(id)?.name.clone();
+                lab.change_state(id, op)?;
+                self.shells.retain(|s| s.host != id);
+                if op == Operation::Delete {
+                    if self.guest == Some(id) {
+                        self.guest = None;
+                    }
+                    if self.node == id {
+                        self.guest = None;
+                    }
+                }
+            }
+            Copy(id, b) => {
+                lab.copy(id, b, &v[0])?;
+                location = lab.host(id)?.name.clone();
+            }
+            Forget(id) => {
+                let copy = lab
+                    .copies
+                    .iter()
+                    .find(|p| p.id == id)
+                    .ok_or("복사본이 없습니다.")?;
+                location = lab.host(copy.source)?.name.clone();
+                lab.copies.retain(|p| p.id != id);
+            }
+            Restore(id) => {
+                let restored = lab.restore(id, v.first().map_or("", String::as_str))?;
+                self.guest = Some(restored);
+                location = lab.host(restored)?.name.clone();
+            }
+            Container(name, op) => {
+                lab.current_mut().control(name, op)?;
+                // 앞쪽 컨테이너 탭을 닫아도 명령을 보낸 서버 탭을 유지한다.
+                let closing_current = self
+                    .shells
+                    .get(self.tab)
+                    .is_some_and(|s| s.host == d.target && s.container == Some(name));
+                for i in (0..self.shells.len()).rev() {
+                    let s = &self.shells[i];
+                    if s.host == d.target && s.container == Some(name) {
+                        self.shells.remove(i);
+                        if i < self.tab {
+                            self.tab -= 1;
+                        }
+                    }
+                }
+                self.tab = self.tab.min(self.shells.len().saturating_sub(1));
+                if closing_current {
+                    let draft = self
+                        .shells
+                        .get_mut(self.tab)
+                        .map(|s| std::mem::take(&mut s.draft))
+                        .unwrap_or_default();
+                    self.command.update(cx, |f, c| f.set(draft, c));
+                }
+                if op == Operation::Delete {
+                    self.selected = None;
+                }
+            }
+            Clean => {
+                lab.current_mut().clean(&self.clean_selection)?;
+                self.clean_selection.clear();
+            }
+            Zone => {
+                m.dns.connected = !m.dns.connected;
+                location = "Cloudflare".into();
+            }
+            Record(i) => {
+                m.dns.save(
+                    i,
+                    crate::dns::Record {
+                        kind: d.chosen(0),
+                        name: v[0].clone(),
+                        value: v[1].clone(),
+                        proxy: d.chosen(1) == "프록시",
+                        ttl: number(2)?,
+                    },
+                )?;
+                location = format!("{} · example.test", v[0]);
+            }
+            RemoveRecord(i) => {
+                if i >= m.dns.records.len() {
+                    return Err("레코드가 없습니다.");
+                }
+                m.dns.records.remove(i);
+                location = "example.test".into();
+            }
+            Reset => {
+                *m = Monitor::demo();
+                self.shells.clear();
+                self.node = 3;
+                self.guest = None;
+                self.clean_selection.clear();
+                self.page = Page::Overview;
+                self.chart.reset();
+                self.selected = None;
+                self.tab = 0;
+                self.filter = 0;
+                self.sort = 0;
+                self.range = 60;
+                self.search.update(cx, |f, c| f.set(String::new(), c));
+                self.command.update(cx, |f, c| f.set(String::new(), c));
+                self.fullscreen = false;
+                return Ok(());
+            }
+            Open(_, _) | Console(_) => return Err("대상을 다시 선택하세요."),
+        }
+        let container = match d.action {
+            Container(name, _) => Some((d.target, name)),
+            _ => None,
+        };
+        lab.log(location, d.title.clone(), container);
+        Ok(())
+    }
+
+    pub(super) fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut d) = self.form.take() else {
+            return;
+        };
+        if d.composing(cx) {
+            self.form = Some(d);
+            return;
+        }
+        let result = match d.action {
+            Action::Open(_, _) | Action::Console(_) => {
+                if d.fields[0].1.read(cx).text != "demo" {
+                    Err("모의 비밀번호는 demo입니다.")
+                } else if self.monitor.read(cx).lab.active != d.target {
+                    Err("선택한 서버가 바뀌었습니다.")
+                } else {
+                    self.enter_target(d.action, w, cx);
+                    return;
+                }
+            }
+            _ => self.monitor.clone().update(cx, |m, c| {
+                let r = self.save_dialog(&d, m, c);
+                if r.is_ok() {
+                    c.notify();
+                }
+                r
+            }),
+        };
+        if let Err(err) = result {
+            d.error = err;
+            self.form = Some(d);
+        } else {
+            if self.page == Page::Terminal
+                && let Some(shell) = self.shells.get_mut(self.tab)
+            {
+                shell.write(format!("{} 완료", d.title));
+            }
+            self.notice = format!("{} 완료", d.title);
+            if self.page == Page::Terminal && !self.shells.is_empty() {
+                w.focus(&self.command.read(cx).focus.clone(), cx);
+            } else {
+                w.focus(&self.focus, cx);
+            }
+        }
+        cx.notify();
+    }
+}
+
+impl Dashboard {
+    pub(super) fn cancel_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.form = None;
+        if self.page == Page::Terminal {
+            w.focus(&self.command.read(cx).focus.clone(), cx);
+        } else {
+            w.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+    pub(super) fn dialog(&self, d: &Dialog, cx: &Context<Self>) -> Div {
+        let dismiss = |id| {
+            div()
+                .id(id)
+                .size_full()
+                .on_click(cx.listener(|this, _, w, cx| this.cancel_dialog(w, cx)))
+        };
+        let pane =
+            card()
+                .w(px(490.))
+                .max_h(relative(0.92))
+                .overflow_hidden()
+                .child(
+                    col()
+                        .id("form-body")
+                        .overflow_y_scroll()
+                        .p(px(22.))
+                        .gap(px(14.))
+                        .child(bold(d.title.clone(), 17.))
+                        .child(label(d.note.clone(), 13., MUTED))
+                        .children(d.fields.iter().map(|(name, field)| {
+                            col()
+                                .gap(px(5.))
+                                .flex_shrink_0()
+                                .child(label(*name, 12., MUTED))
+                                .child(field.clone())
+                        }))
+                        .children(d.choices.iter().enumerate().map(
+                            |(i, (name, choices, selected))| {
+                                col()
+                                    .gap(px(5.))
+                                    .flex_shrink_0()
+                                    .child(label(*name, 12., MUTED))
+                                    .child(row().gap(px(5.)).flex_wrap().children(
+                                        choices.iter().enumerate().map(move |(j, c)| {
+                                            button(("choice", i * 16 + j), c, j == *selected)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(form) = &mut this.form {
+                                                        form.choices[i].2 = j;
+                                                        cx.notify();
+                                                    }
+                                                }))
+                                        }),
+                                    ))
+                            },
+                        ))
+                        .min_h_0(),
+                )
+                .child(
+                    col()
+                        .flex_shrink_0()
+                        .px(px(22.))
+                        .py(px(12.))
+                        .border_t_1()
+                        .border_color(rgb(LINE))
+                        .when(!d.error.is_empty(), |el| {
+                            el.child(label(d.error, 13., 0xb22e36).mb(px(5.)))
+                        })
+                        .child(
+                            row()
+                                .justify_end()
+                                .gap(px(9.))
+                                .pt(px(3.))
+                                .flex_shrink_0()
+                                .child(button("cancel", "취소", false).on_click(
+                                    cx.listener(|this, _, w, cx| this.cancel_dialog(w, cx)),
+                                ))
+                                .child(
+                                    button(
+                                        "confirm",
+                                        if d.fields.is_empty() {
+                                            "확인"
+                                        } else if matches!(
+                                            d.action,
+                                            Action::Console(_) | Action::Open(_, _)
+                                        ) {
+                                            "연결"
+                                        } else {
+                                            "적용"
+                                        },
+                                        true,
+                                    )
+                                    .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
+                                ),
+                        ),
+                );
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgb(0x142133).alpha(0.35))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(dismiss("form-shade").absolute().inset_0())
+            .child(pane.occlude())
+    }
+}
