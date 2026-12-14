@@ -111,6 +111,13 @@ enum Page {
     Chat,
 }
 
+impl Page {
+    fn available_for(self, host: &Host) -> bool {
+        // VM과 LXC에서는 상위 Proxmox 노드로 돌아갈 수 있어야 한다.
+        self != Self::Proxmox || host.kind == PVE || host.parent.is_some()
+    }
+}
+
 pub struct Dashboard {
     monitor: Entity<Monitor>,
     app_icon: Arc<Image>,
@@ -268,12 +275,16 @@ impl Dashboard {
                 "M3 7h6 M13 7h8 M3 17h10 M17 17h4 M9 5h4v4H9z M13 15h4v4h-4z",
             ),
         ];
+        let host = self.monitor.read(cx).lab.current();
+        let links = links
+            .into_iter()
+            .filter(|(page, _, _)| page.available_for(host));
         let group = if narrow { row() } else { col() };
         group
             .flex_shrink_0()
             .when(narrow, |el| el.flex_wrap())
             .gap(px(3.))
-            .children(links.into_iter().map(|(page, title, path)| {
+            .children(links.map(|(page, title, path)| {
                 let active = self.page == page;
                 let color = if active { CPU } else { 0x4b586c };
                 row()
@@ -966,6 +977,9 @@ impl Render for Dashboard {
             return self.live_dashboard(m, live, window, cx);
         }
         let h = m.lab.current();
+        if !self.page.available_for(h) {
+            self.page = Page::Overview;
+        }
         let s = m.current();
         let narrow = window.viewport_size().width < px(970.);
         let title = match self.page {
