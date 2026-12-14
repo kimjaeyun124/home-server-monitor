@@ -6,25 +6,26 @@ use crate::{
 use gpui::{
     App, Bounds, DisplayId, Div, Entity, FocusHandle, FontWeight, Image, ImageFormat, KeyDownEvent,
     PathBuilder, Pixels, Window, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowKind, WindowOptions, canvas, div, img, point, prelude::*, px, relative, rgb, rgba, size,
-    svg,
+    WindowKind, WindowOptions, canvas, div, fill, img, point, prelude::*, px, relative, rgb, rgba,
+    size, svg,
 };
 use std::sync::Arc;
 use tray_icon::Rect;
 
 const WIDTH: f32 = 352.;
 const SAMPLES: usize = 60;
-const HEADER: f32 = 59.;
+const HEADER: f32 = 60.;
 const METRIC_ROW: f32 = 32.;
-const LABEL: f32 = 84.;
-const ROW: f32 = 29.;
-const RESOURCE_PAD: f32 = 8.;
-const DOCKER: f32 = 37.;
-const DOCKER_PAD: f32 = 10.;
-const ISSUE: f32 = 25.;
+const METRIC_PAD: f32 = 5.;
+const LABEL: f32 = 78.;
+const DISKS: f32 = 50.;
+const NETWORK: f32 = 36.;
+const DOCKER: f32 = 36.;
+const DOCKER_PAD: f32 = 8.;
+const ISSUE: f32 = 24.;
 const MAX_ISSUES: usize = 2;
 const FOOTER: f32 = 106.;
-const DIVIDER: u32 = 0x87879138;
+const DIVIDER: u32 = 0x8293ad35;
 
 struct TrayPanel {
     monitor: Entity<Monitor>,
@@ -50,8 +51,9 @@ unsafe extern "C" {
 fn panel_bounds(center: f32, bar: f32, visible: Bounds<Pixels>) -> Bounds<Pixels> {
     let height = HEADER
         + 3. * METRIC_ROW
-        + 3. * ROW
-        + 2. * RESOURCE_PAD
+        + 2. * METRIC_PAD
+        + DISKS
+        + NETWORK
         + DOCKER
         + ISSUE * MAX_ISSUES as f32
         + DOCKER_PAD
@@ -173,6 +175,8 @@ fn row() -> Div {
 
 #[derive(Clone, Copy)]
 struct Palette {
+    background: u32,
+    surface: u32,
     text: u32,
     muted: u32,
     blue: u32,
@@ -184,11 +188,13 @@ impl Palette {
     fn new(dark: bool) -> Self {
         let color = |day, night| if dark { night } else { day };
         Self {
-            text: color(0x1a202b, 0xf5f6f9),
-            muted: color(0x596272, 0xb4bac6),
-            blue: color(0x1263ce, 0x419fff),
-            orange: color(0xba5a0c, 0xffb159),
-            green: color(0x087d62, 0x5bd6af),
+            background: color(0xeff4fa, 0x171f2e),
+            surface: color(0xffffff, 0x243146),
+            text: color(0x17243b, 0xf1f5ff),
+            muted: color(0x51617a, 0xaebfd7),
+            blue: color(0x2262d2, 0x72c5ff),
+            orange: color(0xaa4b09, 0xffb665),
+            green: color(0x087655, 0x54daaa),
         }
     }
 }
@@ -222,12 +228,13 @@ fn sparkline(values: Vec<f32>, min_span: f32, color: u32) -> impl IntoElement {
                 .fold((first, first), |(lo, hi), &v| (lo.min(v), hi.max(v)));
             let span = (high - low).max(min_span);
             let floor = ((high + low - span) * 0.5).max(0.);
-            let mut line = PathBuilder::stroke(px(1.45));
+            let mut line = PathBuilder::stroke(px(1.4));
+            let mut end = b.center();
             for (i, v) in values.iter().enumerate() {
                 let x = b.left()
                     + (b.size.width - px(3.)) * (i as f32 / (values.len() - 1).max(1) as f32);
                 let y = b.bottom() - px(3.) - (b.size.height - px(6.)) * ((v - floor) / span);
-                let end = point(x, y);
+                end = point(x, y);
                 if i == 0 {
                     line.move_to(end);
                 } else {
@@ -237,6 +244,8 @@ fn sparkline(values: Vec<f32>, min_span: f32, color: u32) -> impl IntoElement {
             if let Ok(path) = line.build() {
                 window.paint_path(path, rgb(color));
             }
+            let dot = Bounds::centered_at(end, size(px(4.5), px(4.5)));
+            window.paint_quad(fill(dot, rgb(color)).corner_radii(px(2.25)));
         },
     )
     .w_full()
@@ -247,7 +256,7 @@ fn metric_label(path: &str, name: &'static str, colors: Palette) -> Div {
     row()
         .w(px(LABEL))
         .gap(px(8.))
-        .child(icon(path, colors.muted))
+        .child(icon(path, colors.muted).size(px(15.)))
         .child(div().font_weight(FontWeight::MEDIUM).child(name))
 }
 
@@ -269,9 +278,9 @@ fn metrics(model: &Monitor, colors: Palette) -> Div {
             )
             .child(
                 div()
-                    .w(px(111.))
+                    .w(px(106.))
                     .text_right()
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .when(high, |v| v.text_color(rgb(colors.orange)))
                     .child(value),
             )
@@ -280,7 +289,10 @@ fn metrics(model: &Monitor, colors: Palette) -> Div {
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .px(px(5.))
+        .px(px(10.))
+        .py(px(METRIC_PAD))
+        .rounded(px(12.))
+        .bg(rgb(colors.surface))
         .child(metric(
             "CPU",
             "M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3",
@@ -312,10 +324,58 @@ fn metrics(model: &Monitor, colors: Palette) -> Div {
 
 fn resources(model: &Monitor, colors: Palette) -> Div {
     let sample = model.current();
+    let disks = row()
+        .h(px(DISKS))
+        .gap(px(20.))
+        .pt(px(6.))
+        .children(model.disks().into_iter().map(|disk| {
+            let ratio = disk.used as f32 / disk.total as f32;
+            let warning = ratio >= model.disk_alert as f32 / 100.;
+            let accent = if warning { colors.orange } else { colors.blue };
+            let glyph = if disk.mount == "/" {
+                "M2 14l3-10h14l3 10v6H2z M2 14h20 M6 17h1 M10 17h1"
+            } else {
+                concat!(
+                    "M4 6a8 3.5 0 1 0 16 0a8 3.5 0 1 0-16 0v12a8 3.5 0 0 0 16 0V6",
+                    " M4 12a8 3.5 0 0 0 16 0"
+                )
+            };
+            let heading = row()
+                .gap(px(6.))
+                .child(icon(glyph, colors.muted).size(px(15.)))
+                .child(caption(disk.name, colors.muted))
+                .child(
+                    div()
+                        .ml_auto()
+                        .font_weight(FontWeight::MEDIUM)
+                        .when(warning, |v| v.text_color(rgb(accent)))
+                        .child(format!("{:.0}%", ratio * 100.)),
+                );
+            let track = div().h(px(4.)).rounded_full().bg(rgba(0x8a9eb735)).child(
+                div()
+                    .h_full()
+                    .rounded_full()
+                    .bg(rgb(accent))
+                    .w(relative(ratio)),
+            );
+            div()
+                .id(disk.mount)
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(heading)
+                .child(track)
+                .tooltip(move |_, cx| {
+                    let usage = format!("{} / {} GB", disk.used, disk.total);
+                    let detail = format!("{} 디스크 · {} · {usage}", disk.name, disk.mount);
+                    cx.new(|_| Hint(detail.into())).into()
+                })
+        }));
     let speed = |arrow, value| {
         row()
             .gap(px(4.))
-            .child(icon(arrow, colors.muted).size(px(14.)))
+            .child(icon(arrow, colors.blue).size(px(14.)))
             .child(
                 div()
                     .font_weight(FontWeight::MEDIUM)
@@ -324,42 +384,21 @@ fn resources(model: &Monitor, colors: Palette) -> Div {
             .child(caption("MB/s", colors.muted).text_size(px(11.)))
     };
     let network = row()
-        .h(px(ROW))
+        .h(px(NETWORK))
+        .justify_between()
         .child(metric_label(
             "M5 4h14v7H5z M12 11v5 M3 16h18 M5 16v4 M19 16v4 M12 16v4",
             "네트워크",
             colors,
         ))
         .child(speed("M12 3v18m-7-7 7 7 7-7", sample.rx))
-        .child(
-            div()
-                .ml_auto()
-                .child(speed("M12 21V3m-7 7 7-7 7 7", sample.tx)),
-        );
-    div().flex().flex_col().px(px(5.)).py(px(RESOURCE_PAD)).flex_shrink_0()
-        .children(model.disks().into_iter().map(|disk| {
-            let ratio = disk.used as f32 / disk.total as f32;
-            let warning = ratio >= model.disk_alert as f32 / 100.;
-            let accent = if warning { colors.orange } else { colors.muted };
-            let path = if disk.mount == "/" {
-                "M2 14l3-10h14l3 10v6H2z M2 14h20 M6 17h1 M10 17h1"
-            } else {
-                "M4 6a8 3.5 0 1 0 16 0a8 3.5 0 1 0-16 0v12a8 3.5 0 0 0 16 0V6 M4 12a8 3.5 0 0 0 16 0"
-            };
-            row().h(px(ROW))
-                .id(disk.mount)
-                .tooltip(move |_,cx| {
-                    let usage = format!("{} / {} GB", disk.used, disk.total);
-                    let detail = format!("{} 디스크 · {} · {usage}", disk.name, disk.mount);
-                    cx.new(|_| Hint(detail.into())).into()
-                })
-                .child(metric_label(path, disk.name, colors))
-                .child(div().flex_1().h(px(5.)).rounded_full().bg(rgba(0x8d95a638))
-                    .child(div().h_full().rounded_full().bg(rgb(accent)).w(relative(ratio))))
-                .child(div().w(px(49.)).text_right().font_weight(FontWeight::MEDIUM)
-                    .when(warning, |r| r.text_color(rgb(accent)))
-                    .child(format!("{:.0}%", ratio * 100.)))
-        }))
+        .child(speed("M12 21V3m-7 7 7-7 7 7", sample.tx));
+    div()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .px(px(9.))
+        .child(disks)
         .child(network)
 }
 
@@ -372,13 +411,13 @@ fn docker(model: &Monitor, colors: Palette) -> Div {
     } else if total == 0 {
         "컨테이너 없음".into()
     } else {
-        format!("{running} / {total} 실행 중")
+        format!("{total}개 중 {running}개 실행 중")
     };
     div()
         .flex()
         .flex_col()
         .pb(px(DOCKER_PAD))
-        .px(px(5.))
+        .px(px(9.))
         .flex_shrink_0()
         .child(div().h(px(1.)).bg(rgba(DIVIDER)))
         .child(
@@ -423,7 +462,7 @@ fn docker(model: &Monitor, colors: Palette) -> Div {
                         .h(px(ISSUE))
                         .pl(px(24.))
                         .gap(px(6.))
-                        .child(div().flex_1().truncate().child(c.name))
+                        .child(div().flex_1().truncate().text_size(px(12.)).child(c.name))
                         .child(icon(glyph, accent).size(px(13.)))
                         .child(caption(c.status.label(), accent))
                 }),
@@ -465,7 +504,7 @@ fn footer(colors: Palette) -> Div {
             .h(px(29.))
             .rounded(px(6.))
             .px(px(10.))
-            .hover(|s| s.bg(rgba(0x88909b30)))
+            .hover(|s| s.bg(rgb(colors.blue).alpha(0.14)))
             .child(title)
             .child(caption(shortcut, colors.muted).ml_auto())
     };
@@ -473,7 +512,7 @@ fn footer(colors: Palette) -> Div {
     div()
         .flex()
         .flex_col()
-        .mx(px(-5.))
+        .mx(px(-1.))
         .h(px(FOOTER))
         .flex_shrink_0()
         .child(rule().mb(px(4.)))
@@ -493,7 +532,7 @@ impl Render for TrayPanel {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
         let colors = Palette::new(dark);
-        let bg = if dark { 0x272729 } else { 0xf9f9fa };
+        let bg = colors.background;
         let tool = |title, command, path, active: bool| {
             action(title, command)
                 .size(px(30.))
@@ -502,7 +541,7 @@ impl Render for TrayPanel {
                 .bg(if active {
                     rgb(colors.orange).alpha(0.15)
                 } else {
-                    rgba(0x00000000)
+                    rgb(colors.surface)
                 })
                 .hover(|r| r.bg(rgba(0x8a92a03d)))
                 .tooltip(move |_, cx| cx.new(|_| Hint(title.into())).into())
@@ -527,7 +566,7 @@ impl Render for TrayPanel {
                     .size(px(12.))
                     .border_2()
                     .border_color(rgb(bg))
-                    .bg(rgb(if paused { colors.orange } else { 0x34c982 })),
+                    .bg(rgb(if paused { colors.orange } else { colors.green })),
             );
         let name = host.name.clone();
         let title = row()
@@ -542,14 +581,14 @@ impl Render for TrayPanel {
                     .tooltip(move |_, cx| cx.new(|_| Hint(name.clone().into())).into()),
             )
             .child(
-                caption("데모", colors.muted)
+                caption("데모", colors.blue)
                     .text_size(px(10.))
                     .font_weight(FontWeight::MEDIUM)
                     .rounded(px(5.))
                     .px(px(5.))
                     .py(px(1.))
                     .flex_shrink_0()
-                    .bg(rgba(0x8792a622)),
+                    .bg(rgb(colors.blue).alpha(0.12)),
             );
         let subtitle = row()
             .gap(px(5.))
@@ -577,7 +616,7 @@ impl Render for TrayPanel {
         );
         let header = row()
             .h(px(HEADER))
-            .px(px(3.))
+            .px(px(6.))
             .gap(px(8.))
             .flex_shrink_0()
             .child(logo)
@@ -597,7 +636,7 @@ impl Render for TrayPanel {
             .size_full()
             .flex()
             .flex_col()
-            .px(px(14.))
+            .px(px(12.))
             .bg(rgb(bg).alpha(if dark { 0.91 } else { 0.975 }))
             .text_size(px(13.))
             .text_color(rgb(colors.text))
@@ -608,7 +647,7 @@ impl Render for TrayPanel {
                 }
             })
             .on_action(|_: &Close, window, _| window.remove_window())
-            .child(header.border_b_1().border_color(rgba(DIVIDER)))
+            .child(header)
             .child(metrics(monitor, colors))
             .child(resources(monitor, colors))
             .child(docker(monitor, colors))
