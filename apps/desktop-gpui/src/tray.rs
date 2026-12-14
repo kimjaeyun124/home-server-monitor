@@ -1,4 +1,5 @@
-use crate::monitor::{Monitor, Status};
+use crate::monitor::{METRIC_NAMES, Monitor, Status};
+use crate::ubuntu::{Live, value};
 use async_channel::Sender;
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, Rect, TrayIcon, TrayIconBuilder, TrayIconEvent,
@@ -89,7 +90,7 @@ impl StatusBar {
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .with_menu_on_right_click(true)
-            .with_tooltip("홈서버 데모 · 클릭하여 사용량 보기 · 우클릭으로 메뉴 열기")
+            .with_tooltip("홈서버 · 클릭하여 사용량 보기 · 우클릭으로 메뉴 열기")
             .build()?;
         // AppKit의 메뉴 콜백에서 창을 직접 변경하지 않고 GPUI 이벤트 루프에 전달한다.
         let panel_sender = sender.clone();
@@ -137,7 +138,103 @@ impl StatusBar {
         move || tray.rect().unwrap_or_default()
     }
 
+    fn refresh_live(&mut self, monitor: &Monitor, live: &Live) {
+        let status = live.status(monitor.paused);
+        self.server
+            .set_text(format!("G10   ·   {status}   ·   읽기 전용"));
+        let Some(s) = &live.latest else {
+            self.tray.set_title(Some(format!("G10 · {status}")));
+            for item in [
+                &self.cpu,
+                &self.memory,
+                &self.traffic,
+                &self.disks,
+                &self.docker,
+            ] {
+                item.set_text("—");
+            }
+            self.issue
+                .set_text(live.error.map_or(status, |e| e.message()));
+            return;
+        };
+        let [cpu, temp, ram] = s.metrics();
+        let [rx, tx] = s.traffic();
+        let disk = s
+            .disks()
+            .iter()
+            .filter_map(|d| d.usage.usage_percent)
+            .reduce(f32::max);
+        let short =
+            |n: Option<f32>, unit: &str| n.map_or_else(|| "—".into(), |n| format!("{n:.0}{unit}"));
+        let items = [
+            short(cpu, "%"),
+            short(temp, "°"),
+            short(ram, "%"),
+            format!("↓{rx}"),
+            short(disk, "%"),
+            s.docker().map_or_else(
+                || "—".into(),
+                |d| format!("{}/{}", d.running_containers, d.total_containers),
+            ),
+        ];
+        let mut title = if monitor.paused {
+            "G10 Ⅱ".to_owned()
+        } else {
+            "G10".to_owned()
+        };
+        for (i, item) in items.into_iter().enumerate() {
+            if monitor.indicators[i] {
+                title.push_str(" · ");
+                if monitor.show_names {
+                    title.push_str(METRIC_NAMES[i]);
+                    title.push(' ');
+                }
+                title.push_str(&item);
+            }
+        }
+        self.tray.set_title(Some(&title));
+        self.cpu.set_text(format!(
+            "CPU   {}     온도   {}",
+            value(cpu, "%"),
+            value(temp, "°C")
+        ));
+        self.memory
+            .set_text(format!("메모리   {}", s.system.memory.size()));
+        self.traffic
+            .set_text(format!("네트워크   ↓ {rx}    ↑ {tx}"));
+        self.disks
+            .set_text(format!("디스크 최대 사용률   {}", value(disk, "%")));
+        self.docker
+            .set_text(format!("Docker   {}", s.docker_label()));
+        let issues = s
+            .containers()
+            .iter()
+            .filter(|c| c.state != "running")
+            .take(2)
+            .map(|c| format!("{} {}", c.name, c.state_label()))
+            .collect::<Vec<_>>();
+        self.issue.set_text(if issues.is_empty() {
+            "—".into()
+        } else {
+            issues.join(" · ")
+        });
+    }
+
     pub fn refresh(&mut self, monitor: &Monitor) {
+        if self.paused != monitor.paused {
+            self.pause.set_text(if monitor.paused {
+                "갱신 재개"
+            } else {
+                "갱신 일시 정지"
+            });
+        }
+        if let Some(live) = &monitor.live {
+            self.paused = monitor.paused;
+            self.next_title = 0;
+            self.last_title.clear();
+            self.refresh_live(monitor, live);
+            return;
+        }
         let s = monitor.current();
         // AppKit의 상태 막대 제목 변경이 비싸다. 메뉴 안의 수치는 매 표본마다 유지한다.
         let h = monitor.lab.current();
@@ -161,14 +258,7 @@ impl StatusBar {
             }
             self.next_title = s.second + monitor.interval;
         }
-        if self.paused != monitor.paused {
-            self.paused = monitor.paused;
-            self.pause.set_text(if monitor.paused {
-                "갱신 재개"
-            } else {
-                "갱신 일시 정지"
-            });
-        }
+        self.paused = monitor.paused;
         self.server.set_text(format!("{}   ·   데모", h.name));
         self.disks
             .set_text(format!("{}   {} / {} GB", h.storage, h.used, h.capacity));

@@ -2,6 +2,7 @@ use crate::{
     Close, Command, Session, dashboard_window,
     monitor::{Monitor, Sample, Status},
     run_command,
+    ubuntu::{Live, value},
 };
 use gpui::{
     App, Bounds, DisplayId, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, PathBuilder,
@@ -217,11 +218,14 @@ fn caption(text: impl Into<gpui::SharedString>, color: u32) -> Div {
         .child(text.into())
 }
 
-fn sparkline(values: Vec<f32>, min_span: f32, color: u32) -> impl IntoElement {
+pub(crate) fn sparkline(values: Vec<f32>, min_span: f32, color: u32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |b, _, window, _| {
-            let Some(&first) = values.first() else { return };
+            if values.len() < 2 {
+                return;
+            }
+            let first = values[0];
             // 최근 구간의 추이를 확대하되 작은 변동이 그래프 전체를 채우지 않도록 한다.
             let (low, high) = values
                 .iter()
@@ -529,6 +533,136 @@ fn footer(colors: Palette, dashboard_open: bool) -> Div {
         )
 }
 
+fn live_panel(live: &Live, m: &Monitor, colors: Palette) -> Div {
+    let column = div().flex().flex_col().w_full();
+    let Some(s) = &live.latest else {
+        return column
+            .h(px(240.))
+            .justify_center()
+            .gap(px(12.))
+            .child(caption(
+                live.error.map_or("첫 측정값을 기다리고 있습니다.", |e| {
+                    e.message()
+                }),
+                colors.muted,
+            ))
+            .child(caption(
+                "대시보드에서 연결 상태를 확인하세요.",
+                colors.muted,
+            ));
+    };
+    let metrics = s.metrics();
+    let tiles = [
+        ("CPU", "%", 45., m.cpu_alert),
+        ("온도", "°C", 22., m.temperature_alert),
+        ("메모리", "%", 20., m.memory_alert),
+    ];
+    let graphs = row()
+        .h(px(METRICS))
+        .gap(px(15.))
+        .border_b_1()
+        .border_color(rgba(DIVIDER))
+        .children(
+            tiles
+                .into_iter()
+                .enumerate()
+                .map(|(i, (name, unit, span, limit))| {
+                    let high = metrics[i].is_some_and(|v| v >= limit as f32);
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .gap(px(3.))
+                        .child(caption(name, colors.muted))
+                        .child(
+                            div()
+                                .text_size(px(17.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(if high { colors.orange } else { colors.text }))
+                                .child(value(metrics[i], unit)),
+                        )
+                        .child(sparkline(live.series(i), span, colors.blue))
+                }),
+        );
+    let [rx, tx] = s.traffic();
+    column
+        .child(graphs)
+        .child(div().h(px(RESOURCE_PAD)))
+        .children(s.disks().iter().take(2).map(|d| {
+            let pct = d.usage.usage_percent;
+            let warn = pct.is_some_and(|p| p >= m.disk_alert as f32);
+            row()
+                .h(px(DISK_ROW))
+                .gap(px(8.))
+                .child(
+                    metric_label(
+                        if d.mountpoint == "/" {
+                            "시스템  /"
+                        } else {
+                            &d.mountpoint
+                        }
+                        .to_owned(),
+                        colors,
+                    )
+                    .truncate(),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(rgba(0x88888e35))
+                        .when_some(pct, |r, p| {
+                            r.child(
+                                div()
+                                    .h_full()
+                                    .w(relative(p.clamp(0., 100.) / 100.))
+                                    .rounded_full()
+                                    .bg(rgb(if warn { colors.orange } else { colors.blue })),
+                            )
+                        }),
+                )
+                .child(reading(value(pct, "%"), warn, colors))
+        }))
+        .child(
+            row()
+                .h(px(NETWORK))
+                .justify_between()
+                .child(caption("네트워크", colors.muted))
+                .child(format!("↓ {rx}"))
+                .child(format!("↑ {tx}")),
+        )
+        .child(div().h(px(RESOURCE_PAD)))
+        .child(
+            row()
+                .h(px(DOCKER))
+                .border_t_1()
+                .border_color(rgba(DIVIDER))
+                .child("Docker")
+                .child(caption(s.docker_label(), colors.muted).ml_auto()),
+        )
+        .children(
+            s.containers()
+                .iter()
+                .filter(|c| c.state != "running")
+                .take(MAX_ISSUES)
+                .map(|c| {
+                    row()
+                        .gap(px(8.))
+                        .h(px(ISSUE))
+                        .child(caption(c.name.clone(), colors.muted).truncate().flex_1())
+                        .child(caption(
+                            c.state_label().to_owned(),
+                            if c.state == "restarting" {
+                                colors.orange
+                            } else {
+                                colors.muted
+                            },
+                        ))
+                }),
+        )
+}
+
 impl Render for TrayPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let monitor = self.monitor.read(cx);
@@ -551,21 +685,32 @@ impl Render for TrayPanel {
                     if active { colors.orange } else { colors.muted },
                 ))
         };
-        let name = host.name.clone();
-        let detail = format!("{name} · {}", host.kind);
+        let live = monitor.live.as_ref();
+        let name = if live.is_some() {
+            "G10".to_string()
+        } else {
+            host.name.clone()
+        };
+        let detail = if live.is_some() {
+            "Ubuntu · 읽기 전용".to_owned()
+        } else {
+            format!("{name} · {}", host.kind)
+        };
         let title = row()
             .flex_1()
             .min_w_0()
             .gap(px(8.))
             .id("host-name")
             .tooltip(move |_, cx| cx.new(|_| Hint(detail.clone().into())).into())
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .size(px(7.))
-                    .rounded_full()
-                    .bg(rgb(if paused { colors.orange } else { colors.green })),
-            )
+            .child(div().flex_shrink_0().size(px(7.)).rounded_full().bg(rgb(
+                if paused || live.is_some_and(|l| l.error.is_some()) {
+                    colors.orange
+                } else if live.is_some_and(|l| l.latest.is_none()) {
+                    colors.blue
+                } else {
+                    colors.green
+                },
+            )))
             .child(
                 div()
                     .truncate()
@@ -573,7 +718,10 @@ impl Render for TrayPanel {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             )
-            .child(caption("데모", colors.muted).flex_shrink_0());
+            .child(
+                caption(if live.is_some() { "Ubuntu" } else { "데모" }, colors.muted)
+                    .flex_shrink_0(),
+            );
         let pause = if paused {
             tool("갱신 재개", Command::Pause, "M7 4v16l13-8z", true)
         } else {
@@ -592,7 +740,9 @@ impl Render for TrayPanel {
             .child(title.mr(px(8.)))
             .child(
                 caption(
-                    if paused {
+                    if let Some(live) = live {
+                        live.status(paused)
+                    } else if paused {
                         "일시 정지됨"
                     } else {
                         "최근 1분"
@@ -624,10 +774,16 @@ impl Render for TrayPanel {
                 div()
                     .flex_shrink_0()
                     .font_features(gpui::FontFeatures(vec![("tnum".into(), 1)].into()))
-                    .child(metrics(monitor, colors))
-                    .child(resources(monitor, colors)),
+                    .map(|v| {
+                        if let Some(live) = live {
+                            v.child(live_panel(live, monitor, colors))
+                        } else {
+                            v.child(metrics(monitor, colors))
+                                .child(resources(monitor, colors))
+                                .child(docker(monitor, colors))
+                        }
+                    }),
             )
-            .child(docker(monitor, colors))
             .child(footer(colors, self.dashboard_open))
     }
 }

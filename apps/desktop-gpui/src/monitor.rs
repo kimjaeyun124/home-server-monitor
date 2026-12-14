@@ -1,4 +1,4 @@
-//! 서버 없이 현재 선택한 대상의 측정값을 생성한다.
+//! 실서버 조회 세션은 데모 표본 및 조작 가능한 Lab과 별도로 보관한다.
 //! 한 번의 갱신으로 메뉴 막대와 대시보드가 같은 표본을 사용한다.
 use crate::lab::{Lab, Result};
 use std::borrow::Cow;
@@ -100,6 +100,7 @@ impl Reading {
 const REARM_SAMPLES: u8 = 5;
 
 pub struct Monitor {
+    pub live: Option<crate::ubuntu::Live>,
     pub samples: VecDeque<Sample>,
     pub paused: bool,
     pub lab: Lab,
@@ -119,6 +120,7 @@ pub struct Monitor {
 impl Monitor {
     pub fn demo() -> Self {
         Self {
+            live: None,
             samples: (0..HISTORY as u64)
                 .map(|t| Sample::for_host(t, 1))
                 .collect(),

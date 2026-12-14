@@ -625,14 +625,10 @@ impl Dashboard {
         col()
             .gap(px(14.))
             .flex_shrink_0()
-            .child(self.resource_alerts(m, cx))
+            .when(m.live.is_none(), |v| v.child(self.resource_alerts(m, cx)))
             .child(
                 group("메뉴 막대")
-                    .child(label(
-                        "상단에 표시할 항목을 선택하세요. 모든 항목을 끄면 데모 표시만 남습니다.",
-                        12.,
-                        MUTED,
-                    ))
+                    .child(label("상단에 표시할 항목을 선택하세요.", 12., MUTED))
                     .child(row().gap(px(5.)).flex_wrap().children(
                         METRIC_NAMES.into_iter().enumerate().map(|(i, t)| {
                             button(("indicator", i), t, m.indicators[i])
@@ -668,60 +664,67 @@ impl Dashboard {
                                 )),
                             ),
                     )
-                    .child(
-                        line()
-                            .child(pair(
-                                "메뉴 막대 갱신",
-                                "대시보드와 패널은 1초 간격을 유지합니다.",
-                            ))
-                            .children([(1, "1초"), (5, "5초"), (10, "10초")].map(|(n, t)| {
-                                button(t, t, m.interval == n).on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.monitor.update(cx, |m, c| {
-                                            m.interval = n;
-                                            c.notify();
-                                        })
-                                    },
-                                ))
-                            })),
-                    ),
-            )
-            .child(
-                group("관리")
-                    .when(h.docker, |v| {
+                    .when(m.live.is_none(), |v| {
                         v.child(
                             line()
                                 .child(pair(
-                                    "Docker 정리 허용",
-                                    format!("{} · 정지된 컨테이너 및 미사용 이미지·볼륨", h.name),
+                                    "메뉴 막대 갱신",
+                                    "대시보드와 패널은 1초 간격을 유지합니다.",
                                 ))
-                                .child(
-                                    button(
-                                        "cleanup-toggle",
-                                        if h.cleanup { "허용됨" } else { "꺼짐" },
-                                        h.cleanup,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.clean_selection.clear();
+                                .children([(1, "1초"), (5, "5초"), (10, "10초")].map(|(n, t)| {
+                                    button(t, t, m.interval == n).on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             this.monitor.update(cx, |m, c| {
-                                                let h = m.lab.current_mut();
-                                                h.cleanup = !h.cleanup;
+                                                m.interval = n;
                                                 c.notify();
-                                            });
+                                            })
                                         },
-                                    )),
-                                ),
+                                    ))
+                                })),
                         )
-                    })
-                    .child(
-                        line()
-                            .child(pair(
-                                "데모 초기화",
-                                "서버 및 설정 변경은 앱을 종료하면 초기화됩니다.",
-                            ))
-                            .child(self.act("reset", "초기화", Action::Reset, cx)),
-                    ),
+                    }),
             )
+            .when(m.live.is_none(), |v| {
+                v.child(
+                    group("관리")
+                        .when(h.docker, |v| {
+                            v.child(
+                                line()
+                                    .child(pair(
+                                        "Docker 정리 허용",
+                                        format!(
+                                            "{} · 정지된 컨테이너 및 미사용 이미지·볼륨",
+                                            h.name
+                                        ),
+                                    ))
+                                    .child(
+                                        button(
+                                            "cleanup-toggle",
+                                            if h.cleanup { "허용됨" } else { "꺼짐" },
+                                            h.cleanup,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.clean_selection.clear();
+                                                this.monitor.update(cx, |m, c| {
+                                                    let h = m.lab.current_mut();
+                                                    h.cleanup = !h.cleanup;
+                                                    c.notify();
+                                                });
+                                            }),
+                                        ),
+                                    ),
+                            )
+                        })
+                        .child(
+                            line()
+                                .child(pair(
+                                    "데모 초기화",
+                                    "서버 및 설정 변경은 앱을 종료하면 초기화됩니다.",
+                                ))
+                                .child(self.act("reset", "초기화", Action::Reset, cx)),
+                        ),
+                )
+            })
     }
 }

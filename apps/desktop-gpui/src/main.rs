@@ -9,6 +9,7 @@ mod monitor;
 mod shell;
 mod tray;
 mod tray_panel;
+mod ubuntu;
 
 use dashboard::Dashboard;
 use gpui::{
@@ -22,6 +23,7 @@ use tray::{Command, StatusBar};
 actions!(home_server, [Show, ShowPanel, Settings, Close, Quit]);
 
 struct Session {
+    ubuntu: Option<ubuntu::Profile>,
     monitor: Entity<Monitor>,
     opening: bool,
     panel_opening: bool,
@@ -124,6 +126,81 @@ fn notify_resources(cx: &App, model: &Monitor, body: String, test: bool) {
     });
 }
 
+// 한 세션은 한 번에 한 요청만 실행한다. 세션 교체 시 이전 키체인 응답과 표본을 모두 폐기한다.
+fn connect_ubuntu(cx: &mut App) {
+    let session = cx.global::<Session>();
+    let Some(profile) = session.ubuntu.clone() else {
+        return;
+    };
+    let monitor = session.monitor.clone();
+    let live = ubuntu::Live::default();
+    let active = std::sync::Arc::downgrade(&live.session);
+    monitor.update(cx, |m, cx| {
+        m.paused = false;
+        m.live = Some(live);
+        cx.notify();
+    });
+    cx.spawn(async move |cx| {
+        let opened = cx
+            .background_executor()
+            .spawn(async move { ubuntu::Client::open(profile) })
+            .await;
+        if active.upgrade().is_none() {
+            return;
+        }
+        let mut client = match opened {
+            Ok(client) => client,
+            Err(err) => {
+                monitor.update(cx, |m, cx| {
+                    if let Some(live) = &mut m.live {
+                        live.accept(Err(err));
+                        cx.notify();
+                    }
+                });
+                return;
+            }
+        };
+        let mut wait = 0;
+        while active.upgrade().is_some() {
+            let paused = cx.update(|cx| monitor.read(cx).paused);
+            if !paused && wait == 0 {
+                let guard = active.clone();
+                let (returned, result) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let result = guard.upgrade().map(|_| client.snapshot());
+                        (client, result)
+                    })
+                    .await;
+                client = returned;
+                let Some(result) = result else { break };
+                if active.upgrade().is_none() {
+                    break;
+                }
+                let fatal = matches!(&result, Err(err) if !err.retry());
+                let accepted = monitor.update(cx, |m, cx| {
+                    if m.paused {
+                        return false;
+                    }
+                    let Some(live) = &mut m.live else {
+                        return false;
+                    };
+                    live.accept(result);
+                    cx.notify();
+                    true
+                });
+                if accepted && fatal {
+                    break;
+                }
+                wait = ubuntu::INTERVAL;
+            }
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            wait = wait.saturating_sub(1);
+        }
+    })
+    .detach();
+}
+
 fn main() {
     let app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
     app.on_reopen(|cx| {
@@ -133,11 +210,17 @@ fn main() {
     });
     app.run(|cx| {
         let monitor = cx.new(|_| Monitor::demo());
+        let profile = ubuntu::Profile::load();
+        let auto_connect = profile.as_ref().is_some_and(ubuntu::Profile::auto_connect);
         cx.set_global(Session {
+            ubuntu: profile,
             monitor: monitor.clone(),
             opening: false,
             panel_opening: false,
         });
+        if auto_connect {
+            connect_ubuntu(cx);
+        }
         let (sender, commands) = async_channel::unbounded();
         match StatusBar::new(sender) {
             Ok(mut bar) => {
@@ -184,12 +267,12 @@ fn main() {
         })
         .detach();
 
-        // 창과 별개로 하나의 타이머만 유지한다. 닫힌 창에는 구독자가 남지 않는다.
+        // 실측 중에는 데모 수치와 모의 알림을 갱신하지 않는다.
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 monitor.update(cx, |model, cx| {
-                    if !model.paused {
+                    if model.live.is_none() && !model.paused {
                         model.advance();
                         if let Some(body) = model.check_alerts() {
                             notify_resources(cx, model, body, false);

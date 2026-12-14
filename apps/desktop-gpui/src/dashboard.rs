@@ -15,6 +15,8 @@ mod console;
 mod deployment_page;
 #[path = "pages.rs"]
 mod pages;
+#[path = "ubuntu_page.rs"]
+mod ubuntu_page;
 use crate::{Command, run_command};
 use actions::{Action, Dialog};
 use gpui::{
@@ -386,6 +388,12 @@ impl Dashboard {
                             .child(label(format!("{}  ›", h.kind), 12., MUTED)),
                     ),
             )
+            .when(cx.global::<crate::Session>().ubuntu.is_some(), |r| {
+                r.child(
+                    button("show-ubuntu", "G10 실시간 조회  ›", true)
+                        .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Hosts, cx))),
+                )
+            })
             .child(self.navigation(false, cx))
             .child(
                 col()
@@ -954,6 +962,9 @@ fn usage(c: &crate::monitor::Container, sample: Sample) -> (String, String) {
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.monitor.read(cx);
+        if let Some(live) = &m.live {
+            return self.live_dashboard(m, live, window, cx);
+        }
         let h = m.lab.current();
         let s = m.current();
         let narrow = window.viewport_size().width < px(970.);
@@ -1089,7 +1100,9 @@ impl Render for Dashboard {
                     .child(self.graph(m, cx))
                     .child(self.storage(m))
                     .child(self.docker(s, cx)),
-                Page::Hosts => scroll.child(self.hosts(m, cx)),
+                Page::Hosts => scroll
+                    .child(self.ubuntu_connection(cx))
+                    .child(self.hosts(m, cx)),
                 Page::Proxmox => scroll.child(self.proxmox(m, cx)),
                 Page::Deployments => scroll.child(self.deployments(m, cx)),
                 Page::Docker => scroll
