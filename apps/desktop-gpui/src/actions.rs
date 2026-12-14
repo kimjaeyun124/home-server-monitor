@@ -3,6 +3,19 @@ use crate::lab::{Operation, Result, SYSTEMS};
 use gpui::App;
 
 #[derive(Clone, Copy)]
+pub(super) struct BotTemplate {
+    name: &'static str,
+    address: &'static str,
+    format: &'static str,
+}
+
+const CUSTOM_AI: BotTemplate = BotTemplate {
+    name: "",
+    address: "",
+    format: "Chat Completions",
+};
+
+#[derive(Clone, Copy)]
 pub(super) enum Action {
     Host(Option<u32>),
     Guest(u32, Option<u32>),
@@ -20,7 +33,8 @@ pub(super) enum Action {
     Console(Option<&'static str>),
     Reset,
     ClearChat,
-    ConfigureBot(bool),
+    PickBot,
+    ConfigureBot(Option<BotTemplate>),
     DisconnectBot,
 }
 
@@ -336,38 +350,51 @@ impl Dashboard {
                 d.title = format!("{} · {} 삭제", r.kind, r.name);
                 d.note = format!("example.test · {}", r.value);
             }
-            ConfigureBot(add) => {
-                d.title = if add {
-                    "대화 상대 추가".into()
+            PickBot => {
+                d.title = "AI 추가".into();
+                d.note = "직접 입력하거나 예시를 골라 연결 정보를 설정하세요.".into();
+            }
+            ConfigureBot(template) => {
+                let (url, model, format) = if let Some(preset) = template {
+                    d.title = "AI 추가".into();
+                    d.note = "메시지를 전송할 때만 API를 호출합니다. 연결 정보는 창을 닫으면 사라집니다.".into();
+                    d.field("표시 이름", preset.name, cx);
+                    (preset.address, "", preset.format)
                 } else {
-                    format!("{} 연결 설정", self.chat.name())
+                    let Some((name, api)) = self.chat.connection() else {
+                        return;
+                    };
+                    d.title = format!("{name} 연결 설정");
+                    d.note =
+                        "변경하면 기존 대화가 지워집니다. 필요한 API 키는 다시 입력하세요.".into();
+                    (api.endpoint(), api.model.as_str(), api.format)
                 };
-                d.note="신뢰하는 API의 전체 주소를 입력하세요. 설정을 바꾸면 기존 대화가 지워집니다. 키는 창을 닫으면 사라집니다.".into();
-                let (url, model, format) = if add {
-                    ("", "", "Chat Completions")
-                } else {
-                    self.chat.defaults()
-                };
-                if add {
-                    d.field("표시 이름", "", cx);
-                }
-                d.field("API 주소 · https://…/v1/chat/completions", url, cx);
-                d.field("모델 ID · JSON 봇은 선택", model, cx);
                 d.fields.push((
-                    "API 키 · 필요 시 매번 새로 입력",
-                    Input::secret(cx, "키를 입력하세요"),
+                    "API 주소",
+                    Input::new(cx, "신뢰하는 API의 전체 요청 주소", url, false),
                 ));
+                d.fields.push((
+                    "모델 ID",
+                    Input::new(cx, "JSON 봇은 생략 가능", model, false),
+                ));
+                d.fields
+                    .push(("API 키", Input::secret(cx, "필요한 경우 입력하세요")));
                 d.choice("API 형식", &crate::chat_api::FORMATS, format);
             }
             DisconnectBot => {
-                d.title = format!("{} 연결 해제", self.chat.name());
-                d.note =
-                    "이 연결의 설정과 대화가 사라집니다. 이미 전송한 요청은 취소되지 않습니다."
-                        .into();
+                let Some((name, _)) = self.chat.connection() else {
+                    return;
+                };
+                d.title = format!("{name} 연결 해제");
+                d.note = "이 AI의 설정과 대화가 사라집니다. 이미 전송한 요청은 취소되지 않습니다."
+                    .into();
             }
             ClearChat => {
-                d.title = format!("{} 대화 지우기", self.chat.name());
-                d.note = "선택한 상대와 주고받은 메시지와 작성 중인 내용이 사라집니다.".into();
+                let Some((name, _)) = self.chat.connection() else {
+                    return;
+                };
+                d.title = format!("{name} 대화 지우기");
+                d.note = "선택한 AI와 주고받은 메시지와 작성 중인 내용이 사라집니다.".into();
             }
             Reset => {
                 d.title = "데모 초기화".into();
@@ -577,9 +604,11 @@ impl Dashboard {
                 m.dns.records.remove(i);
                 location = "example.test".into();
             }
-            ConfigureBot(_) | DisconnectBot | ClearChat => return Err("대화를 다시 선택하세요."),
+            PickBot | ConfigureBot(_) | DisconnectBot | ClearChat => {
+                return Err("대화를 다시 선택하세요.");
+            }
             Reset => {
-                self.chat = chat::Chat::new(cx);
+                self.chat = chat::Chat::default();
                 *m = Monitor::demo();
                 self.shells.clear();
                 self.node = 3;
@@ -620,7 +649,8 @@ impl Dashboard {
             Action::ClearChat | Action::ConfigureBot(_) | Action::DisconnectBot
         ) {
             match d.action {
-                Action::ConfigureBot(add) => {
+                Action::ConfigureBot(template) => {
+                    let add = template.is_some();
                     let get = |i: usize| d.fields[i].1.read(cx).text.trim();
                     let idx = usize::from(add);
                     let config = crate::chat_api::Connection::new(
@@ -644,10 +674,10 @@ impl Dashboard {
                     }
                 }
                 Action::ClearChat => self.chat.clear(cx),
-                Action::DisconnectBot => self.chat.disconnect(cx),
+                Action::DisconnectBot => self.chat.disconnect(),
                 _ => unreachable!(),
             }
-            self.chat.focus(w, cx);
+            self.focus_chat(w, cx);
             cx.notify();
             return;
         }
@@ -694,7 +724,7 @@ impl Dashboard {
     pub(super) fn cancel_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.form = None;
         if self.page == Page::Chat {
-            self.chat.focus(w, cx);
+            self.focus_chat(w, cx);
         } else if self.page == Page::Terminal {
             w.focus(&self.command.read(cx).focus.clone(), cx);
         } else {
@@ -702,7 +732,90 @@ impl Dashboard {
         }
         cx.notify();
     }
+    fn ai_choices(&self, cx: &Context<Self>) -> Div {
+        let examples = [
+            BotTemplate {
+                name: "Grok Bot",
+                address: "https://api.x.ai/v1/responses",
+                format: "Responses",
+            },
+            BotTemplate {
+                name: "Dots",
+                address: "https://api.openai.com/v1/responses",
+                format: "Responses",
+            },
+            BotTemplate {
+                name: "Duet",
+                address: "https://api.anthropic.com/v1/messages",
+                format: "Claude Messages",
+            },
+        ];
+        let pick = |preset: BotTemplate| {
+            cx.listener(move |this, _: &ClickEvent, w, cx| {
+                this.prompt(Action::ConfigureBot(Some(preset)), w, cx)
+            })
+        };
+        col()
+            .gap(px(8.))
+            .flex_shrink_0()
+            .child(
+                row()
+                    .id("ai-custom")
+                    .role(gpui::Role::Button)
+                    .aria_label("직접 입력")
+                    .cursor_pointer()
+                    .bg(rgb(BLUE_BG))
+                    .hover(|s| s.bg(rgb(0xdde9ff)))
+                    .px(px(14.))
+                    .py(px(13.))
+                    .gap(px(10.))
+                    .rounded(px(10.))
+                    .child(icon("M12 4v16 M4 12h16", CPU, 17.))
+                    .child(bold("직접 입력", 14.).text_color(rgb(CPU)))
+                    .child(label("호환 API · Ollama · JSON 봇", 12., MUTED).ml_auto())
+                    .child(icon("M9 5l7 7-7 7", CPU, 15.))
+                    .on_click(pick(CUSTOM_AI)),
+            )
+            .child(label("API 주소가 포함된 예시", 12., MUTED).mt(px(8.)))
+            .children(examples.map(|preset| {
+                row()
+                    .id(preset.name)
+                    .role(gpui::Role::Button)
+                    .aria_label(preset.name)
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .rounded(px(8.))
+                    .hover(|s| s.bg(rgb(0xf4f7fb)))
+                    .px(px(14.))
+                    .h(px(40.))
+                    .gap(px(8.))
+                    .child(bold(preset.name, 13.))
+                    .child(label(preset.address, 12., MUTED).ml_auto())
+                    .child(icon("M9 5l7 7-7 7", MUTED, 15.))
+                    .on_click(pick(preset))
+            }))
+            .child(label("JSON 봇 · API 주소 직접 입력", 12., MUTED).mt(px(8.)))
+            .child(
+                row()
+                    .gap(px(8.))
+                    .children(["Maru", "Muze", "Pickle", "Vooy"].map(|name| {
+                        button(name, name, false)
+                            .flex_1()
+                            .justify_center()
+                            .border_1()
+                            .border_color(rgb(LINE))
+                            .on_click(pick(BotTemplate {
+                                name,
+                                address: "",
+                                format: "JSON 봇",
+                            }))
+                    })),
+            )
+    }
+
     pub(super) fn dialog(&self, d: &Dialog, cx: &Context<Self>) -> Div {
+        let ai_form = matches!(d.action, Action::ConfigureBot(_));
         let dismiss = |id| {
             div()
                 .id(id)
@@ -711,7 +824,7 @@ impl Dashboard {
         };
         let pane =
             card()
-                .w(px(490.))
+                .w(px(if ai_form { 580. } else { 490. }))
                 .max_h(relative(0.92))
                 .overflow_hidden()
                 .child(
@@ -722,7 +835,16 @@ impl Dashboard {
                         .gap(px(14.))
                         .child(bold(d.title.clone(), 17.))
                         .child(label(d.note.clone(), 13., MUTED))
+                        .when(matches!(d.action, Action::PickBot), |r| {
+                            r.child(self.ai_choices(cx))
+                        })
                         .children(d.fields.iter().map(|(name, field)| {
+                            if ai_form {
+                                return row()
+                                    .flex_shrink_0()
+                                    .child(label(*name, 13., MUTED).w(px(84.)))
+                                    .child(div().flex_1().min_w_0().child(field.clone()));
+                            }
                             col()
                                 .gap(px(5.))
                                 .flex_shrink_0()
@@ -732,20 +854,35 @@ impl Dashboard {
                         .children(d.choices.iter().enumerate().map(
                             |(i, (name, choices, selected))| {
                                 col()
+                                    .when(ai_form, |s| s.flex_row().items_center())
                                     .gap(px(5.))
                                     .flex_shrink_0()
-                                    .child(label(*name, 12., MUTED))
-                                    .child(row().gap(px(5.)).flex_wrap().children(
-                                        choices.iter().enumerate().map(move |(j, c)| {
-                                            button(("choice", i * 16 + j), c, j == *selected)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if let Some(form) = &mut this.form {
-                                                        form.choices[i].2 = j;
-                                                        cx.notify();
-                                                    }
-                                                }))
-                                        }),
-                                    ))
+                                    .child(
+                                        label(*name, 12., MUTED)
+                                            .when(ai_form, |s| s.text_size(px(13.)).w(px(79.))),
+                                    )
+                                    .child(
+                                        row()
+                                            .gap(px(5.))
+                                            .flex_wrap()
+                                            .when(ai_form, |s| s.flex_1())
+                                            .children(choices.iter().enumerate().map(
+                                                move |(j, c)| {
+                                                    button(
+                                                        ("choice", i * 16 + j),
+                                                        c,
+                                                        j == *selected,
+                                                    )
+                                                    .when(ai_form, |s| s.px(px(7.)))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if let Some(form) = &mut this.form {
+                                                            form.choices[i].2 = j;
+                                                            cx.notify();
+                                                        }
+                                                    }))
+                                                },
+                                            )),
+                                    )
                             },
                         ))
                         .min_h_0(),
@@ -769,23 +906,27 @@ impl Dashboard {
                                 .child(button("cancel", "취소", false).on_click(
                                     cx.listener(|this, _, w, cx| this.cancel_dialog(w, cx)),
                                 ))
-                                .child(
-                                    button(
-                                        "confirm",
-                                        if d.fields.is_empty() {
-                                            "확인"
-                                        } else if matches!(
-                                            d.action,
-                                            Action::Console(_) | Action::Open(_, _)
-                                        ) {
-                                            "연결"
-                                        } else {
-                                            "적용"
-                                        },
-                                        true,
+                                .when(!matches!(d.action, Action::PickBot), |r| {
+                                    r.child(
+                                        button(
+                                            "confirm",
+                                            if matches!(d.action, Action::ConfigureBot(Some(_))) {
+                                                "추가"
+                                            } else if d.fields.is_empty() {
+                                                "확인"
+                                            } else if matches!(
+                                                d.action,
+                                                Action::Console(_) | Action::Open(_, _)
+                                            ) {
+                                                "연결"
+                                            } else {
+                                                "적용"
+                                            },
+                                            true,
+                                        )
+                                        .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
                                     )
-                                    .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
-                                ),
+                                }),
                         ),
                 );
         div()

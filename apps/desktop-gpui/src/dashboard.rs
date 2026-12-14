@@ -29,6 +29,10 @@ const GREEN: u32 = 0x10845c;
 const ORANGE: u32 = 0xc16a14;
 const BLUE_BG: u32 = 0xe9f0ff;
 
+const AI_ICON: &str = concat!(
+    "M10 4q1.2 7.8 8 9-6.8 1.2-8 9-1.2-7.8-8-9 6.8-1.2 8-9z ",
+    "M19 2v6 M16 5h6 M20 16v4 M18 18h4"
+);
 const PULSE: &str = "M2 12h5l3-9 4 18 3-9h5";
 const BOX: &str = "m12 2 9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10 M7.5 4.5l9 5";
 const DRIVE: &str = "M2 14l3-10h14l3 10v6H2z M2 14h20 M6 17h1 M10 17h1";
@@ -177,7 +181,7 @@ impl Dashboard {
             tab: 0,
             fullscreen: false,
             notice: String::new(),
-            chat: chat::Chat::new(cx),
+            chat: chat::Chat::default(),
         }
     }
 
@@ -247,11 +251,7 @@ impl Dashboard {
                 "M2 12h20 M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20 M12 2c-6 5-6 15 0 20 6-5 6-15 0-20",
             ),
             (Page::Activity, "활동", TIMER),
-            (
-                Page::Chat,
-                "AI 대화",
-                "M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2z M8 9h8 M8 13h5",
-            ),
+            (Page::Chat, "AI", AI_ICON),
             (
                 Page::Settings,
                 "설정",
@@ -281,7 +281,7 @@ impl Dashboard {
                         } else {
                             this.navigate(page, cx);
                             if page == Page::Chat {
-                                this.chat.focus(w, cx);
+                                this.focus_chat(w, cx);
                             } else if page == Page::Terminal {
                                 w.focus(&this.command.read(cx).focus.clone(), cx);
                             } else {
@@ -940,7 +940,7 @@ impl Render for Dashboard {
             Page::Dns => "도메인 · DNS",
             Page::Activity => "활동과 알림",
             Page::Settings => "설정",
-            Page::Chat => "AI 대화",
+            Page::Chat => "AI",
         };
         let header = row()
             .gap(px(10.))
@@ -1015,16 +1015,10 @@ impl Render for Dashboard {
                         .gap(px(10.))
                         .flex_shrink_0()
                         .child(bold(title, 21.))
-                        .child(label("이 창에서만 대화가 유지됩니다.", 12., MUTED))
-                        .child(
-                            button("reset-chat", "대화 지우기", false)
-                                .ml_auto()
-                                .border_1()
-                                .border_color(rgb(LINE))
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.prompt(Action::ClearChat, w, cx)
-                                })),
-                        ),
+                        .when(self.chat.connection().is_some(), |r| {
+                            r.child(label("이 창에서만 대화가 유지됩니다.", 12., MUTED))
+                                .child(self.add_ai_button(cx).ml_auto())
+                        }),
                 );
             } else if self.page != Page::Terminal {
                 body = body.child(header);
