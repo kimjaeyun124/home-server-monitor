@@ -183,7 +183,14 @@ impl Dashboard {
                             ))
                             .child(label(
                                 if g.docker {
-                                    format!("Docker {}개", g.containers.len())
+                                    format!(
+                                        "Docker {}개  ·  배포 {}개",
+                                        g.containers.len(),
+                                        g.containers
+                                            .iter()
+                                            .filter(|c| c.deployment.is_some())
+                                            .count()
+                                    )
                                 } else {
                                     "Docker 미설치".into()
                                 },
@@ -220,6 +227,16 @@ impl Dashboard {
                             Action::Open(key, Page::Docker),
                             cx,
                         ))
+                        .child(
+                            self.act(
+                                "guest-deploy",
+                                "배포 관리",
+                                Action::Open(key, Page::Deployments),
+                                cx,
+                            )
+                            .bg(rgb(BLUE_BG))
+                            .border_color(rgb(0xcad9ff)),
+                        )
                     })
                 })
                 .when(!g.running, |r| {
@@ -271,7 +288,7 @@ impl Dashboard {
                         ),
                         g.containers
                             .iter()
-                            .map(|c| c.name)
+                            .map(|c| c.name.as_ref())
                             .collect::<Vec<_>>()
                             .join("  ·  "),
                     )),

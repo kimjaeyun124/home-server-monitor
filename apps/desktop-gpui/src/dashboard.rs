@@ -11,6 +11,8 @@ mod actions;
 mod chat;
 #[path = "console.rs"]
 mod console;
+#[path = "deployment_page.rs"]
+mod deployment_page;
 #[path = "pages.rs"]
 mod pages;
 use crate::{Command, run_command};
@@ -99,6 +101,7 @@ enum Page {
     Storage,
     Hosts,
     Proxmox,
+    Deployments,
     Terminal,
     Dns,
     Activity,
@@ -129,6 +132,7 @@ pub struct Dashboard {
     fullscreen: bool,
     notice: String,
     chat: chat::Chat,
+    deployment: deployment_page::Selection,
 }
 
 impl Dashboard {
@@ -182,11 +186,13 @@ impl Dashboard {
             fullscreen: false,
             notice: String::new(),
             chat: chat::Chat::default(),
+            deployment: Default::default(),
         }
     }
 
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
+        self.deployment.targets = false;
         self.form = None;
         self.fullscreen = false;
         self.quick_menu = None;
@@ -221,6 +227,7 @@ impl Dashboard {
             return;
         }
         self.filter = 0;
+        self.deployment = Default::default();
         self.clean_selection.clear();
         self.search.update(cx, |s, c| s.set(String::new(), c));
         self.command.update(cx, |s, c| s.set(String::new(), c));
@@ -242,6 +249,7 @@ impl Dashboard {
                 "Proxmox",
                 "M3 3h18v13H3z M12 16v5 M8 21h8 M7 7l3 3-3 3 M13 12h4",
             ),
+            (Page::Deployments, "배포 관리", deployment_page::CLOUD),
             (Page::Docker, "Docker", BOX),
             (Page::Terminal, "터미널", "M4 5l7 7-7 7 M13 18h7"),
             (Page::Storage, "저장 공간", DRIVE),
@@ -268,8 +276,8 @@ impl Dashboard {
                 let color = if active { CPU } else { 0x4b586c };
                 row()
                     .id(title)
-                    .gap(px(if narrow { 4. } else { 10. }))
-                    .px(px(if narrow { 4. } else { 12. }))
+                    .gap(px(if narrow { 3. } else { 10. }))
+                    .px(px(if narrow { 3. } else { 12. }))
                     .h(px(34.))
                     .rounded(px(8.))
                     .cursor_pointer()
@@ -290,7 +298,10 @@ impl Dashboard {
                         }
                     }))
                     .child(icon(path, color, if narrow { 15. } else { 17. }))
-                    .child(label(title, 13., color).font_weight(FontWeight::SEMIBOLD))
+                    .child(
+                        label(title, if narrow { 12. } else { 13. }, color)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
                     .when(
                         !narrow
                             && page == Page::Docker
@@ -659,7 +670,7 @@ impl Dashboard {
                         0
                     })
                 }),
-                3 => rows.sort_by_key(|(_, c)| c.name),
+                3 => rows.sort_by(|a, b| a.1.name.cmp(&b.1.name)),
                 _ => {}
             }
         }
@@ -771,14 +782,14 @@ impl Dashboard {
                             .flex_1()
                             .gap(px(9.))
                             .child(icon(BOX, MUTED, 16.))
-                            .child(bold(c.name, 13.)),
+                            .child(bold(c.name.to_string(), 13.).truncate()),
                     )
                     .child(row().w(px(114.)).gap(px(6.)).child(dot(color)).child(label(
                         c.status.label(),
                         12.,
                         color,
                     )))
-                    .child(label(c.port, 12., MUTED).w(px(85.)))
+                    .child(label(c.port.to_string(), 12., MUTED).w(px(85.)).truncate())
                     .child(label(cpu, 13., INK).text_right().w(px(80.)))
                     .child(label(ram, 13., INK).text_right().w(px(110.)))
                     .child(icon("m9 5 7 7-7 7", MUTED, 14.).ml(px(12.)))
@@ -840,7 +851,7 @@ impl Dashboard {
                             .gap(px(10.))
                             .mt(px(15.))
                             .child(icon(BOX, CPU, 22.))
-                            .child(bold(c.name, 21.)),
+                            .child(bold(c.name.to_string(), 21.).truncate()),
                     )
                     .child(label(format!("{} · {}", h.name, h.address), 12., MUTED).truncate())
                     .children(fields.into_iter().map(|(name, value)| {
@@ -872,7 +883,7 @@ impl Dashboard {
                                     self.act(
                                         op.title(),
                                         op.title(),
-                                        Action::Container(c.name, op),
+                                        Action::Container(c.name.to_string(), op),
                                         cx,
                                     )
                                 }),
@@ -881,7 +892,7 @@ impl Dashboard {
                                 r.child(self.act(
                                     "open-shell",
                                     "터미널",
-                                    Action::Console(Some(c.name)),
+                                    Action::Console(Some(c.name.to_string())),
                                     cx,
                                 ))
                             }),
@@ -895,6 +906,22 @@ impl Dashboard {
                         12.,
                         MUTED,
                     ))
+                    .when_some(
+                        c.deployment
+                            .as_ref()
+                            .filter(|_| self.page != Page::Deployments && h.can_deploy()),
+                        |r, d| {
+                            let project = d.project.clone();
+                            let name = c.name.to_string();
+                            r.child(button("manage-service", "배포 관리", true).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.deployment.select_project(&project);
+                                    this.deployment.service = Some(name.clone());
+                                    this.navigate(Page::Deployments, cx);
+                                }),
+                            ))
+                        },
+                    )
                     .child(bold("최근 상태", 13.))
                     .child(label(
                         format!("{} · {}", c.name, c.status.label()),
@@ -905,7 +932,7 @@ impl Dashboard {
                         self.monitor
                             .read(cx)
                             .lab
-                            .logs(c.name)
+                            .logs(&c.name)
                             .take(5)
                             .map(|e| label(format!("{} · {}", e.age(), e.detail), 12., MUTED)),
                     ),
@@ -937,6 +964,7 @@ impl Render for Dashboard {
             Page::Storage => "저장 공간",
             Page::Terminal => "터미널",
             Page::Proxmox => "Proxmox",
+            Page::Deployments => "배포 관리",
             Page::Dns => "도메인 · DNS",
             Page::Activity => "활동과 알림",
             Page::Settings => "설정",
@@ -1063,6 +1091,7 @@ impl Render for Dashboard {
                     .child(self.docker(s, cx)),
                 Page::Hosts => scroll.child(self.hosts(m, cx)),
                 Page::Proxmox => scroll.child(self.proxmox(m, cx)),
+                Page::Deployments => scroll.child(self.deployments(m, cx)),
                 Page::Docker => scroll
                     .child(self.docker(s, cx))
                     .when(h.docker, |r| r.child(self.cleanup_page(h, cx))),

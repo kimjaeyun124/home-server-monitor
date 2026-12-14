@@ -1,6 +1,7 @@
 //! 서버 없이 현재 선택한 대상의 측정값을 생성한다.
 //! 한 번의 갱신으로 메뉴 막대와 대시보드가 같은 표본을 사용한다.
 use crate::lab::{Lab, Result};
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 
 pub const HISTORY: usize = 300;
@@ -241,10 +242,11 @@ impl Status {
 
 #[derive(Clone)]
 pub struct Container {
-    pub name: &'static str,
-    pub image: &'static str,
-    pub port: &'static str,
+    pub name: Cow<'static, str>,
+    pub image: Cow<'static, str>,
+    pub port: Cow<'static, str>,
     pub status: Status,
+    pub deployment: Option<Box<crate::deploy::Deployment>>,
     pub memory_mib: u32,
     pub share: f32,
 }
@@ -261,65 +263,73 @@ impl Container {
 
 pub const CONTAINERS: [Container; 8] = [
     Container {
-        name: "screenbridge-api",
-        image: "screenbridge-api:latest",
-        port: "8443",
+        name: Cow::Borrowed("screenbridge-api"),
+        image: Cow::Borrowed("screenbridge-api:latest"),
+        port: Cow::Borrowed("8443"),
+        deployment: None,
         status: Status::Running,
         memory_mib: 420,
         share: 7.4,
     },
     Container {
-        name: "postgres",
-        image: "postgres:16",
-        port: "5432",
+        name: Cow::Borrowed("postgres"),
+        image: Cow::Borrowed("postgres:16"),
+        port: Cow::Borrowed("5432"),
+        deployment: None,
         status: Status::Running,
         memory_mib: 3277,
         share: 5.2,
     },
     Container {
-        name: "remotesleep-server",
-        image: "remotesleep-server:latest",
-        port: "8080",
+        name: Cow::Borrowed("remotesleep-server"),
+        image: Cow::Borrowed("remotesleep-server:latest"),
+        port: Cow::Borrowed("8080"),
+        deployment: None,
         status: Status::Running,
         memory_mib: 640,
         share: 3.1,
     },
     Container {
-        name: "nginx",
-        image: "nginx:alpine",
-        port: "80, 443",
+        name: Cow::Borrowed("nginx"),
+        image: Cow::Borrowed("nginx:alpine"),
+        port: Cow::Borrowed("80, 443"),
+        deployment: None,
         status: Status::Running,
         memory_mib: 96,
         share: 1.6,
     },
     Container {
-        name: "redis",
-        image: "redis:7-alpine",
-        port: "6379",
+        name: Cow::Borrowed("redis"),
+        image: Cow::Borrowed("redis:7-alpine"),
+        port: Cow::Borrowed("6379"),
+        deployment: None,
         status: Status::Running,
         memory_mib: 720,
         share: 0.9,
     },
     Container {
-        name: "pihole",
-        image: "pihole/pihole:latest",
-        port: "53",
+        name: Cow::Borrowed("pihole"),
+        image: Cow::Borrowed("pihole/pihole:latest"),
+        port: Cow::Borrowed("53"),
+        deployment: None,
         status: Status::Running,
         memory_mib: 88,
         share: 0.4,
     },
     Container {
-        name: "vaultwarden",
-        image: "vaultwarden/server:latest",
-        port: "8081",
+        name: Cow::Borrowed("vaultwarden"),
+        image: Cow::Borrowed("vaultwarden/server:latest"),
+        port: Cow::Borrowed("8081"),
+        deployment: None,
         status: Status::Restarting,
         memory_mib: 0,
         share: 0.0,
     },
     Container {
-        name: "backup-cron",
-        image: "alpine:3.20",
-        port: "—",
+        name: Cow::Borrowed("backup-cron"),
+        image: Cow::Borrowed("alpine:3.20"),
+        port: Cow::Borrowed("—"),
+        deployment: None,
         status: Status::Stopped,
         memory_mib: 0,
         share: 0.0,

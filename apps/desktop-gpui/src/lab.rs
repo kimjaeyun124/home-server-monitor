@@ -52,6 +52,7 @@ pub struct Host {
     pub gateway: String,
     pub docker: bool,
     pub containers: Vec<Container>,
+    pub projects: Vec<String>,
     pub unused: Vec<(&'static str, &'static str, u32)>,
     pub cleanup: bool,
     pub bridge: String,
@@ -95,9 +96,9 @@ impl Host {
             } else {
                 for (i, &(name, image, port)) in presets.iter().enumerate() {
                     containers.push(Container {
-                        name,
-                        image,
-                        port,
+                        name: name.into(),
+                        image: image.into(),
+                        port: port.into(),
                         memory_mib: [520, 120, 32][i],
                         ..CONTAINERS[i].clone()
                     });
@@ -117,6 +118,7 @@ impl Host {
             gateway: "192.0.2.1".into(),
             docker,
             containers,
+            projects: Vec::new(),
             cleanup: false,
             unused: vec![
                 ("이미지", "nginx:1.24", 1),
@@ -224,7 +226,7 @@ pub struct Event {
     at: std::time::Instant,
     pub target: String,
     pub detail: String,
-    container: Option<(u32, &'static str)>,
+    container: Option<(u32, String)>,
 }
 
 impl Event {
@@ -261,6 +263,7 @@ impl Lab {
         ] {
             let mut host = Host::new(id, name, kind, Some(node));
             host.resources(2, ram).unwrap();
+            host.seed_services();
             hosts.push(host);
         }
         let mut lab = Self {
@@ -306,22 +309,24 @@ impl Lab {
             .find(|h| h.id == id)
             .ok_or("대상을 찾을 수 없습니다.")
     }
-    pub fn logs(&self, name: &'static str) -> impl Iterator<Item = &Event> {
-        self.events
-            .iter()
-            .filter(move |e| e.container == Some((self.active, name)))
+    pub fn logs(&self, name: &str) -> impl Iterator<Item = &Event> {
+        self.events.iter().filter(move |e| {
+            e.container
+                .as_ref()
+                .is_some_and(|(host, service)| *host == self.active && service == name)
+        })
     }
     pub fn log(
         &mut self,
         target: impl Into<String>,
         detail: impl Into<String>,
-        container: Option<(u32, &'static str)>,
+        container: Option<(u32, &str)>,
     ) {
         self.events.push_front(Event {
             at: std::time::Instant::now(),
             target: target.into(),
             detail: detail.into(),
-            container,
+            container: container.map(|(host, name)| (host, name.to_owned())),
         });
         self.events.truncate(100);
     }

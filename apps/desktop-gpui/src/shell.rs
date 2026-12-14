@@ -13,15 +13,15 @@ pub enum Line {
     Output(String),
     DockerHeader,
     Container {
-        name: &'static str,
+        name: String,
         status: Status,
-        port: &'static str,
+        port: String,
     },
 }
 
 pub struct Shell {
     pub host: u32,
-    pub container: Option<&'static str>,
+    pub container: Option<String>,
     pub lines: VecDeque<Line>,
     pub history: VecDeque<String>,
     pub cursor: usize,
@@ -30,10 +30,10 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(host: u32, container: Option<&'static str>) -> Self {
+    pub fn new(host: u32, container: Option<&str>) -> Self {
         Self {
             host,
-            container,
+            container: container.map(str::to_owned),
             lines: VecDeque::from([Line::Welcome]),
             history: VecDeque::new(),
             cursor: 0,
@@ -44,7 +44,7 @@ impl Shell {
     pub fn live(&self, h: &Host) -> bool {
         self.host == h.id
             && h.running
-            && self.container.is_none_or(|n| {
+            && self.container.as_deref().is_none_or(|n| {
                 h.docker
                     && h.containers
                         .iter()
@@ -93,7 +93,7 @@ impl Shell {
         }
         Some(format!("{prefix} {}", found.name))
     }
-    pub fn run(&mut self, lab: &Lab, command: &str) -> Option<(&'static str, Operation)> {
+    pub fn run<'a>(&mut self, lab: &'a Lab, command: &str) -> Option<(&'a str, Operation)> {
         let h = lab.current();
         if !self.live(h) {
             self.write("세션이 종료되었습니다.");
@@ -106,8 +106,8 @@ impl Shell {
         self.history.push_front(command.into());
         self.history.truncate(50);
         self.cursor = 0;
-        let target = self.container.unwrap_or(&h.name);
         self.append([Line::Command(command.into())]);
+        let target = self.container.as_deref().unwrap_or(&h.name);
         let words: Vec<_> = command.split_whitespace().collect();
         let inside = self.container.is_some();
         let output = match words.as_slice() {
@@ -171,9 +171,9 @@ impl Shell {
                     .iter()
                     .filter(|c| words.len() == 3 || c.status == Status::Running)
                     .map(|c| Line::Container {
-                        name: c.name,
+                        name: c.name.to_string(),
                         status: c.status,
-                        port: c.port,
+                        port: c.port.to_string(),
                     });
                 self.append(std::iter::once(Line::DockerHeader).chain(rows));
                 return None;
@@ -182,7 +182,7 @@ impl Shell {
                 Some(c) => match *verb {
                     "logs" => {
                         let mut entries = lab
-                            .logs(c.name)
+                            .logs(&c.name)
                             .take(20)
                             .map(|e| format!("[{}] {}", e.age(), e.detail))
                             .collect::<Vec<_>>();
@@ -202,7 +202,7 @@ impl Shell {
                             _ => Operation::Restart,
                         };
                         if op.available(c.status) {
-                            return Some((c.name, op));
+                            return Some((&c.name, op));
                         }
                         "현재 상태에서 이 작업을 수행할 수 없습니다.".into()
                     }
@@ -248,11 +248,9 @@ mod tests {
             .lines
             .iter()
             .filter_map(|line| match line {
-                Line::Container {
-                    name: "postgres",
-                    status,
-                    port: "5432",
-                } => Some(status.label()),
+                Line::Container { name, status, port } if name == "postgres" && port == "5432" => {
+                    Some(status.label())
+                }
                 _ => None,
             })
             .collect();

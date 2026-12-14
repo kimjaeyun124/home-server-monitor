@@ -11,7 +11,7 @@ const OUTPUT: u32 = 0xc7c9d1;
 impl Dashboard {
     pub(super) fn open_shell(
         &mut self,
-        container: Option<&'static str>,
+        container: Option<&str>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -102,6 +102,7 @@ impl Dashboard {
         }
         if key == "escape" {
             self.selected = None;
+            self.deployment.targets = false;
             self.chart.reset();
             self.fullscreen = false;
             self.notice.clear();
@@ -162,7 +163,7 @@ impl Dashboard {
                 }
                 let lab = &self.monitor.read(cx).lab;
                 if let Some((name, op)) = shell.run(lab, &command) {
-                    self.prompt(Action::Container(name, op), w, cx);
+                    self.prompt(Action::Container(name.into(), op), w, cx);
                 }
             }
             "tab" => {
@@ -217,7 +218,7 @@ impl Dashboard {
                         ),
                 );
         };
-        let target = shell.container.unwrap_or(&h.name);
+        let target = shell.container.as_deref().unwrap_or(&h.name);
         let toolbar =
             row()
                 .h(px(49.))
@@ -312,7 +313,7 @@ impl Dashboard {
             .children(shell.lines.iter().enumerate().map(|(i, line)| {
                 match line {
                     Line::Welcome => label(
-                        if let Some(container) = shell.container {
+                        if let Some(container) = &shell.container {
                             format!("{}  /  Docker  /  {container}", h.name)
                         } else {
                             format!("{}  ·  CPU {}코어  ·  RAM {} GiB", h.kind, h.cores, h.ram)
@@ -547,8 +548,8 @@ impl Dashboard {
             .children(self.shells.iter().enumerate().map(|(i, s)| {
                 let on = self.tab == i;
                 let color = if on { 0xfafaff } else { 0xc2c6ce };
-                let title = s.container.unwrap_or(&h.name).to_owned();
-                let location: SharedString = match s.container {
+                let title = s.container.as_deref().unwrap_or(&h.name).to_owned();
+                let location: SharedString = match &s.container {
                     Some(name) => format!("{}  ›  Docker  ›  {name}", h.name),
                     None => format!("{}  ·  {}", h.name, h.kind),
                 }
@@ -641,12 +642,7 @@ fn command_row(target: &str, spaced: bool) -> Div {
         .child(label("~ %", 15., 0xb4bac6).flex_shrink_0())
 }
 
-fn docker_row(
-    name: &'static str,
-    status: &'static str,
-    port: &'static str,
-    state: Option<Status>,
-) -> Div {
+fn docker_row(name: &str, status: &'static str, port: &str, state: Option<Status>) -> Div {
     let color = if state.is_some() { OUTPUT } else { 0x8d9db5 };
     let state_color = match state {
         Some(Status::Running) => 0x77d6ae,
@@ -656,9 +652,9 @@ fn docker_row(
     };
     row()
         .flex_shrink_0()
-        .child(label(name, 15., color).w(px(225.)))
+        .child(label(name.to_owned(), 15., color).w(px(225.)).truncate())
         .child(label(status, 15., state_color).w(px(126.)))
-        .child(label(port, 15., color))
+        .child(label(port.to_owned(), 15., color))
 }
 
 struct ToolLabel(SharedString);

@@ -1,6 +1,9 @@
 use super::*;
 use crate::lab::{Operation, Result, SYSTEMS};
 use gpui::App;
+#[path = "deployment_form.rs"]
+mod deployment_form;
+pub(super) use deployment_form::Request;
 
 #[derive(Clone, Copy)]
 pub(super) struct BotTemplate {
@@ -15,7 +18,7 @@ const CUSTOM_AI: BotTemplate = BotTemplate {
     format: "Chat Completions",
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Action {
     Host(Option<u32>),
     Guest(u32, Option<u32>),
@@ -24,13 +27,14 @@ pub(super) enum Action {
     Copy(u32, bool),
     Restore(u32),
     Forget(u32),
-    Container(&'static str, Operation),
+    Container(String, Operation),
+    Deployment(Request),
     Clean,
     Zone,
     Record(Option<usize>),
     RemoveRecord(usize),
     Open(u32, Page),
-    Console(Option<&'static str>),
+    Console(Option<String>),
     Reset,
     ClearChat,
     PickBot,
@@ -91,11 +95,11 @@ impl Dashboard {
         button(id, title, false)
             .border_1()
             .border_color(rgb(LINE))
-            .on_click(cx.listener(move |this, _, w, cx| this.prompt(action, w, cx)))
+            .on_click(cx.listener(move |this, _, w, cx| this.prompt(action.clone(), w, cx)))
     }
     fn enter_target(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         match action {
-            Action::Console(container) => self.open_shell(container, w, cx),
+            Action::Console(container) => self.open_shell(container.as_deref(), w, cx),
             Action::Open(id, page) => {
                 w.focus(&self.focus, cx);
                 if self.monitor.read(cx).lab.active != id {
@@ -118,7 +122,7 @@ impl Dashboard {
         use Action::*;
         let model = self.monitor.clone();
         let mut d = Dialog {
-            action,
+            action: action.clone(),
             target: model.read(cx).lab.active,
             title: String::new(),
             note: String::new(),
@@ -126,7 +130,7 @@ impl Dashboard {
             choices: vec![],
             error: "",
         };
-        let h = model.read(cx).lab.current().clone();
+        let h = model.read(cx).lab.current();
         d.note = format!("{} · 데모에만 반영됩니다.", h.name);
         match action {
             Open(_, _) | Console(_) => {
@@ -290,6 +294,13 @@ impl Dashboard {
                     d.field("새 이름", format!("{name}-copy"), cx);
                 }
             }
+            Deployment(request) => {
+                if let Err(err) = request.form(&mut d, &model, cx) {
+                    self.notice = err.into();
+                    cx.notify();
+                    return;
+                }
+            }
             Container(name, op) => {
                 d.title = format!("{name} {}", op.title());
                 d.note = format!("{} · 이 컨테이너를 {}하시겠습니까?", h.name, op.title());
@@ -424,7 +435,9 @@ impl Dashboard {
         let number = |i: usize| v[i].parse::<u32>().map_err(|_| "숫자를 확인하세요.");
         let lab = &mut m.lab;
         let mut location = lab.current().name.clone();
-        match d.action {
+        let mut detail = d.title.clone();
+        let mut changed = None;
+        match d.action.clone() {
             Host(id) => {
                 let address = &v[1];
                 if !address.is_empty()
@@ -548,33 +561,15 @@ impl Dashboard {
                 location = lab.host(restored)?.name.clone();
             }
             Container(name, op) => {
-                lab.current_mut().control(name, op)?;
-                // 앞쪽 컨테이너 탭을 닫아도 명령을 보낸 서버 탭을 유지한다.
-                let closing_current = self
-                    .shells
-                    .get(self.tab)
-                    .is_some_and(|s| s.host == d.target && s.container == Some(name));
-                for i in (0..self.shells.len()).rev() {
-                    let s = &self.shells[i];
-                    if s.host == d.target && s.container == Some(name) {
-                        self.shells.remove(i);
-                        if i < self.tab {
-                            self.tab -= 1;
-                        }
-                    }
-                }
-                self.tab = self.tab.min(self.shells.len().saturating_sub(1));
-                if closing_current {
-                    let draft = self
-                        .shells
-                        .get_mut(self.tab)
-                        .map(|s| std::mem::take(&mut s.draft))
-                        .unwrap_or_default();
-                    self.command.update(cx, |f, c| f.set(draft, c));
-                }
+                lab.current_mut().control(&name, op)?;
+                changed = Some(name);
                 if op == Operation::Delete {
                     self.selected = None;
                 }
+            }
+            Deployment(request) => {
+                (detail, changed) =
+                    request.apply(d, &v, lab.current_mut(), &mut self.deployment)?;
             }
             Clean => {
                 lab.current_mut().clean(&self.clean_selection)?;
@@ -610,6 +605,7 @@ impl Dashboard {
             Reset => {
                 self.chat = chat::Chat::default();
                 *m = Monitor::demo();
+                self.deployment = Default::default();
                 self.shells.clear();
                 self.node = 3;
                 self.guest = None;
@@ -628,11 +624,38 @@ impl Dashboard {
             }
             Open(_, _) | Console(_) => return Err("대상을 다시 선택하세요."),
         }
-        let container = match d.action {
-            Container(name, _) => Some((d.target, name)),
-            _ => None,
-        };
-        lab.log(location, d.title.clone(), container);
+        if let Some(name) = changed.as_ref()
+            && !matches!(d.action, Deployment(Request::Attach { .. }))
+        {
+            // 앞쪽 컨테이너 탭을 닫아도 명령을 보낸 서버 탭을 유지한다.
+            let closing_current = self
+                .shells
+                .get(self.tab)
+                .is_some_and(|s| s.host == d.target && s.container.as_ref() == Some(name));
+            for i in (0..self.shells.len()).rev() {
+                let s = &self.shells[i];
+                if s.host == d.target && s.container.as_ref() == Some(name) {
+                    self.shells.remove(i);
+                    if i < self.tab {
+                        self.tab -= 1;
+                    }
+                }
+            }
+            self.tab = self.tab.min(self.shells.len().saturating_sub(1));
+            if closing_current {
+                let draft = self
+                    .shells
+                    .get_mut(self.tab)
+                    .map(|s| std::mem::take(&mut s.draft))
+                    .unwrap_or_default();
+                self.command.update(cx, |f, c| f.set(draft, c));
+            }
+        }
+        lab.log(
+            location,
+            detail,
+            changed.as_deref().map(|name| (d.target, name)),
+        );
         Ok(())
     }
 
@@ -815,7 +838,8 @@ impl Dashboard {
     }
 
     pub(super) fn dialog(&self, d: &Dialog, cx: &Context<Self>) -> Div {
-        let ai_form = matches!(d.action, Action::ConfigureBot(_));
+        let deploying = matches!(d.action, Action::Deployment(Request::Configure { .. }));
+        let inline = deploying || matches!(d.action, Action::ConfigureBot(_));
         let dismiss = |id| {
             div()
                 .id(id)
@@ -824,22 +848,22 @@ impl Dashboard {
         };
         let pane =
             card()
-                .w(px(if ai_form { 580. } else { 490. }))
+                .w(px(if inline { 580. } else { 490. }))
                 .max_h(relative(0.92))
                 .overflow_hidden()
                 .child(
                     col()
                         .id("form-body")
                         .overflow_y_scroll()
-                        .p(px(22.))
-                        .gap(px(14.))
+                        .p(px(if deploying { 16. } else { 22. }))
+                        .gap(px(if deploying { 8. } else { 14. }))
                         .child(bold(d.title.clone(), 17.))
                         .child(label(d.note.clone(), 13., MUTED))
                         .when(matches!(d.action, Action::PickBot), |r| {
                             r.child(self.ai_choices(cx))
                         })
                         .children(d.fields.iter().map(|(name, field)| {
-                            if ai_form {
+                            if inline {
                                 return row()
                                     .flex_shrink_0()
                                     .child(label(*name, 13., MUTED).w(px(84.)))
@@ -854,18 +878,18 @@ impl Dashboard {
                         .children(d.choices.iter().enumerate().map(
                             |(i, (name, choices, selected))| {
                                 col()
-                                    .when(ai_form, |s| s.flex_row().items_center())
+                                    .when(inline, |s| s.flex_row().items_center())
                                     .gap(px(5.))
                                     .flex_shrink_0()
                                     .child(
                                         label(*name, 12., MUTED)
-                                            .when(ai_form, |s| s.text_size(px(13.)).w(px(79.))),
+                                            .when(inline, |s| s.text_size(px(13.)).w(px(79.))),
                                     )
                                     .child(
                                         row()
                                             .gap(px(5.))
                                             .flex_wrap()
-                                            .when(ai_form, |s| s.flex_1())
+                                            .when(inline, |s| s.flex_1())
                                             .children(choices.iter().enumerate().map(
                                                 move |(j, c)| {
                                                     button(
@@ -873,7 +897,7 @@ impl Dashboard {
                                                         c,
                                                         j == *selected,
                                                     )
-                                                    .when(ai_form, |s| s.px(px(7.)))
+                                                    .when(inline, |s| s.px(px(7.)))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         if let Some(form) = &mut this.form {
                                                             form.choices[i].2 = j;
@@ -910,7 +934,15 @@ impl Dashboard {
                                     r.child(
                                         button(
                                             "confirm",
-                                            if matches!(d.action, Action::ConfigureBot(Some(_))) {
+                                            if matches!(
+                                                d.action,
+                                                Action::Deployment(Request::Configure { .. })
+                                            ) {
+                                                "배포"
+                                            } else if matches!(
+                                                d.action,
+                                                Action::ConfigureBot(Some(_))
+                                            ) {
                                                 "추가"
                                             } else if d.fields.is_empty() {
                                                 "확인"

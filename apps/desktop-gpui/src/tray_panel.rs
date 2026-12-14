@@ -451,7 +451,7 @@ fn docker(model: &Monitor, colors: Palette) -> Div {
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(12.))
-                                .child(c.name),
+                                .child(c.name.to_string()),
                         )
                         .child(caption(c.status.label(), accent))
                 }),

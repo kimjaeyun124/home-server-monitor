@@ -1,6 +1,7 @@
 mod chart;
 mod chat_api;
 mod dashboard;
+mod deploy;
 mod dns;
 mod input;
 mod lab;
