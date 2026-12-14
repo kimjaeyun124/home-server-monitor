@@ -111,8 +111,9 @@ fn main() {
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-1", Show, None),
         ]);
-        cx.on_action(|_: &Show, cx| run_command(Command::Open, cx));
-        cx.on_action(|_: &Close, cx| run_command(Command::Close, cx));
+        // 단축키 전달 중에는 GPUI가 현재 창을 빌리고 있어 같은 창을 다시 갱신할 수 없다.
+        cx.on_action(|_: &Show, cx| cx.defer(open_dashboard));
+        cx.on_action(|_: &Close, cx| cx.defer(|cx| run_command(Command::Close, cx)));
         cx.on_action(|_: &Quit, cx| run_command(Command::Quit, cx));
         cx.set_menus([Menu::new("Home Server").items([
             MenuItem::action("대시보드 열기", Show),
