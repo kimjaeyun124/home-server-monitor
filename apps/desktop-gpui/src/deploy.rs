@@ -469,3 +469,153 @@ pub enum Release {
     Redeploy,
     Rollback(u32),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lab::{Lab, Operation};
+    use crate::shell::Shell;
+
+    #[test]
+    fn proxmox_nodes_and_unavailable_guests_reject_deployment() {
+        let mut lab = Lab::demo();
+        let node = lab.get_mut(3).unwrap();
+        node.docker = true;
+        assert!(node.project(None, "oops").is_err());
+        lab.change_state(101, Operation::Stop).unwrap();
+        let vm = lab.get_mut(101).unwrap();
+        assert!(
+            vm.publish("home", "homeassistant", Release::Redeploy)
+                .is_err()
+        );
+        vm.running = true;
+        vm.docker = false;
+        assert!(
+            vm.publish("home", "homeassistant", Release::Redeploy)
+                .is_err()
+        );
+        assert_eq!(vm.service("homeassistant").unwrap().history.len(), 1);
+    }
+
+    #[test]
+    fn same_name_and_port_on_different_guests_are_independent() {
+        let mut lab = Lab::demo();
+        for (id, project) in [(101, "home"), (103, "media")] {
+            let host = lab.get_mut(id).unwrap();
+            host.publish(project, "web", Release::New(Config::example(Source::Image)))
+                .unwrap();
+        }
+        let shell = Shell::new(101, Some("web"));
+        assert!(shell.live(lab.host(101).unwrap()));
+        assert!(!shell.live(lab.host(103).unwrap()));
+        lab.get_mut(103)
+            .unwrap()
+            .control("web", Operation::Stop)
+            .unwrap();
+        assert!(shell.live(lab.host(101).unwrap()));
+        assert!(
+            lab.get_mut(101)
+                .unwrap()
+                .publish("media", "web", Release::Redeploy)
+                .is_err()
+        );
+        assert_eq!(
+            lab.host(101).unwrap().service("web").unwrap().history.len(),
+            1
+        );
+    }
+
+    #[test]
+    fn attach_preserves_state_and_obeys_cleanup_policy() {
+        let mut lab = Lab::demo();
+        let h = lab.current_mut();
+        h.project(None, "local").unwrap();
+        h.attach("local", "nginx").unwrap();
+        h.attach("local", "backup-cron").unwrap();
+        assert_eq!(h.containers.len(), 8);
+        assert_eq!(h.running_count(), 6);
+        assert!(h.attach("local", "nginx").is_err());
+        h.project(Some("local"), "new").unwrap();
+        assert!(h.remove_project("new").is_err());
+        h.publish("new", "nginx", Release::Redeploy).unwrap();
+        assert_eq!(h.service("nginx").unwrap().current().config.port, "80, 443");
+        assert!(h.control("backup-cron", Operation::Delete).is_err());
+        h.cleanup = true;
+        h.control("backup-cron", Operation::Delete).unwrap();
+        assert!(h.service("backup-cron").is_err());
+    }
+
+    #[test]
+    fn rejected_settings_leave_docker_and_history_unchanged() {
+        let mut lab = Lab::demo();
+        let vm = lab.get_mut(102).unwrap();
+        let mut git = Config::example(Source::Git);
+        git.origin = "https://user:demo@git.example.test/org/app".into();
+        let mut compose = Config::example(Source::Compose);
+        compose.file = "../stack.yml".into();
+        let mut vars = Config::example(Source::Image);
+        vars.variables = "TZ=demo; TZ=other".into();
+        let mut ports = Config::example(Source::Image);
+        ports.port = "3333, 05432".into();
+        let mut domain = Config::example(Source::Image);
+        domain.domain = "PHOTOS.EXAMPLE.TEST".into();
+        for cfg in [git, compose, vars, ports, domain] {
+            assert!(vm.publish("immich", "extra", Release::New(cfg)).is_err());
+        }
+        assert_eq!(vm.containers.len(), 3);
+        assert_eq!(vm.service("immich-server").unwrap().history.len(), 1);
+    }
+
+    #[test]
+    fn rollback_rechecks_ports_before_creating_a_new_revision() {
+        let mut lab = Lab::demo();
+        let vm = lab.get_mut(102).unwrap();
+        let mut config = Config::example(Source::Git);
+        config.domain = "app.example.test".into();
+        config.https = true;
+        config.variables = "A=1; TZ=Asia/Seoul".into();
+        vm.publish("immich", "site", Release::New(config.clone()))
+            .unwrap();
+        config.port = "3001".into();
+        config.branch = "dev".into();
+        config.variables.clear();
+        vm.publish("immich", "site", Release::Edit(config)).unwrap();
+        let mut other = Config::example(Source::Database);
+        other.port = "3000".into();
+        vm.publish("immich", "store", Release::New(other)).unwrap();
+        assert!(vm.publish("immich", "site", Release::Rollback(1)).is_err());
+        assert_eq!(vm.service("site").unwrap().current().number, 2);
+        vm.publish(
+            "immich",
+            "store",
+            Release::Edit(Config::example(Source::Database)),
+        )
+        .unwrap();
+        assert_eq!(vm.publish("immich", "site", Release::Rollback(1)), Ok(3));
+        let current = vm.service("site").unwrap().current();
+        assert_eq!(current.rollback, Some(1));
+        assert_eq!(current.config.branch, "main");
+        assert_eq!(current.config.keys().collect::<Vec<_>>(), ["A", "TZ"]);
+        assert_eq!(current.config.route(), "https://app.example.test");
+        let c = vm.containers.iter().find(|c| c.name == "site").unwrap();
+        assert_eq!(c.port, "3000");
+        assert_eq!(c.image, "local/site:v3");
+    }
+
+    #[test]
+    fn deployment_history_is_bounded_and_does_not_create_vm_snapshots() {
+        let mut lab = Lab::demo();
+        let snapshots = lab.copies.len();
+        let host = lab.get_mut(103).unwrap();
+        for _ in 0..12 {
+            host.publish("media", "jellyfin", Release::Redeploy)
+                .unwrap();
+        }
+        assert_eq!(host.service("jellyfin").unwrap().history.len(), 10);
+        assert!(
+            host.publish("media", "jellyfin", Release::Rollback(1))
+                .is_err()
+        );
+        assert_eq!(lab.copies.len(), snapshots);
+    }
+}
