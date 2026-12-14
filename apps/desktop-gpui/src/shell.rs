@@ -222,6 +222,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn prompt_like_output_stays_plain_text() {
+        let lab = Lab::demo();
+        let mut shell = Shell::new(1, None);
+        let text = format!("{} ~ % uptime", lab.current().name);
+        let command = format!("echo {text}");
+        shell.run(&lab, &command);
+        assert_eq!(shell.lines.len(), 2);
+        assert!(matches!(&shell.lines[0], Line::Command(cmd) if cmd == &command));
+        assert!(matches!(&shell.lines[1], Line::Output(out) if out == &text));
+    }
+
+    #[test]
+    fn docker_rows_keep_the_status_at_command_time() {
+        let mut lab = Lab::demo();
+        let mut shell = Shell::new(1, None);
+        shell.run(&lab, "docker ps");
+        assert_eq!(shell.lines.len(), lab.current().running_count() + 2);
+        assert!(matches!(shell.lines[1], Line::DockerHeader));
+        lab.current_mut()
+            .control("postgres", Operation::Stop)
+            .unwrap();
+        shell.run(&lab, "docker ps -a");
+        let statuses: Vec<_> = shell
+            .lines
+            .iter()
+            .filter_map(|line| match line {
+                Line::Container {
+                    name: "postgres",
+                    status,
+                    port: "5432",
+                } => Some(status.label()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(statuses, ["실행 중", "정지"]);
+    }
+
+    #[test]
     fn change_requests_require_confirmation_and_never_cross_targets() {
         let mut lab = Lab::demo();
         let mut server = Shell::new(1, None);
