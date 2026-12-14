@@ -109,6 +109,20 @@ fn run_command(command: Command, cx: &mut App) {
     }
 }
 
+fn notify_resources(cx: &App, model: &Monitor, body: String, test: bool) {
+    let (tag, title) = if test {
+        ("resource-test".to_string(), "테스트 알림")
+    } else {
+        (format!("resources-{}", model.lab.active), "자원 경고")
+    };
+    cx.show_system_notification(gpui::SystemNotification {
+        tag: tag.into(),
+        title: format!("{} · {title} (데모)", model.lab.current().name).into(),
+        body: body.into(),
+        actions: Vec::new(),
+    });
+}
+
 fn main() {
     let app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
     app.on_reopen(|cx| {
@@ -176,6 +190,9 @@ fn main() {
                 monitor.update(cx, |model, cx| {
                     if !model.paused {
                         model.advance();
+                        if let Some(body) = model.check_alerts() {
+                            notify_resources(cx, model, body, false);
+                        }
                         cx.notify();
                     }
                 });

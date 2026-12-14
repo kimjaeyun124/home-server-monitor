@@ -1,5 +1,5 @@
 use super::*;
-use crate::monitor::METRIC_NAMES;
+use crate::monitor::{METRIC_NAMES, Reading};
 
 fn group(title: &str) -> Div {
     card()
@@ -422,16 +422,13 @@ impl Dashboard {
         let h = m.lab.current();
         let mut alerts = group("확인 필요");
         let mut count = 0;
-        for disk in m.disks() {
-            let pct = disk.used * 100 / disk.total;
-            if pct >= m.disk_alert {
-                alerts = alerts.child(label(
-                    format!("{}  ·  {} 사용량 {}%", h.name, disk.mount, pct),
-                    13.,
-                    ORANGE,
-                ));
-                count += 1;
-            }
+        for reading in m.readings().into_iter().filter(Reading::high) {
+            alerts = alerts.child(label(
+                format!("{}  ·  {}", h.name, reading.detail()),
+                13.,
+                ORANGE,
+            ));
+            count += 1;
         }
         if h.docker {
             for c in h.containers.iter().filter(|c| c.status != Status::Running) {
@@ -459,11 +456,159 @@ impl Dashboard {
         )
     }
 
+    fn resource_alerts(&self, m: &Monitor, cx: &Context<Self>) -> Div {
+        let [temperature, cpu, memory, system, data] = m.readings();
+        let rule =
+            |name: &'static str,
+             glyph: &str,
+             reading: Reading,
+             presets: [u32; 3],
+             field: fn(&mut Monitor) -> &mut u32| {
+                let unit = reading.unit;
+                let limit = reading.limit;
+                let source = if name == reading.name {
+                    "현재"
+                } else {
+                    reading.name
+                };
+                let max = if unit == "°C" { 120 } else { 100 };
+                let choose = |n: u32| {
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.monitor.update(cx, |m, c| {
+                            *field(m) = n.clamp(1, max);
+                            c.notify();
+                        });
+                    })
+                };
+                let step = |id, title, n| {
+                    button((name, id), title, false)
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("{name} 기준 {title}1{unit}"))
+                        .justify_center()
+                        .w(px(32.))
+                        .on_click(choose(n))
+                };
+                line()
+                    .child(icon(glyph, MUTED, 17.))
+                    .child(bold(name, 13.).w(px(92.)))
+                    .child(label(
+                        format!("{source} {:.1}{unit}", reading.value),
+                        12.,
+                        if reading.high() { ORANGE } else { MUTED },
+                    ))
+                    .child(row().ml_auto().gap(px(4.)).children(
+                        presets.into_iter().enumerate().map(|(i, n)| {
+                            let active = n == limit;
+                            button((name, i), "", active)
+                                .role(gpui::Role::Button)
+                                .aria_label(format!("{name} 기준 {n}{unit}"))
+                                .w(px(54.))
+                                .justify_center()
+                                .gap_0()
+                                .child(label(
+                                    format!("{n}{unit}"),
+                                    12.,
+                                    if active { CPU } else { MUTED },
+                                ))
+                                .on_click(choose(n))
+                        }),
+                    ))
+                    .child(
+                        row()
+                            .ml(px(5.))
+                            .border_1()
+                            .border_color(rgb(LINE))
+                            .rounded(px(8.))
+                            .child(step(3usize, "−", limit - 1))
+                            .child(bold(format!("{limit}{unit}"), 13.).w(px(50.)).text_center())
+                            .child(step(4usize, "+", limit + 1)),
+                    )
+            };
+        let status = if m.paused {
+            "갱신이 일시 정지되어 자동 알림도 멈췄습니다."
+        } else {
+            "선택한 서버의 수치가 기준 이상이 되면 한 번 알립니다."
+        };
+        let test = button("alert-test", "테스트 알림", false)
+            .border_1()
+            .border_color(rgb(LINE))
+            .on_click(cx.listener(|this, _, _, cx| {
+                crate::notify_resources(
+                    cx,
+                    this.monitor.read(cx),
+                    "자원 경고가 이 Mac에 표시됩니다.".into(),
+                    true,
+                );
+                this.notice = concat!(
+                    "테스트 알림을 요청했습니다. 보이지 않으면 시스템 설정 → 알림에서 ",
+                    "Home Server Preview를 허용하세요."
+                )
+                .into();
+                cx.notify();
+            }));
+        let enabled = m.alerts_enabled;
+        let toggle = button(
+            "alerts-enabled",
+            if enabled { "켜짐" } else { "꺼짐" },
+            false,
+        )
+        .role(gpui::Role::Button)
+        .aria_label(if enabled {
+            "Mac 알림 끄기"
+        } else {
+            "Mac 알림 켜기"
+        })
+        .px(px(6.))
+        .gap(px(8.))
+        .child(
+            row()
+                .w(px(34.))
+                .h(px(20.))
+                .px(px(2.))
+                .bg(rgb(if enabled { CPU } else { 0xb1bac8 }))
+                .rounded_full()
+                .when(enabled, |r| r.justify_end())
+                .child(div().size(px(16.)).rounded_full().bg(rgb(0xffffff))),
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.monitor.update(cx, |m, c| {
+                m.toggle_alerts();
+                c.notify();
+            });
+        }));
+        let disk = if system.value > data.value {
+            system
+        } else {
+            data
+        };
+        group("자원 알림")
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(pair("Mac 알림", status))
+                    .child(test)
+                    .child(toggle),
+            )
+            .child(rule("CPU 온도", TEMP, temperature, [60, 75, 80], |m| {
+                &mut m.temperature_alert
+            }))
+            .child(rule("CPU 사용률", CHIP, cpu, [50, 75, 90], |m| {
+                &mut m.cpu_alert
+            }))
+            .child(rule("메모리", MEMORY_ICON, memory, [60, 80, 90], |m| {
+                &mut m.memory_alert
+            }))
+            .child(rule("디스크", DRIVE, disk, [75, 85, 95], |m| {
+                &mut m.disk_alert
+            }))
+    }
+
     pub(super) fn preferences(&self, m: &Monitor, cx: &Context<Self>) -> Div {
         let h = m.lab.current();
         col()
             .gap(px(14.))
             .flex_shrink_0()
+            .child(self.resource_alerts(m, cx))
             .child(
                 group("메뉴 막대")
                     .child(label(
@@ -525,21 +670,7 @@ impl Dashboard {
                     ),
             )
             .child(
-                group("알림과 관리")
-                    .child(
-                        line()
-                            .child(pair("디스크 사용량 경고", "활동 화면에 표시할 임계값"))
-                            .children([(75, "75%"), (85, "85%"), (95, "95%")].map(|(n, t)| {
-                                button(t, t, m.disk_alert == n).on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.monitor.update(cx, |m, c| {
-                                            m.disk_alert = n;
-                                            c.notify();
-                                        })
-                                    },
-                                ))
-                            })),
-                    )
+                group("관리")
                     .when(h.docker, |v| {
                         v.child(
                             line()

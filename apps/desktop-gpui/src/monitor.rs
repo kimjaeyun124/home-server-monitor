@@ -1,7 +1,7 @@
 //! 서버 없이 현재 선택한 대상의 측정값을 생성한다.
 //! 한 번의 갱신으로 메뉴 막대와 대시보드가 같은 표본을 사용한다.
 use crate::lab::{Lab, Result};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 pub const HISTORY: usize = 300;
 pub const RAM_GIB: f32 = 16.0;
@@ -76,6 +76,28 @@ impl Timeline {
     }
 }
 
+pub struct Reading {
+    pub name: &'static str,
+    pub value: f32,
+    pub limit: u32,
+    pub unit: &'static str,
+}
+
+impl Reading {
+    pub fn high(&self) -> bool {
+        self.value >= self.limit as f32
+    }
+
+    pub fn detail(&self) -> String {
+        format!(
+            "{} {:.1}{} (기준 {}{})",
+            self.name, self.value, self.unit, self.limit, self.unit
+        )
+    }
+}
+
+const REARM_SAMPLES: u8 = 5;
+
 pub struct Monitor {
     pub samples: VecDeque<Sample>,
     pub paused: bool,
@@ -83,7 +105,13 @@ pub struct Monitor {
     pub indicators: [bool; 6],
     pub show_names: bool,
     pub interval: u64,
+    pub temperature_alert: u32,
+    pub cpu_alert: u32,
+    pub memory_alert: u32,
     pub disk_alert: u32,
+    pub alerts_enabled: bool,
+    // 서버를 다시 선택해도 이미 경고한 항목은 정상 표본을 연속으로 확인한 후에만 재알림한다.
+    recovery: HashMap<u32, [u8; 5]>,
     pub dns: crate::dns::Zone,
 }
 
@@ -98,7 +126,12 @@ impl Monitor {
             indicators: [true, true, true, false, false, false],
             show_names: false,
             interval: 5,
+            temperature_alert: 80,
+            cpu_alert: 90,
+            memory_alert: 90,
             disk_alert: 85,
+            alerts_enabled: false,
+            recovery: HashMap::new(),
             dns: Default::default(),
         }
     }
@@ -109,6 +142,7 @@ impl Monitor {
             return Err("먼저 게스트를 시작하세요.");
         }
         if self.lab.active != id {
+            self.recovery.retain(|id, _| self.lab.host(*id).is_ok());
             self.lab.active = id;
             for point in &mut self.samples {
                 *point = Sample::for_host(point.second, id);
@@ -126,6 +160,65 @@ impl Monitor {
             self.samples.pop_front();
             self.samples.push_back(next);
         }
+    }
+
+    pub fn readings(&self) -> [Reading; 5] {
+        let sample = self.current();
+        let [system, data] = self.disks();
+        let percent = |name, value, limit| Reading {
+            name,
+            value,
+            limit,
+            unit: "%",
+        };
+        let disk =
+            |name, d: Disk| percent(name, d.used as f32 * 100. / d.total as f32, self.disk_alert);
+        [
+            Reading {
+                name: "CPU 온도",
+                value: sample.temperature,
+                limit: self.temperature_alert,
+                unit: "°C",
+            },
+            percent("CPU 사용률", sample.cpu, self.cpu_alert),
+            percent("메모리", sample.ram_percent(), self.memory_alert),
+            disk("시스템 디스크", system),
+            disk("데이터 디스크", data),
+        ]
+    }
+
+    pub fn toggle_alerts(&mut self) {
+        self.alerts_enabled = !self.alerts_enabled;
+        self.recovery.clear();
+    }
+
+    pub fn check_alerts(&mut self) -> Option<String> {
+        if !self.alerts_enabled || self.paused {
+            return None;
+        }
+        let readings = self.readings();
+        let recovery = self.recovery.entry(self.lab.active).or_insert([0; 5]);
+        let mut warnings = Vec::new();
+        for (reading, remaining) in readings.into_iter().zip(recovery) {
+            if reading.high() {
+                if *remaining == 0 {
+                    warnings.push(reading.detail());
+                }
+                *remaining = REARM_SAMPLES;
+            } else {
+                *remaining = remaining.saturating_sub(1);
+            }
+        }
+        if warnings.is_empty() {
+            return None;
+        }
+        let body = warnings.join(" · ");
+        self.lab.log(
+            self.lab.current().name.clone(),
+            format!("자원 경고 · {body}"),
+            None,
+        );
+        Some(body)
     }
 }
 

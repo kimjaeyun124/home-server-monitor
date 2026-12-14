@@ -253,9 +253,10 @@ fn metric_label(path: &str, name: &'static str, colors: Palette) -> Div {
 
 fn metrics(model: &Monitor, colors: Palette) -> Div {
     let sample = model.current();
+    let [temperature, cpu, memory, ..] = model.readings();
     let ram = model.lab.current().ram;
     let start = model.samples.len().saturating_sub(SAMPLES);
-    let metric = |name, path: &str, value: String, get: fn(Sample) -> f32, span| {
+    let metric = |name, path: &str, value: String, high, get: fn(Sample) -> f32, span| {
         let values = model.samples.range(start..).copied().map(get).collect();
         row()
             .h(px(METRIC_ROW))
@@ -271,6 +272,7 @@ fn metrics(model: &Monitor, colors: Palette) -> Div {
                     .w(px(111.))
                     .text_right()
                     .font_weight(FontWeight::MEDIUM)
+                    .when(high, |v| v.text_color(rgb(colors.orange)))
                     .child(value),
             )
     };
@@ -283,6 +285,7 @@ fn metrics(model: &Monitor, colors: Palette) -> Div {
             "CPU",
             "M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3",
             format!("{:.0}%", sample.cpu),
+            cpu.high(),
             |s| s.cpu,
             45.,
         ))
@@ -290,6 +293,7 @@ fn metrics(model: &Monitor, colors: Palette) -> Div {
             "온도",
             "M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0 M12 8v10 M18 5h3 M18 9h2",
             format!("{:.0}°C", sample.temperature),
+            temperature.high(),
             |s| s.temperature,
             22.,
         ))
@@ -300,6 +304,7 @@ fn metrics(model: &Monitor, colors: Palette) -> Div {
                 "{:.1} / {ram} GiB",
                 sample.ram_percent() * ram as f32 / 100.
             ),
+            memory.high(),
             Sample::ram_percent,
             20.,
         ))
