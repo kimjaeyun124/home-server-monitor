@@ -399,6 +399,92 @@ mod tests {
     use super::*;
 
     #[test]
+    fn alerts_require_opt_in_and_running_measurements() {
+        let mut m = Monitor::demo();
+        let before = m.lab.events.len();
+        assert!(m.check_alerts().is_none());
+        m.toggle_alerts();
+        m.paused = true;
+        assert!(m.check_alerts().is_none());
+        assert_eq!(m.lab.events.len(), before);
+        m.paused = false;
+        assert!(m.check_alerts().unwrap().contains("데이터 디스크 86.0%"));
+        m.toggle_alerts();
+        assert!(m.check_alerts().is_none());
+        m.toggle_alerts();
+        assert!(m.check_alerts().is_some());
+    }
+
+    #[test]
+    fn simultaneous_thresholds_emit_one_alert_and_one_event() {
+        let mut m = Monitor::demo();
+        m.toggle_alerts();
+        m.disk_alert = 86;
+        m.memory_alert = 75;
+        let sample = m.samples.back_mut().unwrap();
+        sample.temperature = 80.;
+        sample.cpu = 90.;
+        sample.ram = 12.;
+        let before = m.lab.events.len();
+        let body = m.check_alerts().unwrap();
+        for value in [
+            "CPU 온도 80.0°C",
+            "CPU 사용률 90.0%",
+            "메모리 75.0%",
+            "데이터 디스크 86.0%",
+        ] {
+            assert!(body.contains(value), "{body}");
+        }
+        assert!(!body.contains("시스템 디스크"));
+        assert!(m.check_alerts().is_none());
+        assert_eq!(m.lab.events.len(), before + 1);
+        let event = &m.lab.events[0];
+        assert_eq!(event.target, "G10");
+        assert!(event.detail.contains(&body));
+    }
+
+    #[test]
+    fn brief_recovery_or_pausing_does_not_rearm_alerts() {
+        let mut m = Monitor::demo();
+        m.toggle_alerts();
+        m.disk_alert = 95;
+        let cpu = |m: &mut Monitor, value| {
+            m.advance();
+            m.samples.back_mut().unwrap().cpu = value;
+            m.check_alerts()
+        };
+        assert!(cpu(&mut m, 89.9).is_none());
+        assert!(cpu(&mut m, 92.).is_some());
+        for _ in 1..REARM_SAMPLES {
+            assert!(cpu(&mut m, 89.).is_none());
+        }
+        m.paused = true;
+        assert!(m.check_alerts().is_none());
+        m.paused = false;
+        assert!(cpu(&mut m, 91.).is_none());
+        for _ in 0..REARM_SAMPLES {
+            assert!(cpu(&mut m, 89.).is_none());
+        }
+        assert!(cpu(&mut m, 91.).is_some());
+    }
+
+    #[test]
+    fn disks_and_hosts_have_independent_alerts() {
+        let mut m = Monitor::demo();
+        m.toggle_alerts();
+        assert!(m.check_alerts().unwrap().contains("데이터 디스크"));
+        m.disk_alert = 40;
+        let new = m.check_alerts().unwrap();
+        assert!(new.contains("시스템 디스크"));
+        assert!(!new.contains("데이터 디스크"));
+        m.select(3).unwrap();
+        assert!(m.check_alerts().unwrap().contains("시스템 디스크"));
+        assert_eq!(m.lab.events[0].target, "pve-01");
+        m.select(1).unwrap();
+        assert!(m.check_alerts().is_none());
+    }
+
+    #[test]
     fn samples_remain_bounded_and_in_order() {
         let mut monitor = Monitor::demo();
         let capacity = monitor.samples.capacity();
