@@ -408,12 +408,6 @@ impl Dashboard {
                             .child(label(format!("{}  ›", h.kind), 12., MUTED)),
                     ),
             )
-            .when(cx.global::<crate::Session>().ubuntu.is_some(), |r| {
-                r.child(
-                    button("show-ubuntu", "G10 실시간 조회  ›", true)
-                        .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Hosts, cx))),
-                )
-            })
             .child(self.navigation(false, cx))
             .child(
                 col()
