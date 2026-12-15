@@ -137,6 +137,7 @@ pub struct Dashboard {
     tabs_scroll: gpui::ScrollHandle,
     command: Entity<Input>,
     quick_menu: Option<usize>,
+    terminal_logs: console::LogPanels,
     tab: usize,
     fullscreen: bool,
     notice: String,
@@ -191,6 +192,7 @@ impl Dashboard {
             tabs_scroll: gpui::ScrollHandle::new(),
             command: Input::new(cx, "", "", true),
             quick_menu: None,
+            terminal_logs: Default::default(),
             tab: 0,
             fullscreen: false,
             notice: String::new(),
@@ -205,6 +207,7 @@ impl Dashboard {
         self.form = None;
         self.fullscreen = false;
         self.quick_menu = None;
+        self.terminal_logs.dismiss();
         self.notice.clear();
         self.selected = None;
         self.chart.reset();
@@ -1099,6 +1102,7 @@ impl Render for Dashboard {
         if self.page == Page::Chat {
             body = body.child(self.chat_panel(cx));
         } else if self.page == Page::Terminal {
+            self.terminal_logs.sync(h);
             body = body.child(self.terminal(h, cx));
         } else {
             let mut scroll = col()
