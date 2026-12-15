@@ -13,6 +13,8 @@ mod chat;
 mod console;
 #[path = "deployment_page.rs"]
 mod deployment_page;
+#[path = "live_docker.rs"]
+mod live_docker;
 #[path = "pages.rs"]
 mod pages;
 #[path = "ssh_pane.rs"]
@@ -130,6 +132,7 @@ pub struct Dashboard {
     range: usize,
     chart: Chart,
     selected: Option<usize>,
+    live_selected: Option<String>,
     filter: usize,
     sort: usize,
     search: Entity<Input>,
@@ -143,6 +146,7 @@ pub struct Dashboard {
     quick_menu: Option<usize>,
     terminal_logs: console::LogPanels,
     ssh: Option<Entity<ssh_workspace::Workspace>>,
+    resolver: Option<Entity<ssh_pane::Pane>>,
     tab: usize,
     fullscreen: bool,
     notice: String,
@@ -157,6 +161,10 @@ impl Dashboard {
         cx.observe_window_appearance(window, |_, _, cx| cx.notify())
             .detach();
         cx.observe(&monitor, |this, model, cx| {
+            if model.read(cx).live.is_some() {
+                cx.notify();
+                return;
+            }
             let timeline = Timeline::new(this.range, model.read(cx).current().second);
             if this
                 .chart
@@ -186,6 +194,7 @@ impl Dashboard {
             range: 60,
             chart: Chart::default(),
             selected: None,
+            live_selected: None,
             filter: 0,
             sort: 0,
             search,
@@ -199,6 +208,7 @@ impl Dashboard {
             quick_menu: None,
             terminal_logs: Default::default(),
             ssh: None,
+            resolver: None,
             tab: 0,
             fullscreen: false,
             notice: String::new(),
@@ -208,6 +218,7 @@ impl Dashboard {
     }
 
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.resolver = None;
         self.page = page;
         self.deployment.targets = false;
         self.form = None;
@@ -216,6 +227,7 @@ impl Dashboard {
         self.terminal_logs.dismiss();
         self.notice.clear();
         self.selected = None;
+        self.live_selected = None;
         self.chart.reset();
         cx.notify();
     }
@@ -284,10 +296,24 @@ impl Dashboard {
                 "M3 7h6 M13 7h8 M3 17h10 M17 17h4 M9 5h4v4H9z M13 15h4v4h-4z",
             ),
         ];
-        let host = self.monitor.read(cx).lab.current();
-        let links = links
-            .into_iter()
-            .filter(|(page, _, _)| page.available_for(host));
+        let model = self.monitor.read(cx);
+        let host = model.lab.current();
+        let live = model.live.as_ref();
+        let count = match live {
+            Some(session) => session
+                .latest
+                .as_ref()
+                .and_then(|s| s.docker())
+                .map(|d| d.total_containers),
+            None => host.docker.then_some(host.containers.len()),
+        };
+        let links = links.into_iter().filter(|(page, _, _)| {
+            if live.is_some() {
+                *page != Page::Proxmox
+            } else {
+                page.available_for(host)
+            }
+        });
         let group = if narrow { row() } else { col() };
         let terminal = self.page == Page::Terminal;
         let highlight = if terminal { console::TINT } else { 0xe2ebff };
@@ -314,7 +340,9 @@ impl Dashboard {
                     .when(active, |el| el.bg(rgb(highlight)))
                     .when(!active, |el| el.hover(|s| s.bg(rgb(hover))))
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        if page == Page::Terminal && this.shells.is_empty() {
+                        if this.monitor.read(cx).live.is_some() {
+                            this.live_navigate(page, w, cx);
+                        } else if page == Page::Terminal && this.shells.is_empty() {
                             this.prompt(Action::Console(None), w, cx);
                         } else {
                             this.navigate(page, cx);
@@ -332,17 +360,12 @@ impl Dashboard {
                         label(title, if narrow { 12. } else { 13. }, color)
                             .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .when(
-                        !narrow
-                            && page == Page::Docker
-                            && self.monitor.read(cx).lab.current().docker,
-                        |el| {
+                    .when_some(
+                        count.filter(|_| !narrow && page == Page::Docker),
+                        |el, count| {
                             el.child(
                                 label(
-                                    format!(
-                                        "{}",
-                                        self.monitor.read(cx).lab.current().containers.len()
-                                    ),
+                                    count.to_string(),
                                     12.,
                                     if terminal { console::DIM } else { MUTED },
                                 )
@@ -354,7 +377,31 @@ impl Dashboard {
     }
 
     fn sidebar(&self, appearance: WindowAppearance, cx: &Context<Self>) -> Stateful<Div> {
-        let h = self.monitor.read(cx).lab.current();
+        let model = self.monitor.read(cx);
+        let h = model.lab.current();
+        let live = model.live.as_ref();
+        let (name, kind, status, footer, detail) = match live {
+            Some(l) => (
+                "G10",
+                "Ubuntu Server",
+                l.status(model.paused),
+                "G10 · Ubuntu",
+                if model.paused {
+                    "갱신 일시 정지"
+                } else if l.latest.is_some() {
+                    "5초마다 실시간 갱신"
+                } else {
+                    l.status(false)
+                },
+            ),
+            None => (
+                h.name.as_str(),
+                h.kind,
+                "데모",
+                "로컬 미리보기",
+                "모의 데이터 사용 중",
+            ),
+        };
         let terminal = self.page == Page::Terminal;
         let muted = if terminal { console::DIM } else { MUTED };
         let accent = if terminal { console::ACCENT } else { CPU };
@@ -406,16 +453,29 @@ impl Dashboard {
                             })
                             .cursor_pointer()
                             .hover(|s| s.border_color(rgb(accent)))
-                            .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Hosts, cx)))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.navigate(Page::Hosts, cx);
+                                w.focus(&this.focus, cx);
+                            }))
                             .p(px(12.))
                             .gap(px(4.))
                             .child(
                                 row()
                                     .gap(px(7.))
-                                    .child(dot(if terminal { console::MINT } else { GREEN }))
-                                    .child(title(h.name.clone().into(), 15.).truncate().flex_1())
+                                    .child(dot(
+                                        if live.is_some_and(|l| model.paused || l.error.is_some()) {
+                                            ORANGE
+                                        } else if live.is_some_and(|l| l.latest.is_none()) {
+                                            CPU
+                                        } else if terminal {
+                                            console::MINT
+                                        } else {
+                                            GREEN
+                                        },
+                                    ))
+                                    .child(title(name.to_string().into(), 15.).truncate().flex_1())
                                     .child(
-                                        label("데모", 11., accent)
+                                        label(status, 11., accent)
                                             .ml_auto()
                                             .px(px(6.))
                                             .py(px(2.))
@@ -423,7 +483,7 @@ impl Dashboard {
                                             .rounded(px(4.)),
                                     ),
                             )
-                            .child(label(format!("{}  ›", h.kind), 12., muted)),
+                            .child(label(format!("{}  ›", kind), 12., muted)),
                     ),
             )
             .child(self.navigation(false, cx))
@@ -432,8 +492,8 @@ impl Dashboard {
                     .mt_auto()
                     .p(px(7.))
                     .gap(px(5.))
-                    .child(title("로컬 미리보기".into(), 12.))
-                    .child(label("모의 데이터 사용 중", 12., muted)),
+                    .child(title(footer.into(), 12.))
+                    .child(label(detail, 12., muted)),
             )
     }
 
@@ -993,12 +1053,12 @@ fn usage(c: &crate::monitor::Container, sample: Sample) -> (String, String) {
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(workspace) = &self.ssh {
-            return div().size_full().child(workspace.clone());
-        }
         let m = self.monitor.read(cx);
         if let Some(live) = &m.live {
             return self.live_dashboard(m, live, window, cx);
+        }
+        if let Some(workspace) = &self.ssh {
+            return div().size_full().child(workspace.clone());
         }
         let h = m.lab.current();
         if !self.page.available_for(h) {

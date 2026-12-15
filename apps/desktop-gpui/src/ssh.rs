@@ -36,6 +36,17 @@ pub struct Container {
 }
 
 impl Container {
+    // 같은 이름의 컨테이너로 교체되어도 항상 선택했던 전체 ID로만 접속한다.
+    pub fn from_snapshot(c: &crate::ubuntu::Container) -> Option<Self> {
+        if !valid_id(&c.id) {
+            return None;
+        }
+        Some(Self {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            state: c.state.clone(),
+        })
+    }
     pub fn running(&self) -> bool {
         self.state == "running"
     }
@@ -58,6 +69,10 @@ type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Docker 목록 형식을 확인할 수 없습니다.";
 const CONNECTION: &str = "G10 SSH 키와 등록된 호스트 키, 네트워크를 확인하세요.";
 
+pub fn valid_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn parse_list(bytes: &[u8]) -> Result<Vec<Container>> {
     let mut items = Vec::new();
     for line in std::str::from_utf8(bytes).map_err(|_| INVALID)?.lines() {
@@ -65,8 +80,7 @@ fn parse_list(bytes: &[u8]) -> Result<Vec<Container>> {
         let id = fields.next().ok_or(INVALID)?;
         let name = fields.next().ok_or(INVALID)?;
         let state = fields.next().ok_or(INVALID)?;
-        if id.len() != 64
-            || !id.bytes().all(|b| b.is_ascii_hexdigit())
+        if !valid_id(id)
             || name.is_empty()
             || name.len() > 255
             || !name
@@ -134,6 +148,7 @@ pub fn inventory() -> Result<Vec<Container>> {
 #[derive(Clone, PartialEq, Eq)]
 pub enum Target {
     Host,
+    Resolver,
     Shell(Container),
     Logs(Container),
 }
@@ -141,11 +156,12 @@ impl Target {
     pub fn name(&self) -> &str {
         match self {
             Self::Host => "G10",
+            Self::Resolver => "G10 DNS",
             Self::Shell(c) | Self::Logs(c) => &c.name,
         }
     }
     pub fn read_only(&self) -> bool {
-        matches!(self, Self::Logs(_))
+        matches!(self, Self::Logs(_) | Self::Resolver)
     }
 
     pub fn missing_shell(&self, ready: bool, code: i32) -> bool {
@@ -154,6 +170,7 @@ impl Target {
     fn command(&self) -> Result<String> {
         let command = match self {
             Self::Host => r#"exec "$SHELL" -l"#.to_string(),
+            Self::Resolver => "timeout 8 resolvectl dns 2>/dev/null || awk '$1 == \"nameserver\" { print $2 }' /etc/resolv.conf".to_owned(),
             // 컨테이너 안의 sh가 실제로 실행된 다음에만 키 입력을 허용한다.
             Self::Shell(c) if c.running() => {
                 return Ok(format!(

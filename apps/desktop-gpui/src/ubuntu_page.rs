@@ -31,7 +31,7 @@ impl Dashboard {
                 .child(
                     button("ubuntu-connect", "읽기 전용 연결", true).on_click(cx.listener(
                         |this, _, _, cx| {
-                            this.navigate(Page::Overview, cx);
+                            this.navigate(Page::Hosts, cx);
                             crate::connect_ubuntu(cx);
                         },
                     )),
@@ -44,6 +44,22 @@ impl Dashboard {
         ))
     }
 
+    pub(super) fn live_navigate(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
+        if page == Page::Terminal {
+            self.live_ssh(None, w, cx);
+            return;
+        }
+        self.navigate(page, cx);
+        if page == Page::Chat {
+            self.focus_chat(w, cx);
+        } else {
+            w.focus(&self.focus, cx);
+        }
+        if page == Page::Dns && cx.global::<crate::Session>().ubuntu.is_some() {
+            self.resolver = Some(ssh_pane::Pane::open(crate::ssh::Target::Resolver, cx));
+        }
+    }
+
     pub(super) fn live_dashboard(
         &self,
         m: &Monitor,
@@ -51,190 +67,336 @@ impl Dashboard {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let settings = self.page == Page::Settings;
-        let narrow = window.viewport_size().width < px(850.);
-        let color = if m.paused || live.error.is_some() {
+        let compact = window.viewport_size().width < px(970.);
+        let narrow = window.viewport_size().width < px(if compact { 850. } else { 1047. });
+        let terminal = self.page == Page::Terminal;
+        let mut content = col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .when(!terminal, |r| r.p(px(18.)).gap(px(12.)));
+        if compact {
+            content = content.child(
+                self.navigation(true, cx)
+                    .when(terminal, |v| v.p(px(8.)).bg(rgb(console::BAR))),
+            );
+        }
+        if terminal {
+            if let Some(space) = &self.ssh {
+                content = content.child(div().flex_1().min_h_0().child(space.clone()));
+            }
+        } else if self.page == Page::Chat {
+            content = content
+                .child(row().gap(px(10.)).child(bold("AI", 21.)).when(
+                    self.chat.connection().is_some(),
+                    |r| {
+                        r.child(label("이 창에서만 대화가 유지됩니다.", 12., MUTED))
+                            .child(self.add_ai_button(cx).ml_auto())
+                    },
+                ))
+                .child(self.chat_panel(cx));
+        } else {
+            let title = match self.page {
+                Page::Hosts => "서버",
+                Page::Docker => "Docker",
+                Page::Storage => "저장 공간",
+                Page::Settings => "설정",
+                Page::Activity => "활동",
+                Page::Deployments => "배포 관리",
+                Page::Dns => "DNS",
+                _ => "개요",
+            };
+            let state = live.status(m.paused);
+            let color = if m.paused || live.error.is_some() {
+                ORANGE
+            } else if live.latest.is_some() {
+                GREEN
+            } else {
+                CPU
+            };
+            let header = row()
+                .gap(px(10.))
+                .flex_shrink_0()
+                .child(bold(title, 21.))
+                .child(label("G10", 13., MUTED))
+                .child(dot(color))
+                .child(label(state, 12., color))
+                .child(
+                    row()
+                        .gap(px(6.))
+                        .ml_auto()
+                        .child(icon(TIMER, MUTED, 14.))
+                        .child(label(
+                            if m.paused {
+                                "일시 정지됨".to_owned()
+                            } else if let Some(s) = &live.latest {
+                                format!("{} 갱신", clock(s.collected_at))
+                            } else {
+                                "5초마다 갱신".to_owned()
+                            },
+                            12.,
+                            MUTED,
+                        )),
+                )
+                .child(
+                    button(
+                        "live-pause",
+                        if m.paused {
+                            "갱신 재개"
+                        } else {
+                            "일시 정지"
+                        },
+                        m.paused,
+                    )
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .on_click(|_, _, cx| run_command(Command::Pause, cx)),
+                )
+                .child(
+                    button("live-terminal", "터미널", false)
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .on_click(cx.listener(|this, _, w, cx| this.live_ssh(None, w, cx))),
+                );
+            content = content.child(header);
+            let mut body = col()
+                .id(("live-body", self.page as usize))
+                .overflow_y_scroll()
+                .min_h_0()
+                .flex_1()
+                .gap(px(14.))
+                .pb(px(8.));
+            if self.page == Page::Hosts {
+                body = body.child(self.live_hosts(live, m.paused, cx));
+            }
+            if self.page == Page::Settings {
+                body = body.child(self.preferences(m, cx)).child(label(
+                    "G10은 5초마다 갱신합니다. 일시 정지는 SSH 세션에 영향을 주지 않습니다.",
+                    12.,
+                    MUTED,
+                ));
+            } else if self.page == Page::Activity {
+                body = body.child(
+                    card()
+                        .p(px(17.))
+                        .gap(px(12.))
+                        .child(bold("G10 활동", 15.))
+                        .child(label(
+                            "앱을 실행한 동안 확인한 연결과 컨테이너 상태 변경",
+                            12.,
+                            MUTED,
+                        ))
+                        .when(live.events.is_empty(), |r| {
+                            r.child(label("아직 기록된 활동이 없습니다.", 13., MUTED))
+                        })
+                        .children(live.events.iter().map(|(time, text)| {
+                            row()
+                                .gap(px(12.))
+                                .pt(px(10.))
+                                .border_t_1()
+                                .border_color(rgb(LINE))
+                                .child(label(clock(*time), 12., MUTED))
+                                .child(label(text.clone(), 13., INK).flex_1().min_w_0().truncate())
+                        })),
+                );
+            } else if self.page == Page::Dns && self.resolver.is_some() {
+                body = body
+                    .child(
+                        card()
+                            .p(px(16.))
+                            .gap(px(6.))
+                            .child(
+                                row().child(bold("G10 DNS 서버", 15.)).child(
+                                    button("resolver-refresh", "새로고침", true)
+                                        .ml_auto()
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.live_navigate(Page::Dns, w, cx)
+                                        })),
+                                ),
+                            )
+                            .child(label(
+                                "Ubuntu의 네트워크 인터페이스별 DNS 서버를 SSH로 조회합니다.",
+                                12.,
+                                MUTED,
+                            )),
+                    )
+                    .when_some(self.resolver.as_ref(), |r, p| {
+                        r.child(
+                            div()
+                                .h(px(320.))
+                                .flex_shrink_0()
+                                .rounded(px(10.))
+                                .overflow_hidden()
+                                .child(p.clone()),
+                        )
+                    });
+            } else if let Some(s) = &live.latest {
+                body = match self.page {
+                    Page::Docker => body.child(self.live_docker(s, narrow, cx)),
+                    Page::Deployments => body.child(self.live_deployments(s, cx)),
+                    Page::Storage => body.child(live_storage(s, m.disk_alert)),
+                    Page::Hosts => body,
+                    _ => body
+                        .child(live_metrics(live, s, narrow))
+                        .child(live_storage(s, m.disk_alert))
+                        .child(self.live_docker(s, narrow, cx)),
+                };
+            } else {
+                body = body.child(
+                    card()
+                        .p(px(26.))
+                        .gap(px(10.))
+                        .items_center()
+                        .child(icon(PULSE, color, 24.))
+                        .child(bold(state, 17.))
+                        .child(label(
+                            live.error.map_or(
+                                if m.paused {
+                                    "갱신을 재개하면 다시 조회합니다."
+                                } else {
+                                    "G10에서 첫 측정값을 기다리고 있습니다."
+                                },
+                                |e| e.message(),
+                            ),
+                            13.,
+                            MUTED,
+                        ))
+                        .when_some(live.error, |r, e| {
+                            if e.retry() {
+                                r.child(label("잠시 후 자동으로 다시 연결합니다.", 12., MUTED))
+                            } else if cx.global::<crate::Session>().ubuntu.is_some() {
+                                r.child(
+                                    button("live-retry", "다시 연결", true)
+                                        .on_click(|_, _, cx| crate::connect_ubuntu(cx)),
+                                )
+                            } else {
+                                r
+                            }
+                        }),
+                );
+            }
+            content = content.child(body);
+        }
+        row()
+            .relative()
+            .size_full()
+            .track_focus(&self.focus)
+            .bg(rgb(if terminal { console::SURFACE } else { 0xfafbfd }))
+            .text_size(px(13.))
+            .text_color(rgb(INK))
+            .when(!terminal, |r| r.on_key_down(cx.listener(Self::handle_key)))
+            .when(!compact, |r| r.child(self.sidebar(window.appearance(), cx)))
+            .child(content)
+            .when_some(self.live_selected.as_ref(), |r, id| {
+                r.child(self.live_drawer(id, live, cx))
+            })
+            .when_some(self.form.as_ref(), |r, d| r.child(self.dialog(d, cx)))
+    }
+
+    fn live_hosts(&self, live: &Live, paused: bool, cx: &Context<Self>) -> Div {
+        let origin = cx
+            .global::<crate::Session>()
+            .ubuntu
+            .as_ref()
+            .map_or("등록 정보 확인 필요", |p| p.origin.as_str());
+        let status = live.status(paused);
+        let color = if paused || live.error.is_some() {
             ORANGE
         } else if live.latest.is_some() {
             GREEN
         } else {
             CPU
         };
-        let header = row()
-            .gap(px(10.))
+        let info = live
+            .latest
+            .as_ref()
+            .map(|s| format!("{}  ·  {}", s.system.operating_system, s.system.hostname))
+            .unwrap_or_else(|| "Ubuntu Server".to_owned());
+        col()
+            .gap(px(14.))
             .flex_shrink_0()
             .child(
-                row()
-                    .bg(rgb(BLUE_BG))
-                    .rounded(px(10.))
-                    .size(px(40.))
-                    .justify_center()
-                    .child(icon(DRIVE, CPU, 21.)),
-            )
-            .child(
-                col()
-                    .gap(px(3.))
-                    .min_w_0()
-                    .flex_1()
+                card()
+                    .p(px(16.))
+                    .gap(px(10.))
+                    .child(bold("Ubuntu · 실시간 조회", 15.))
                     .child(
                         row()
                             .gap(px(9.))
-                            .child(bold("G10", 20.))
                             .child(dot(color))
-                            .child(label(live.status(m.paused), 12., color))
+                            .child(bold("G10", 14.))
                             .child(
-                                label("읽기 전용", 11., CPU)
-                                    .px(px(6.))
-                                    .py(px(2.))
-                                    .bg(rgb(BLUE_BG))
-                                    .rounded(px(4.)),
-                            ),
+                                label(origin.to_owned(), 12., MUTED)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate(),
+                            )
+                            .child(button("g10-overview", "개요", true).on_click(cx.listener(
+                                |this, _, w, cx| this.live_navigate(Page::Overview, w, cx),
+                            ))),
                     )
+                    .child(label(
+                        if let Some(s) = &live.latest {
+                            let uptime = s.system.uptime_seconds.map_or(String::new(), |t| {
+                                format!("  ·  가동 {}일 {}시간", t / 86400, t % 86400 / 3600)
+                            });
+                            format!(
+                                "마지막 측정  {} KST{}  ·  {}",
+                                clock(s.collected_at),
+                                uptime,
+                                s.docker_label()
+                            )
+                        } else {
+                            status.to_string()
+                        },
+                        12.,
+                        MUTED,
+                    )),
+            )
+            .child(
+                card()
+                    .p(px(16.))
+                    .gap(px(14.))
+                    .child(bold("서버 관리", 15.))
                     .child(
-                        label(
-                            live.latest.as_ref().map_or_else(
-                                || "Ubuntu · Tailscale HTTPS".to_owned(),
-                                |s| {
-                                    format!(
-                                        "{}  ·  {}",
-                                        s.system.operating_system, s.system.hostname
-                                    )
-                                },
+                        row()
+                            .gap(px(10.))
+                            .border_t_1()
+                            .border_color(rgb(LINE))
+                            .pt(px(14.))
+                            .child(dot(color))
+                            .child(
+                                col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(4.))
+                                    .child(bold("G10", 14.))
+                                    .child(label(info, 12., MUTED).truncate()),
+                            )
+                            .child(label(status, 12., color))
+                            .child(
+                                button("g10-docker", "Docker", false)
+                                    .border_1()
+                                    .border_color(rgb(LINE))
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.live_navigate(Page::Docker, w, cx)
+                                    })),
+                            )
+                            .child(
+                                button("g10-shell", "SSH 터미널", true).on_click(cx.listener(
+                                    |this, _, w, cx| {
+                                        this.live_ssh(Some(crate::ssh::Target::Host), w, cx)
+                                    },
+                                )),
                             ),
-                            12.,
-                            MUTED,
-                        )
-                        .truncate(),
                     ),
             )
-            .child(
-                button("real-ssh", "G10 SSH", true)
-                    .on_click(cx.listener(|this, _, w, cx| this.open_ssh(None, w, cx))),
-            )
-            .child(
-                button(
-                    "live-pause",
-                    if m.paused {
-                        "갱신 재개"
-                    } else {
-                        "일시 정지"
-                    },
-                    m.paused,
-                )
-                .border_1()
-                .border_color(rgb(LINE))
-                .on_click(|_, _, cx| run_command(Command::Pause, cx)),
-            )
-            .child(
-                button(
-                    "live-settings",
-                    if settings { "개요" } else { "설정" },
-                    settings,
-                )
-                .border_1()
-                .border_color(rgb(LINE))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.navigate(
-                        if settings {
-                            Page::Overview
-                        } else {
-                            Page::Settings
-                        },
-                        cx,
-                    );
-                })),
-            );
-        let mut body = col()
-            .id(if settings {
-                "live-preferences"
-            } else {
-                "live-overview"
-            })
-            .overflow_y_scroll()
-            .min_h_0()
-            .flex_1()
-            .gap(px(14.))
-            .pb(px(8.));
-        if settings {
-            body = body.child(self.preferences(m, cx)).child(label(
-                "G10은 5초마다 갱신합니다. 일시 정지를 누르면 새 측정값을 요청하지 않습니다.",
-                12.,
-                MUTED,
-            ));
-        } else if let Some(s) = &live.latest {
-            let uptime = s
-                .system
-                .uptime_seconds
-                .map(|u| format!("가동 {}일 {}시간", u / 86400, u / 3600 % 24));
-            let time = s
-                .collected_at
-                .to_offset(time::UtcOffset::from_hms(9, 0, 0).unwrap());
-            body = body
-                .child(
-                    row()
-                        .gap(px(8.))
-                        .flex_shrink_0()
-                        .child(icon(TIMER, MUTED, 15.))
-                        .child(label(
-                            format!(
-                                "마지막 측정  {} {:02}:{:02}:{:02}",
-                                time.date(),
-                                time.hour(),
-                                time.minute(),
-                                time.second()
-                            ),
-                            12.,
-                            MUTED,
-                        ))
-                        .child(label("KST", 11., MUTED))
-                        .when_some(uptime, |r, u| r.child(label(u, 12., MUTED).ml_auto())),
-                )
-                .child(live_metrics(live, s, narrow))
-                .child(live_storage(s, m.disk_alert))
-                .child(live_docker(s, narrow, cx));
-        } else {
-            body = body.child(
-                card()
-                    .p(px(28.))
-                    .gap(px(12.))
-                    .items_center()
-                    .child(icon(PULSE, color, 26.))
-                    .child(bold(live.status(m.paused), 17.))
-                    .child(label(
-                        live.error.map_or(
-                            if m.paused {
-                                "갱신을 재개하면 다시 조회합니다."
-                            } else {
-                                "G10의 키체인 인증과 첫 측정값을 기다리고 있습니다."
-                            },
-                            |e| e.message(),
-                        ),
-                        13.,
-                        MUTED,
-                    ))
-                    .when_some(live.error, |r, e| {
-                        if e.retry() {
-                            r.child(label("잠시 후 자동으로 다시 연결합니다.", 12., MUTED))
-                        } else {
-                            r.child(
-                                button("live-retry", "다시 연결", true)
-                                    .on_click(|_, _, cx| crate::connect_ubuntu(cx)),
-                            )
-                        }
-                    }),
-            );
-        }
-        col()
-            .size_full()
-            .track_focus(&self.focus)
-            .bg(rgb(0xf6f8fc))
-            .text_size(px(13.))
-            .text_color(rgb(INK))
-            .p(px(if narrow { 16. } else { 24. }))
-            .gap(px(18.))
-            .child(header)
-            .child(body)
     }
+}
+
+fn clock(t: time::OffsetDateTime) -> String {
+    let t = t.to_offset(time::UtcOffset::from_hms(9, 0, 0).unwrap());
+    format!("{:02}:{:02}:{:02}", t.hour(), t.minute(), t.second())
 }
 
 fn live_metrics(live: &Live, s: &Snapshot, narrow: bool) -> Div {
@@ -341,68 +503,5 @@ fn live_storage(s: &Snapshot, limit: u32) -> Div {
                         .w(px(55.)),
                 )
                 .child(label(d.usage.size(), 12., MUTED).text_right().w(px(160.)))
-        }))
-}
-
-fn live_docker(s: &Snapshot, narrow: bool, cx: &Context<Dashboard>) -> Div {
-    let cell = |t: String, w: f32, color| label(t, 12., color).w(px(w)).text_right().truncate();
-    card()
-        .p(px(16.))
-        .gap(px(12.))
-        .child(
-            row()
-                .gap(px(8.))
-                .child(icon(BOX, MUTED, 17.))
-                .child(bold("Docker", 15.))
-                .child(label(s.docker_label(), 12., MUTED).ml_auto()),
-        )
-        .when(!s.containers().is_empty(), |r| {
-            r.child(
-                row()
-                    .gap(px(10.))
-                    .child(label("컨테이너", 12., MUTED).flex_1())
-                    .when(!narrow, |r| r.child(label("이미지", 12., MUTED).flex_1()))
-                    .child(cell("상태".into(), 88., MUTED))
-                    .child(cell("CPU".into(), 76., MUTED))
-                    .child(cell("메모리".into(), 99., MUTED))
-                    .child(div().w(px(58.))),
-            )
-        })
-        .children(s.containers().iter().enumerate().map(|(i, c)| {
-            let name = c.name.clone();
-            let running = c.state == "running";
-            let ram = c
-                .memory_bytes
-                .map_or_else(|| "—".into(), |b| format!("{:.1} MiB", b as f64 / 1048576.));
-            row()
-                .gap(px(10.))
-                .pt(px(10.))
-                .border_t_1()
-                .border_color(rgb(LINE))
-                .flex_shrink_0()
-                .child(bold(c.name.clone(), 13.).flex_1().min_w_0().truncate())
-                .when(!narrow, |r| {
-                    r.child(
-                        label(c.image.clone(), 12., MUTED)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    )
-                })
-                .child(cell(
-                    c.state_label().into(),
-                    88.,
-                    if running { GREEN } else { ORANGE },
-                ))
-                .child(cell(value(c.cpu_percent, "%"), 76., INK))
-                .child(cell(ram, 99., INK))
-                .child(
-                    button(("ssh-row", i), "SSH", true)
-                        .w(px(58.))
-                        .justify_center()
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.open_ssh(Some(name.clone()), w, cx)
-                        })),
-                )
         }))
 }

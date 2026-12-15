@@ -119,6 +119,7 @@ impl Dashboard {
             return;
         }
         if key == "escape" {
+            self.live_selected = None;
             self.selected = None;
             self.deployment.targets = false;
             self.chart.reset();
@@ -137,7 +138,7 @@ impl Dashboard {
             }
             return;
         }
-        if self.selected.is_some() {
+        if self.selected.is_some() || self.live_selected.is_some() {
             return;
         }
         if e.keystroke.modifiers.platform && key == "f" && self.page == Page::Docker {
@@ -145,10 +146,14 @@ impl Dashboard {
             return;
         }
         if e.keystroke.modifiers.control && key == "`" {
-            self.prompt(Action::Console(None), w, cx);
+            if self.monitor.read(cx).live.is_some() {
+                self.live_navigate(Page::Terminal, w, cx);
+            } else {
+                self.prompt(Action::Console(None), w, cx);
+            }
             return;
         }
-        if self.page != Page::Terminal {
+        if self.page != Page::Terminal || self.monitor.read(cx).live.is_some() {
             return;
         }
         if key == "t" && e.keystroke.modifiers.platform && !e.is_held {

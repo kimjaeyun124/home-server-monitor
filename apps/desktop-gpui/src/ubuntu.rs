@@ -82,7 +82,7 @@ impl Profile {
         })
     }
 
-    pub fn auto_connect(&self) -> bool {
+    pub fn auto_connect() -> bool {
         PROFILE_PIN.is_some()
     }
 }
@@ -165,14 +165,46 @@ pub struct Docker {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Container {
+    #[serde(default)]
+    pub id: String,
     pub name: String,
     pub image: String,
     pub state: String,
+    pub status: Option<String>,
+    pub ports: Option<Vec<Port>>,
+    pub restart_count: Option<u64>,
+    pub health: Option<String>,
+    pub started_at: Option<String>,
     pub cpu_percent: Option<f32>,
     pub memory_bytes: Option<u64>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Port {
+    pub host_port: u16,
+    pub container_port: u16,
+    pub protocol: String,
+}
+
 impl Container {
+    pub fn ports_label(&self) -> String {
+        let mut ports: Vec<_> = self
+            .ports
+            .iter()
+            .flatten()
+            .filter(|p| p.host_port != 0)
+            .map(|p| format!("{} → {}/{}", p.host_port, p.container_port, p.protocol))
+            .collect();
+        ports.sort();
+        ports.dedup();
+        if ports.is_empty() {
+            "—".to_owned()
+        } else {
+            ports.join(", ")
+        }
+    }
+
     pub fn state_label(&self) -> &str {
         match self.state.as_str() {
             "running" => "실행 중",
@@ -364,10 +396,16 @@ pub struct Live {
     pub session: Arc<()>,
     pub latest: Option<Snapshot>,
     pub error: Option<Failure>,
+    pub events: VecDeque<(OffsetDateTime, String)>,
     history: VecDeque<[Option<f32>; 3]>,
 }
 
 impl Live {
+    pub fn record(&mut self, text: String) {
+        self.events.push_front((OffsetDateTime::now_utc(), text));
+        self.events.truncate(100);
+    }
+
     pub fn status(&self, paused: bool) -> &'static str {
         if paused {
             "일시 정지"
@@ -385,6 +423,40 @@ impl Live {
             Ok(s) => {
                 if self.latest.is_none() {
                     eprintln!("G10 · Ubuntu 실측 연결됨");
+                    self.record("G10 실시간 조회 연결됨".into());
+                } else if let Some(previous) = &self.latest
+                    && previous.docker().is_some()
+                    && s.docker().is_some()
+                    && previous.collected_at != s.collected_at
+                {
+                    let before: std::collections::HashMap<_, _> = previous
+                        .containers()
+                        .iter()
+                        .filter(|c| !c.id.is_empty())
+                        .map(|c| (c.id.as_str(), c))
+                        .collect();
+                    let changes: Vec<_> = s
+                        .containers()
+                        .iter()
+                        .filter_map(|c| {
+                            let old = before.get(c.id.as_str())?;
+                            if old.state != c.state {
+                                Some(format!(
+                                    "{}  ·  {} → {}",
+                                    c.name,
+                                    old.state_label(),
+                                    c.state_label()
+                                ))
+                            } else if c.started_at.is_some() && old.started_at != c.started_at {
+                                Some(format!("{}  ·  재시작 감지", c.name))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    for change in changes {
+                        self.record(change);
+                    }
                 }
                 if self
                     .latest
@@ -402,6 +474,7 @@ impl Live {
             Err(err) => {
                 if self.error != Some(err) {
                     eprintln!("G10 · {}", err.message());
+                    self.record(err.message().into());
                 }
                 self.latest = None;
                 self.history.clear();

@@ -153,10 +153,12 @@ impl Pane {
                     this.ready = false;
                     this.status = match code {
                         _ if this.no_shell => "셸 미지원",
+                        0 if matches!(this.target, Target::Resolver) => "DNS 조회 완료",
                         0 if this.target.read_only() => "기록 끝",
                         0 => "셸 종료",
                         79 => "G10 호스트 불일치",
                         255 => "SSH 연결 실패 · 키와 네트워크 확인",
+                        _ if matches!(this.target, Target::Resolver) => "DNS 조회 실패",
                         _ if this.target.read_only() => "로그 조회 실패",
                         _ => "셸 종료 · 상태와 sh 설치 여부 확인",
                     };
@@ -184,6 +186,7 @@ impl Pane {
                 self.status = match &self.target {
                     Target::Logs(c) if !c.running() => "이전 기록",
                     Target::Logs(_) => "실시간 로그",
+                    Target::Resolver => "DNS 조회 중",
                     _ => "SSH 연결됨",
                 };
             }

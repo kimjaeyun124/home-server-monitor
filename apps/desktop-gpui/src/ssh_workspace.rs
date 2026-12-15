@@ -30,6 +30,42 @@ struct Exit;
 impl EventEmitter<Exit> for Workspace {}
 
 impl Dashboard {
+    pub(super) fn live_ssh(
+        &mut self,
+        target: Option<Target>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.monitor.read(cx).live.is_none() {
+            return;
+        }
+        if cx.global::<crate::Session>().ubuntu.is_none() {
+            self.navigate(Page::Hosts, cx);
+            return;
+        }
+        self.navigate(Page::Terminal, cx);
+        if self.ssh.is_none() {
+            self.open_ssh(None, w, cx);
+        }
+        if let Some(space) = &self.ssh {
+            space.update(cx, |workspace,cx| {
+                match target {
+                    Some(Target::Logs(container)) => {
+                        let slot = workspace.logs.iter().position(|p| p.as_ref().is_some_and(|pane|
+                            matches!(&pane.read(cx).target,Target::Logs(current) if current.identifier()==container.identifier())))
+                            .or_else(|| workspace.logs.iter().position(Option::is_none)).unwrap_or(0);
+                        workspace.watch(container,slot,cx);
+                        workspace.select(workspace.active,w,cx);
+                    }
+                    Some(target) => workspace.shell(target,w,cx),
+                    None if workspace.tabs.is_empty() && workspace.logs.iter().all(Option::is_none) =>
+                        workspace.shell(Target::Host,w,cx),
+                    None => workspace.select(workspace.active,w,cx),
+                }
+            });
+        }
+    }
+
     pub(super) fn open_ssh(
         &mut self,
         filter: Option<String>,
@@ -56,6 +92,9 @@ impl Dashboard {
         });
         cx.subscribe_in(&space, w, |this, _, _: &Exit, w, cx| {
             this.ssh = None;
+            if this.monitor.read(cx).live.is_some() {
+                this.navigate(Page::Docker, cx);
+            }
             let focus = if this.page == Page::Terminal
                 && !this.shells.is_empty()
                 && this.monitor.read(cx).live.is_none()
@@ -393,7 +432,7 @@ impl Render for Workspace {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let logs = self.logs.iter().any(Option::is_some);
         let split = logs && !self.collapsed;
-        let compact = split && w.viewport_size().width < px(990.);
+        let compact = split && w.viewport_size().width < px(1190.);
         let mut tabs = row()
             .id("remote-tabs")
             .track_scroll(&self.scroll)

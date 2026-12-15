@@ -130,10 +130,17 @@ fn notify_resources(cx: &App, model: &Monitor, body: String, test: bool) {
 // 한 세션은 한 번에 한 요청만 실행한다. 세션 교체 시 이전 키체인 응답과 표본을 모두 폐기한다.
 fn connect_ubuntu(cx: &mut App) {
     let session = cx.global::<Session>();
+    let monitor = session.monitor.clone();
     let Some(profile) = session.ubuntu.clone() else {
+        // 개인용 빌드에서 프로필이 달라져도 데모 G10을 실제 서버처럼 노출하지 않는다.
+        monitor.update(cx, |m, cx| {
+            let mut live = ubuntu::Live::default();
+            live.accept(Err(ubuntu::Failure::Profile));
+            m.live = Some(live);
+            cx.notify();
+        });
         return;
     };
-    let monitor = session.monitor.clone();
     let live = ubuntu::Live::default();
     let active = std::sync::Arc::downgrade(&live.session);
     monitor.update(cx, |m, cx| {
@@ -212,7 +219,7 @@ fn main() {
     app.run(|cx| {
         let monitor = cx.new(|_| Monitor::demo());
         let profile = ubuntu::Profile::load();
-        let auto_connect = profile.as_ref().is_some_and(ubuntu::Profile::auto_connect);
+        let auto_connect = ubuntu::Profile::auto_connect();
         cx.set_global(Session {
             ubuntu: profile,
             monitor: monitor.clone(),
