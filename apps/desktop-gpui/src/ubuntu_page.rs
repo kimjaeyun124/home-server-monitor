@@ -136,19 +136,6 @@ impl Dashboard {
                         cx,
                     );
                 })),
-            )
-            .child(
-                button("live-demo", "데모 전환", false)
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.monitor.update(cx, |m, c| {
-                            m.live = None;
-                            m.paused = false;
-                            c.notify();
-                        });
-                        this.navigate(Page::Hosts, cx);
-                    })),
             );
         let mut body = col()
             .id(if settings {
@@ -163,7 +150,7 @@ impl Dashboard {
             .pb(px(8.));
         if settings {
             body = body.child(self.preferences(m, cx)).child(label(
-                "G10은 5초 간격으로 조회합니다. 데모로 전환하면 홈서버 조회가 중단됩니다.",
+                "G10은 5초마다 갱신합니다. 일시 정지를 누르면 새 측정값을 요청하지 않습니다.",
                 12.,
                 MUTED,
             ));
