@@ -1,11 +1,16 @@
-//! 기존 Mac 앱의 G10 프로필을 읽기 전용으로 사용한다. 데모 Lab과 자격 증명을 공유하지 않는다.
+//! 기존 Mac 앱의 G10 프로필은 변경하지 않는다. 데모 Lab과 자격 증명을 공유하지 않는다.
 use security_framework::os::macos::{
     keychain::{SecKeychain, SecPreferencesDomain},
     passwords::find_generic_password,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{collections::VecDeque, fs, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    fs,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use url::Url;
@@ -157,6 +162,8 @@ struct Network {
 #[serde(rename_all = "camelCase")]
 pub struct Docker {
     available: bool,
+    #[serde(default)]
+    pub control_enabled: bool,
     pub total_containers: usize,
     pub running_containers: usize,
     pub containers: Option<Vec<Container>>,
@@ -211,8 +218,83 @@ impl Container {
             "exited" | "stopped" => "정지",
             "restarting" => "재시작 중",
             "paused" => "일시 정지",
+            "created" => "생성됨",
+            "dead" => "종료됨",
             other => other,
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DockerAction {
+    Start,
+    Stop,
+    Restart,
+}
+
+impl DockerAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Start => "시작",
+            Self::Stop => "중지",
+            Self::Restart => "재시작",
+        }
+    }
+
+    fn path(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Restart => "restart",
+        }
+    }
+
+    pub fn allowed(self, c: &Container) -> bool {
+        match self {
+            Self::Start => matches!(c.state.as_str(), "exited" | "stopped" | "created"),
+            Self::Stop | Self::Restart => c.state == "running",
+        }
+    }
+}
+
+// 확인을 기다리는 사이 같은 이름의 컨테이너가 교체되거나 재시작될 수 있다.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ControlRequest {
+    pub id: String,
+    pub name: String,
+    pub action: DockerAction,
+    state: String,
+    started_at: Option<String>,
+}
+
+impl ControlRequest {
+    pub fn new(c: &Container, action: DockerAction) -> Self {
+        Self {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            action,
+            state: c.state.clone(),
+            started_at: c.started_at.clone(),
+        }
+    }
+
+    pub fn matches(&self, s: &Snapshot) -> bool {
+        if !s.control_enabled()
+            || !crate::ssh::valid_id(&self.id)
+            || (OffsetDateTime::now_utc() - s.collected_at)
+                .whole_seconds()
+                .unsigned_abs()
+                > 45
+        {
+            return false;
+        }
+        let mut matches = s.containers().iter().filter(|c| c.id == self.id);
+        matches.next().is_some_and(|c| {
+            c.name == self.name
+                && c.state == self.state
+                && c.started_at == self.started_at
+                && self.action.allowed(c)
+        }) && matches.next().is_none()
     }
 }
 
@@ -277,6 +359,9 @@ impl Snapshot {
     }
     pub fn docker(&self) -> Option<&Docker> {
         self.docker.as_ref().filter(|d| d.available)
+    }
+    pub fn control_enabled(&self) -> bool {
+        self.system.hostname == "g10-server" && self.docker().is_some_and(|d| d.control_enabled)
     }
     pub fn containers(&self) -> &[Container] {
         self.docker()
@@ -389,11 +474,69 @@ impl Client {
             .map_err(|_| Failure::Invalid)?;
         Snapshot::parse(&bytes, OffsetDateTime::now_utc())
     }
+
+    pub fn control(
+        &self,
+        request: &ControlRequest,
+        session: &Weak<()>,
+    ) -> Result<(), &'static str> {
+        const UNKNOWN: &str =
+            "결과를 확인할 수 없습니다. 다시 실행하기 전에 상태와 로그를 확인하세요.";
+        let current = self.snapshot().map_err(|err| err.message())?;
+        if !request.matches(&current) {
+            return Err("대상이나 제어 권한이 변경되어 요청을 취소했습니다.");
+        }
+        if session.upgrade().is_none() || Profile::load().as_ref() != Some(&self.profile) {
+            return Err("G10 연결이 변경되어 요청을 취소했습니다.");
+        }
+        let action = request.action.path();
+        // 에이전트 종료 유예 시간은 최대 140초다. 응답이 유실돼도 POST를 재전송하지 않는다.
+        let mut response = self
+            .agent
+            .post(format!(
+                "{}/api/v1/docker/containers/{}/{action}",
+                self.profile.origin, request.id
+            ))
+            .config()
+            .timeout_global(Some(Duration::from_secs(150)))
+            .build()
+            .header("Authorization", self.auth.clone())
+            .header("Accept", "application/json")
+            .send_empty()
+            .map_err(|_| UNKNOWN)?;
+        match response.status().as_u16() {
+            200 => {}
+            401 => return Err(Failure::Auth.message()),
+            403 => return Err("G10 에이전트 또는 Docker 프록시에서 제어를 허용하지 않습니다."),
+            404 => return Err("G10에서 해당 컨테이너를 찾을 수 없습니다."),
+            409 => return Err("다른 작업이 진행 중이거나 컨테이너 상태가 변경되었습니다."),
+            429 => return Err("요청이 많습니다. 잠시 후 다시 시도하세요."),
+            _ => return Err(UNKNOWN),
+        }
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(8192)
+            .read_to_vec()
+            .map_err(|_| UNKNOWN)?;
+        let result: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| UNKNOWN)?;
+        if result["ok"] != true
+            || result["id"].as_str() != Some(request.id.as_str())
+            || result["action"] != action
+        {
+            return Err(UNKNOWN);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
 pub struct Live {
     pub session: Arc<()>,
+    pub client: Weak<Client>,
+    pub control_running: bool,
+    pub control_notice: Option<String>,
+    control_sample: Option<OffsetDateTime>,
     pub latest: Option<Snapshot>,
     pub error: Option<Failure>,
     pub events: VecDeque<(OffsetDateTime, String)>,
@@ -401,6 +544,42 @@ pub struct Live {
 }
 
 impl Live {
+    pub fn control_blocker(&self) -> Option<&'static str> {
+        if self.control_running {
+            return Some("G10에서 Docker 작업을 처리하고 있습니다.");
+        }
+        let Some(s) = &self.latest else {
+            return Some("G10 연결 상태를 확인하세요.");
+        };
+        if !s.control_enabled() {
+            return Some("G10 에이전트에서 Docker 제어를 허용하지 않습니다.");
+        }
+        if self
+            .control_sample
+            .is_some_and(|last| s.collected_at <= last)
+        {
+            return Some("작업 후 새 측정값을 기다리고 있습니다.");
+        }
+        None
+    }
+
+    pub fn finish_control(&mut self, request: &ControlRequest, result: Result<(), &'static str>) {
+        self.control_running = false;
+        self.control_sample = self.latest.as_ref().map(|s| s.collected_at);
+        let description = match result {
+            Ok(()) => "완료",
+            Err(reason) => reason,
+        };
+        let text = format!(
+            "G10 · {} · {}  {}",
+            request.name,
+            request.action.label(),
+            description
+        );
+        self.record(text.clone());
+        self.control_notice = Some(text);
+    }
+
     pub fn record(&mut self, text: String) {
         self.events.push_front((OffsetDateTime::now_utc(), text));
         self.events.truncate(100);

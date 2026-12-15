@@ -133,6 +133,7 @@ pub struct Dashboard {
     chart: Chart,
     selected: Option<usize>,
     live_selected: Option<String>,
+    pending_action: Option<crate::ubuntu::ControlRequest>,
     filter: usize,
     sort: usize,
     search: Entity<Input>,
@@ -161,7 +162,18 @@ impl Dashboard {
         cx.observe_window_appearance(window, |_, _, cx| cx.notify())
             .detach();
         cx.observe(&monitor, |this, model, cx| {
-            if model.read(cx).live.is_some() {
+            let state = model.read(cx);
+            if let Some(live) = &state.live {
+                if state.paused
+                    || this.pending_action.as_ref().is_some_and(|request| {
+                        !live
+                            .latest
+                            .as_ref()
+                            .is_some_and(|snapshot| request.matches(snapshot))
+                    })
+                {
+                    this.pending_action = None;
+                }
                 cx.notify();
                 return;
             }
@@ -195,6 +207,7 @@ impl Dashboard {
             chart: Chart::default(),
             selected: None,
             live_selected: None,
+            pending_action: None,
             filter: 0,
             sort: 0,
             search,
@@ -228,6 +241,7 @@ impl Dashboard {
         self.notice.clear();
         self.selected = None;
         self.live_selected = None;
+        self.pending_action = None;
         self.chart.reset();
         cx.notify();
     }

@@ -692,7 +692,7 @@ impl Render for TrayPanel {
             host.name.clone()
         };
         let detail = if live.is_some() {
-            "Ubuntu · 읽기 전용".to_owned()
+            "Ubuntu Server".to_owned()
         } else {
             format!("{name} · {}", host.kind)
         };

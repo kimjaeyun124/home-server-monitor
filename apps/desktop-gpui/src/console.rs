@@ -120,6 +120,7 @@ impl Dashboard {
         }
         if key == "escape" {
             self.live_selected = None;
+            self.pending_action = None;
             self.selected = None;
             self.deployment.targets = false;
             self.chart.reset();

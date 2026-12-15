@@ -141,7 +141,7 @@ impl StatusBar {
     fn refresh_live(&mut self, monitor: &Monitor, live: &Live) {
         let status = live.status(monitor.paused);
         self.server
-            .set_text(format!("G10   ·   {status}   ·   읽기 전용"));
+            .set_text(format!("G10   ·   {status}   ·   Ubuntu"));
         let Some(s) = &live.latest else {
             self.tray.set_title(Some(format!("G10 · {status}")));
             for item in [

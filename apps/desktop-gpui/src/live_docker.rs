@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     ssh::{self, Target},
-    ubuntu::{Container, Live, Snapshot, value},
+    ubuntu::{Container, ControlRequest, DockerAction, Live, Snapshot, value},
 };
 use std::collections::BTreeMap;
 
@@ -37,6 +37,7 @@ impl Dashboard {
                     .hover(|s| s.bg(rgb(0xf4f7fd)))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         w.focus(&this.focus, cx);
+                        this.pending_action = None;
                         this.live_selected = Some(id.clone());
                         cx.notify();
                     }))
@@ -154,6 +155,21 @@ impl Dashboard {
         }
         if !overview {
             view = view.child(self.docker_filters(cx));
+            if let Some(notice) = self
+                .monitor
+                .read(cx)
+                .live
+                .as_ref()
+                .and_then(|l| l.control_notice.as_ref())
+            {
+                view = view.child(
+                    label(notice.clone(), 12., INK)
+                        .px(px(8.))
+                        .py(px(6.))
+                        .bg(rgb(BLUE_BG))
+                        .rounded(px(5.)),
+                );
+            }
         }
         view.child(
             row()
@@ -265,7 +281,101 @@ impl Dashboard {
 
     fn close_live_drawer(&mut self, cx: &mut Context<Self>) {
         self.live_selected = None;
+        self.pending_action = None;
         cx.notify();
+    }
+
+    fn live_controls(&self, c: &Container, live: &Live, cx: &Context<Self>) -> Div {
+        let mut section = col()
+            .gap(px(8.))
+            .flex_shrink_0()
+            .pt(px(12.))
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .child(bold("컨테이너 제어", 13.));
+        if let Some(notice) = &live.control_notice {
+            section = section.child(label(notice.clone(), 12., MUTED));
+        }
+        if self.monitor.read(cx).paused {
+            return section.child(label("갱신을 재개한 뒤 제어할 수 있습니다.", 12., MUTED));
+        }
+        if let Some(reason) = live.control_blocker() {
+            return section.child(label(reason, 12., MUTED));
+        }
+        if let Some(request) = &self.pending_action {
+            let expected = request.clone();
+            let action = request.action.label();
+            return section
+                .child(bold(
+                    format!(
+                        "G10  /  {}  ·  {}",
+                        request.name,
+                        request.id.chars().take(12).collect::<String>()
+                    ),
+                    13.,
+                ))
+                .child(label(
+                    format!("이 컨테이너를 {action}하시겠습니까?"),
+                    13.,
+                    INK,
+                ))
+                .when(request.action != DockerAction::Start, |r| {
+                    r.child(label(
+                        "실행 중인 서비스의 연결이 끊길 수 있습니다.",
+                        12.,
+                        ORANGE,
+                    ))
+                })
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .justify_end()
+                        .child(button("cancel-action", "취소", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.pending_action = None;
+                                cx.notify();
+                            },
+                        )))
+                        .child(button("confirm-action", "확인", true).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if this.pending_action.as_ref() != Some(&expected)
+                                    || this.live_selected.as_deref() != Some(expected.id.as_str())
+                                {
+                                    return;
+                                }
+                                this.pending_action = None;
+                                crate::control_ubuntu(expected.clone(), cx);
+                                cx.notify();
+                            },
+                        ))),
+                );
+        }
+        let actions = [
+            DockerAction::Start,
+            DockerAction::Stop,
+            DockerAction::Restart,
+        ];
+        if !actions.iter().any(|a| a.allowed(c)) {
+            return section.child(label(
+                "현재 상태에서는 실행할 수 있는 작업이 없습니다.",
+                12.,
+                MUTED,
+            ));
+        }
+        section.child(
+            row()
+                .gap(px(8.))
+                .children(actions.into_iter().filter(|a| a.allowed(c)).map(|action| {
+                    let request = ControlRequest::new(c, action);
+                    button(action.label(), action.label(), false)
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pending_action = Some(request.clone());
+                            cx.notify();
+                        }))
+                })),
+        )
     }
 
     pub(super) fn live_drawer(&self, id: &str, live: &Live, cx: &Context<Self>) -> Div {
@@ -326,6 +436,7 @@ impl Dashboard {
                         .child(state(c)),
                 )
                 .child(self.container_links(c, cx))
+                .child(self.live_controls(c, live, cx))
                 .children(fields.into_iter().map(|(title, text)| {
                     row()
                         .pt(px(9.))

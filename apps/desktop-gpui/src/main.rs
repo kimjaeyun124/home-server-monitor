@@ -127,10 +127,18 @@ fn notify_resources(cx: &App, model: &Monitor, body: String, test: bool) {
     });
 }
 
-// 한 세션은 한 번에 한 요청만 실행한다. 세션 교체 시 이전 키체인 응답과 표본을 모두 폐기한다.
+// 한 세션의 주기 조회는 직렬로 수행한다. 세션을 교체하면 이전 조회 결과를 폐기한다.
 fn connect_ubuntu(cx: &mut App) {
     let session = cx.global::<Session>();
     let monitor = session.monitor.clone();
+    if monitor
+        .read(cx)
+        .live
+        .as_ref()
+        .is_some_and(|l| l.control_running)
+    {
+        return;
+    }
     let Some(profile) = session.ubuntu.clone() else {
         // 개인용 빌드에서 프로필이 달라져도 데모 G10을 실제 서버처럼 노출하지 않는다.
         monitor.update(cx, |m, cx| {
@@ -157,7 +165,7 @@ fn connect_ubuntu(cx: &mut App) {
             return;
         }
         let mut client = match opened {
-            Ok(client) => client,
+            Ok(client) => std::sync::Arc::new(client),
             Err(err) => {
                 monitor.update(cx, |m, cx| {
                     if let Some(live) = &mut m.live {
@@ -168,6 +176,11 @@ fn connect_ubuntu(cx: &mut App) {
                 return;
             }
         };
+        monitor.update(cx, |m, _| {
+            if let Some(live) = &mut m.live {
+                live.client = std::sync::Arc::downgrade(&client);
+            }
+        });
         let mut wait = 0;
         while active.upgrade().is_some() {
             let paused = cx.update(|cx| monitor.read(cx).paused);
@@ -205,6 +218,54 @@ fn connect_ubuntu(cx: &mut App) {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             wait = wait.saturating_sub(1);
         }
+    })
+    .detach();
+}
+
+// 제어는 갱신 루프와 독립적으로 한 건만 실행한다. 창을 다시 열어도 진행 상태가 유지된다.
+fn control_ubuntu(request: ubuntu::ControlRequest, cx: &mut App) {
+    let monitor = cx.global::<Session>().monitor.clone();
+    let connection = monitor.update(cx, |m, cx| {
+        let live = m.live.as_mut()?;
+        if m.paused || live.control_blocker().is_some() {
+            return None;
+        }
+        if !live.latest.as_ref().is_some_and(|s| request.matches(s)) {
+            live.control_notice = Some("대상 상태가 변경되었습니다. 다시 선택하세요.".into());
+            cx.notify();
+            return None;
+        }
+        let client = live.client.upgrade()?;
+        live.control_running = true;
+        live.control_notice = Some(format!(
+            "G10 · {} · {} 요청 중",
+            request.name,
+            request.action.label()
+        ));
+        cx.notify();
+        Some((client, std::sync::Arc::downgrade(&live.session)))
+    });
+    let Some((client, active)) = connection else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        let guard = active.clone();
+        let (request, result) = cx
+            .background_executor()
+            .spawn(async move {
+                let result = client.control(&request, &guard);
+                (request, result)
+            })
+            .await;
+        if active.upgrade().is_none() {
+            return;
+        }
+        monitor.update(cx, |m, cx| {
+            if let Some(live) = &mut m.live {
+                live.finish_control(&request, result);
+                cx.notify();
+            }
+        });
     })
     .detach();
 }

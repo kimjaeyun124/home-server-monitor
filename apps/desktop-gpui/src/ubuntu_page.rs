@@ -29,7 +29,7 @@ impl Dashboard {
                         .on_click(cx.listener(|this, _, w, cx| this.open_ssh(None, w, cx))),
                 )
                 .child(
-                    button("ubuntu-connect", "읽기 전용 연결", true).on_click(cx.listener(
+                    button("ubuntu-connect", "G10 연결", true).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.navigate(Page::Hosts, cx);
                             crate::connect_ubuntu(cx);
@@ -38,7 +38,7 @@ impl Dashboard {
                 ),
         )
         .child(label(
-            "이 Mac의 키체인에서 등록된 토큰을 읽어 위 주소의 상태만 조회합니다.",
+            "이 Mac의 키체인으로 연결합니다. Docker 제어는 서버에서 허용한 경우에만 가능합니다.",
             12.,
             MUTED,
         ))
