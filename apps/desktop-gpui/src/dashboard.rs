@@ -27,8 +27,8 @@ use crate::{Command, run_command};
 use actions::{Action, Dialog};
 use gpui::{
     ClickEvent, Div, Entity, FocusHandle, FontWeight, Image, ImageFormat, KeyDownEvent,
-    MouseMoveEvent, SharedString, Stateful, Svg, Window, WindowAppearance, div, img, prelude::*,
-    px, relative, rgb, svg,
+    MouseMoveEvent, SharedString, Stateful, Svg, Window, div, img, prelude::*, px, relative, rgb,
+    svg,
 };
 use std::sync::Arc;
 
@@ -159,8 +159,6 @@ impl Dashboard {
     pub fn new(monitor: Entity<Monitor>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
-            .detach();
         cx.observe(&monitor, |this, model, cx| {
             let state = model.read(cx);
             if let Some(live) = &state.live {
@@ -390,7 +388,7 @@ impl Dashboard {
             }))
     }
 
-    fn sidebar(&self, appearance: WindowAppearance, cx: &Context<Self>) -> Stateful<Div> {
+    fn sidebar(&self, cx: &Context<Self>) -> Stateful<Div> {
         let model = self.monitor.read(cx);
         let h = model.lab.current();
         let live = model.live.as_ref();
@@ -423,10 +421,7 @@ impl Dashboard {
             label(text, size, if terminal { 0xf1f4fa } else { INK })
                 .font_weight(FontWeight::SEMIBOLD)
         };
-        let icon_bg = match appearance {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => 0x000000,
-            WindowAppearance::Light | WindowAppearance::VibrantLight => 0xffffff,
-        };
+        let icon_bg = if terminal { 0x000000 } else { 0xffffff };
         col()
             .id("sidebar")
             .overflow_y_scroll()
@@ -1273,9 +1268,7 @@ impl Render for Dashboard {
                     cx.propagate();
                 }
             }))
-            .when(!narrow && !self.fullscreen, |r| {
-                r.child(self.sidebar(window.appearance(), cx))
-            })
+            .when(!narrow && !self.fullscreen, |r| r.child(self.sidebar(cx)))
             .child(div().flex_1().min_w_0().h_full().child(body))
             .when_some(self.selected, |r, i| r.child(self.drawer(i, s, cx)))
             .when_some(self.form.as_ref(), |r, d| r.child(self.dialog(d, cx)))

@@ -285,7 +285,7 @@ impl Dashboard {
             .text_size(px(13.))
             .text_color(rgb(INK))
             .when(!terminal, |r| r.on_key_down(cx.listener(Self::handle_key)))
-            .when(!compact, |r| r.child(self.sidebar(window.appearance(), cx)))
+            .when(!compact, |r| r.child(self.sidebar(cx)))
             .child(content)
             .when_some(self.live_selected.as_ref(), |r, id| {
                 r.child(self.live_drawer(id, live, cx))
