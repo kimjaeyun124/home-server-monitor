@@ -323,6 +323,22 @@ mod tests {
     }
 
     #[test]
+    fn only_a_missing_executable_before_the_container_handshake_is_unsupported() {
+        let c = parse_list(format!("{}|job|running", "e".repeat(64)).as_bytes())
+            .unwrap()
+            .pop()
+            .unwrap();
+        let shell = Target::Shell(c.clone());
+        assert!(shell.missing_shell(false, 127));
+        assert!(!shell.missing_shell(true, 127));
+        assert!(!shell.missing_shell(false, 255));
+        assert!(!Target::Host.missing_shell(false, 127));
+        assert!(!Target::Logs(c).missing_shell(false, 127));
+        let command = shell.command().unwrap();
+        assert!(command.find("docker exec").unwrap() < command.find("printf").unwrap());
+    }
+
+    #[test]
     fn exited_container_only_allows_historical_logs() {
         let c = parse_list(format!("{}|job|exited", "f".repeat(64)).as_bytes())
             .unwrap()

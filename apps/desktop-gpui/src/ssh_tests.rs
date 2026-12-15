@@ -109,6 +109,9 @@ fn probe(target: &Target) -> Result<(bool, bool), &'static str> {
             Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(10)),
             Err(TryRecvError::Closed) => {
                 let code = pty.finish();
+                if target.missing_shell(ready.is_some(), code) {
+                    return Err("셸 미지원");
+                }
                 if ready.is_none() {
                     return Err("SSH 연결 또는 대상 확인 실패");
                 }
@@ -141,21 +144,33 @@ fn g10_live_sessions() {
     probe(&Target::Host).expect("G10 SSH 응답");
     eprintln!("G10 셸 정상, 컨테이너 {}개", items.len());
     let mut failures = 0;
+    let mut unsupported = 0;
+    let running = items.iter().filter(|c| c.running()).count();
+    let total = items.len();
     let mut shells = 0;
     let mut logs = 0;
     let mut nonempty = 0;
     let mut later = 0;
     for c in items {
-        if c.running() {
-            match probe(&Target::Shell(c.clone())) {
+        let (shell, log) = thread::scope(|scope| {
+            let shell = scope.spawn(|| c.running().then(|| probe(&Target::Shell(c.clone()))));
+            let log = probe(&Target::Logs(c.clone()));
+            (shell.join().unwrap(), log)
+        });
+        if let Some(result) = shell {
+            match result {
                 Ok(_) => shells += 1,
+                Err("셸 미지원") => {
+                    unsupported += 1;
+                    eprintln!("{} 셸 미지원", c.name);
+                }
                 Err(err) => {
                     eprintln!("{} 셸 {err}", c.name);
                     failures += 1;
                 }
             }
         }
-        match probe(&Target::Logs(c.clone())) {
+        match log {
             Ok((data, stream)) => {
                 logs += 1;
                 nonempty += usize::from(data);
@@ -167,8 +182,11 @@ fn g10_live_sessions() {
             }
         }
         eprintln!(
-            "누적 셸 {shells}, 로그 {logs}, 출력 있음 {nonempty}, 후속 수신 {later}, 실패 {failures}"
+            "누적 셸 {shells}, 셸 미지원 {unsupported}, 로그 {logs}, 출력 있음 {nonempty}, 후속 수신 {later}, 실패 {failures}"
         );
     }
     assert_eq!(failures, 0);
+    assert_eq!(logs, total);
+    assert_eq!(shells + unsupported, running);
+    assert!(shells > 0);
 }
