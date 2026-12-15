@@ -416,3 +416,68 @@ fn sample_lines(c: &Container) -> &'static [(&'static str, &'static str, &'stati
         _ => &[],
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lab::{Lab, Operation};
+
+    #[test]
+    fn selecting_the_other_panel_swaps_targets_without_duplicates() {
+        let lab = Lab::demo();
+        let mut panels = LogPanels::new(lab.current(), Some("postgres"));
+        assert_eq!(panels.names, ["postgres", "nginx"]);
+        panels.select(1, "redis");
+        assert_eq!(panels.names, ["postgres", "redis"]);
+        panels.select(0, "redis");
+        assert_eq!(panels.names, ["redis", "postgres"]);
+    }
+
+    #[test]
+    fn removing_a_container_keeps_the_other_log_and_handles_an_empty_host() {
+        let mut lab = Lab::demo();
+        let host = lab.current_mut();
+        let mut panels = LogPanels::new(host, None);
+        assert_eq!(panels.names, ["nginx", "postgres"]);
+        host.containers.retain(|c| c.name != "nginx");
+        panels.sync(host);
+        assert_eq!(panels.names[1], "postgres");
+        assert_ne!(panels.names[0], panels.names[1]);
+        assert!(host.containers.iter().any(|c| c.name == panels.names[0]));
+        host.containers.retain(|c| c.name == "postgres");
+        panels.sync(host);
+        assert_eq!(panels.names, ["postgres", ""]);
+        host.containers.clear();
+        panels.sync(host);
+        assert_eq!(panels.names, ["", ""]);
+    }
+
+    #[test]
+    fn available_log_targets_follow_the_guest_and_docker_setting() {
+        let mut lab = Lab::demo();
+        let mut panels = LogPanels::new(lab.host(101).unwrap(), None);
+        assert_eq!(panels.names, ["homeassistant", "hassio_supervisor"]);
+        panels.sync(lab.host(103).unwrap());
+        assert_eq!(panels.names, ["jellyfin", ""]);
+        lab.current_mut().docker = false;
+        panels.sync(lab.current());
+        assert_eq!(panels.names, ["", ""]);
+    }
+
+    #[test]
+    fn stopping_a_container_keeps_its_log_target_but_hides_running_samples() {
+        let mut lab = Lab::demo();
+        let host = lab.current_mut();
+        let mut panels = LogPanels::new(host, Some("nginx"));
+        let index = host
+            .containers
+            .iter()
+            .position(|c| c.name == "nginx")
+            .unwrap();
+        assert!(!sample_lines(&host.containers[index]).is_empty());
+        host.control("nginx", Operation::Stop).unwrap();
+        panels.sync(host);
+        assert_eq!(panels.names[0], "nginx");
+        assert!(sample_lines(&host.containers[index]).is_empty());
+    }
+}
