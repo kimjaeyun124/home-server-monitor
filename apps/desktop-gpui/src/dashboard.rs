@@ -289,13 +289,21 @@ impl Dashboard {
             .into_iter()
             .filter(|(page, _, _)| page.available_for(host));
         let group = if narrow { row() } else { col() };
+        let terminal = self.page == Page::Terminal;
+        let highlight = if terminal { console::TINT } else { 0xe2ebff };
+        let hover = if terminal { console::HOVER } else { 0xeceff4 };
         group
             .flex_shrink_0()
             .when(narrow, |el| el.flex_wrap())
             .gap(px(3.))
             .children(links.map(|(page, title, path)| {
                 let active = self.page == page;
-                let color = if active { CPU } else { 0x4b586c };
+                let color = match (terminal, active) {
+                    (true, true) => console::ACCENT,
+                    (true, false) => console::OUTPUT,
+                    (false, true) => CPU,
+                    (false, false) => 0x4b586c,
+                };
                 row()
                     .id(title)
                     .gap(px(if narrow { 3. } else { 10. }))
@@ -303,8 +311,8 @@ impl Dashboard {
                     .h(px(34.))
                     .rounded(px(8.))
                     .cursor_pointer()
-                    .when(active, |el| el.bg(rgb(0xe2ebff)))
-                    .when(!active, |el| el.hover(|s| s.bg(rgb(0xeceff4))))
+                    .when(active, |el| el.bg(rgb(highlight)))
+                    .when(!active, |el| el.hover(|s| s.bg(rgb(hover))))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if page == Page::Terminal && this.shells.is_empty() {
                             this.prompt(Action::Console(None), w, cx);
@@ -336,7 +344,7 @@ impl Dashboard {
                                         self.monitor.read(cx).lab.current().containers.len()
                                     ),
                                     12.,
-                                    MUTED,
+                                    if terminal { console::DIM } else { MUTED },
                                 )
                                 .ml_auto(),
                             )
@@ -347,6 +355,13 @@ impl Dashboard {
 
     fn sidebar(&self, appearance: WindowAppearance, cx: &Context<Self>) -> Stateful<Div> {
         let h = self.monitor.read(cx).lab.current();
+        let terminal = self.page == Page::Terminal;
+        let muted = if terminal { console::DIM } else { MUTED };
+        let accent = if terminal { console::ACCENT } else { CPU };
+        let title = |text: SharedString, size| {
+            label(text, size, if terminal { 0xf1f4fa } else { INK })
+                .font_weight(FontWeight::SEMIBOLD)
+        };
         let icon_bg = match appearance {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => 0x000000,
             WindowAppearance::Light | WindowAppearance::VibrantLight => 0xffffff,
@@ -357,9 +372,9 @@ impl Dashboard {
             .w(px(197.))
             .flex_shrink_0()
             .h_full()
-            .bg(rgb(0xf4f6fa))
+            .bg(rgb(if terminal { console::BAR } else { 0xf4f6fa }))
             .border_r_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(if terminal { console::RULE } else { LINE }))
             .p(px(15.))
             .gap(px(16.))
             .child(
@@ -377,35 +392,38 @@ impl Dashboard {
                             .shadow_sm()
                             .child(img(self.app_icon.clone()).size(px(34.)).flex_shrink_0()),
                     )
-                    .child(bold("Home Server", 17.)),
+                    .child(title("Home Server".into(), 17.)),
             )
             .child(
                 col()
                     .gap(px(8.))
-                    .child(label("서버", 11., MUTED).ml(px(9.)))
+                    .child(label("서버", 11., muted).ml(px(9.)))
                     .child(
                         card()
                             .id("server-picker")
+                            .when(terminal, |r| {
+                                r.bg(rgb(0x232830)).border_color(rgb(console::RULE))
+                            })
                             .cursor_pointer()
-                            .hover(|s| s.border_color(rgb(CPU)))
+                            .hover(|s| s.border_color(rgb(accent)))
                             .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Hosts, cx)))
                             .p(px(12.))
                             .gap(px(4.))
                             .child(
                                 row()
                                     .gap(px(7.))
-                                    .child(dot(GREEN))
-                                    .child(bold(h.name.clone(), 15.).truncate().flex_1())
+                                    .child(dot(if terminal { console::MINT } else { GREEN }))
+                                    .child(title(h.name.clone().into(), 15.).truncate().flex_1())
                                     .child(
-                                        label("데모", 11., CPU)
+                                        label("데모", 11., accent)
                                             .ml_auto()
                                             .px(px(6.))
                                             .py(px(2.))
-                                            .bg(rgb(BLUE_BG))
+                                            .bg(rgb(if terminal { console::TINT } else { BLUE_BG }))
                                             .rounded(px(4.)),
                                     ),
                             )
-                            .child(label(format!("{}  ›", h.kind), 12., MUTED)),
+                            .child(label(format!("{}  ›", h.kind), 12., muted)),
                     ),
             )
             .child(self.navigation(false, cx))
@@ -414,8 +432,8 @@ impl Dashboard {
                     .mt_auto()
                     .p(px(7.))
                     .gap(px(5.))
-                    .child(bold("로컬 미리보기", 12.))
-                    .child(label("모의 데이터 사용 중", 12., MUTED)),
+                    .child(title("로컬 미리보기".into(), 12.))
+                    .child(label("모의 데이터 사용 중", 12., muted)),
             )
     }
 
@@ -1070,8 +1088,9 @@ impl Render for Dashboard {
                 body = body.child(self.navigation(true, cx).when(terminal, |r| {
                     r.px(px(16.))
                         .py(px(8.))
+                        .bg(rgb(console::BAR))
                         .border_b_1()
-                        .border_color(rgb(LINE))
+                        .border_color(rgb(console::RULE))
                 }));
             }
             if self.page == Page::Chat {
@@ -1089,23 +1108,39 @@ impl Render for Dashboard {
                 body = body.child(header);
             }
             if !self.notice.is_empty() {
-                body =
-                    body.child(
-                        row()
-                            .when(terminal, |r| r.mx(px(14.)).mt(px(8.)))
-                            .px(px(12.))
-                            .py(px(7.))
-                            .rounded(px(8.))
-                            .bg(rgb(BLUE_BG))
-                            .flex_shrink_0()
-                            .child(label(self.notice.clone(), 12., CPU).truncate())
-                            .child(button("clear-msg", "닫기", true).ml_auto().on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.notice.clear();
-                                    cx.notify();
-                                }),
-                            )),
-                    );
+                let dismiss = if terminal {
+                    row()
+                        .id("clear-msg")
+                        .cursor_pointer()
+                        .px(px(10.))
+                        .h(px(30.))
+                        .rounded(px(7.))
+                        .hover(|s| s.bg(rgb(console::HOVER)))
+                        .child(label("닫기", 12., console::ACCENT))
+                } else {
+                    button("clear-msg", "닫기", true)
+                };
+                body = body.child(
+                    row()
+                        .when(terminal, |r| r.mx(px(14.)).mt(px(8.)))
+                        .px(px(12.))
+                        .py(px(7.))
+                        .rounded(px(8.))
+                        .bg(rgb(if terminal { console::BAR } else { BLUE_BG }))
+                        .flex_shrink_0()
+                        .child(
+                            label(
+                                self.notice.clone(),
+                                12.,
+                                if terminal { console::OUTPUT } else { CPU },
+                            )
+                            .truncate(),
+                        )
+                        .child(dismiss.ml_auto().on_click(cx.listener(|this, _, _, cx| {
+                            this.notice.clear();
+                            cx.notify();
+                        }))),
+                );
             }
         }
         if self.page == Page::Chat {
@@ -1149,7 +1184,7 @@ impl Render for Dashboard {
             .relative()
             .size_full()
             .track_focus(&self.focus)
-            .bg(rgb(0xfafbfd))
+            .bg(rgb(if terminal { console::SURFACE } else { 0xfafbfd }))
             .text_size(px(13.))
             .text_color(rgb(INK))
             .on_key_down(cx.listener(Self::handle_key))

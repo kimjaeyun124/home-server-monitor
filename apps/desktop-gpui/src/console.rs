@@ -5,14 +5,15 @@ use crate::shell::Line;
 mod logs;
 pub(super) use logs::LogPanels;
 
-const SURFACE: u32 = 0x11141a;
-const BAR: u32 = 0x1c2027;
-const RULE: u32 = 0x303640;
-const HOVER: u32 = 0x303741;
-const DIM: u32 = 0xa1abba;
-const ACCENT: u32 = 0x92bfff;
-const OUTPUT: u32 = 0xd3dae6;
-const MINT: u32 = 0x85dcb5;
+pub(super) const SURFACE: u32 = 0x11141a;
+pub(super) const BAR: u32 = 0x1c2027;
+pub(super) const RULE: u32 = 0x303640;
+pub(super) const HOVER: u32 = 0x303741;
+pub(super) const DIM: u32 = 0xa1abba;
+pub(super) const ACCENT: u32 = 0x92bfff;
+pub(super) const OUTPUT: u32 = 0xd3dae6;
+pub(super) const MINT: u32 = 0x85dcb5;
+pub(super) const TINT: u32 = 0x253851;
 
 impl Dashboard {
     pub(super) fn open_shell(
@@ -256,7 +257,7 @@ impl Dashboard {
                         .flex_shrink_0()
                         .gap(px(4.))
                         .when(h.id==1,|r|r.child(row().id("g10-console").px(px(9.)).h(px(28.)).rounded(px(6.))
-                            .bg(rgb(0x253851)).cursor_pointer().child(label("G10 SSH",12.,ACCENT))
+                            .bg(rgb(TINT)).cursor_pointer().child(label("G10 SSH",12.,ACCENT))
                             .on_click(cx.listener(|this,_,w,cx|this.open_ssh(None,w,cx)))))
                         .when(has_logs, |r| r.child(self.log_toggle(cx)))
                         .child(
