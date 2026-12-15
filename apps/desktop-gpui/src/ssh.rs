@@ -296,3 +296,44 @@ fn receive(mut reader: impl Read, tx: &Sender<Event>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_complete_container_ids_reach_ssh_commands() {
+        let id = "abcd".repeat(16);
+        let mut list = parse_list(format!("{id}|api-1|running\n").as_bytes()).unwrap();
+        let c = list.pop().unwrap();
+        let cmd = Target::Shell(c.clone()).command().unwrap();
+        assert!(cmd.contains(&id));
+        assert!(!cmd.contains("api-1"));
+        assert!(Target::Logs(c).command().unwrap().contains("--follow"));
+        for bad in ["a", "abcd;id", &"1".repeat(65), &"z".repeat(64)] {
+            assert!(parse_list(format!("{bad}|api|running").as_bytes()).is_err());
+        }
+        assert!(parse_list(format!("{id}|bad; echo x|running").as_bytes()).is_err());
+    }
+
+    #[test]
+    fn exited_container_only_allows_historical_logs() {
+        let c = parse_list(format!("{}|job|exited", "f".repeat(64)).as_bytes())
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(Target::Shell(c.clone()).command().is_err());
+        let command = Target::Logs(c).command().unwrap();
+        assert!(command.contains("--tail 100"));
+        assert!(!command.contains("--follow"));
+    }
+
+    #[test]
+    fn startup_banner_never_becomes_terminal_input() {
+        let (tx, rx) = async_channel::bounded(4);
+        receive(&b"banner\x1eG10\x1foutput"[..], &tx);
+        assert!(matches!(rx.try_recv(), Ok(Event::Ready)));
+        assert!(matches!(rx.try_recv(),Ok(Event::Data(data)) if data==b"output"));
+        receive(&b"banner only"[..], &tx);
+        assert!(rx.try_recv().is_err());
+    }
+}

@@ -24,6 +24,9 @@ use std::{
 
 #[path = "ssh_grid.rs"]
 mod grid;
+#[cfg(test)]
+#[path = "ssh_tests.rs"]
+mod tests;
 
 pub(super) struct Pane {
     pub target: Target,
