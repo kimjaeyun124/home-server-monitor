@@ -1,0 +1,143 @@
+//! Kerminal의 셀 좌표를 기준으로 그려서 리사이즈와 복사 위치를 PTY에 맞춘다.
+use super::*;
+use gpui::{TextAlign, TextRun, fill};
+use kerminal_terminal::TerminalColor;
+
+pub(super) fn metrics(log: bool) -> (f32, f32, f32) {
+    let font = if log { 12. } else { 14. };
+    (font * 0.60205, font + 7., font)
+}
+fn color(c: TerminalRgb) -> u32 {
+    u32::from_be_bytes([0, c.red, c.green, c.blue])
+}
+
+impl Pane {
+    pub(super) fn paint(&self, b: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
+        let log = self.target.read_only();
+        let (cw, ch, font) = metrics(log);
+        let cols = (f32::from(b.size.width) / cw).clamp(8., 500.) as u16;
+        let rows = (f32::from(b.size.height) / ch).clamp(2., 200.) as u16;
+        self.origin.set(b.origin);
+        let mut engine = self.engine.borrow_mut();
+        if (engine.size().columns(), engine.size().rows()) != (cols, rows) {
+            let sz = TerminalSize::new(cols, rows, 0, 0).unwrap();
+            if engine.resize(sz).is_ok()
+                && let Some(pty) = &self.pty
+            {
+                pty.resize(PtySize {
+                    cols,
+                    rows,
+                    ..Default::default()
+                });
+            }
+        }
+        let frame = engine.render_snapshot(RenderSnapshotRequest::default());
+        drop(engine);
+        self.offset.set(frame.scrollback_offset);
+        let pos = |x: u16, y: u16| b.origin + point(px(cw * x as f32), px(ch * y as f32));
+        let rect = |x: u16, y: u16, width: u16| {
+            Bounds::new(pos(x, y), size(px(cw * width as f32), px(ch)))
+        };
+        let text = |s: &str, x: u16, y: u16, fg: u32, bold: bool, w: &mut Window, cx: &mut App| {
+            if s.trim().is_empty() {
+                return;
+            }
+            let mut face = gpui::font("Menlo");
+            if bold {
+                face.weight = FontWeight::BOLD;
+            }
+            let run = TextRun {
+                len: s.len(),
+                font: face,
+                color: rgb(fg).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = w
+                .text_system()
+                .shape_line(s.to_owned().into(), px(font), &[run], None);
+            let _ = line.paint(pos(x, y), px(ch), TextAlign::Left, None, w, cx);
+        };
+        for row in frame.rows.iter() {
+            let y = row.viewport_row;
+            for run in row.runs.iter() {
+                let style = run.style;
+                let (mut fg, mut bg) = (style.foreground, style.background);
+                if style.attributes.inverse {
+                    std::mem::swap(&mut fg, &mut bg);
+                }
+                if bg != TerminalColor::DefaultBackground {
+                    w.paint_quad(fill(
+                        rect(
+                            run.start_column,
+                            y,
+                            run.end_column.saturating_sub(run.start_column),
+                        ),
+                        rgb(color(frame.palette.resolve(bg))),
+                    ));
+                }
+                if !style.attributes.hidden {
+                    let fg = color(frame.palette.resolve(fg));
+                    // 한글과 결합 문자는 폴백 폰트의 실제 폭과 관계없이 엔진의 열을 유지한다.
+                    if run.text.is_ascii() {
+                        text(
+                            &run.text,
+                            run.start_column,
+                            y,
+                            fg,
+                            style.attributes.bold,
+                            w,
+                            cx,
+                        );
+                    } else {
+                        for span in run.cell_spans.iter() {
+                            text(
+                                &run.text[span.byte_range.clone()],
+                                span.column_range.start,
+                                y,
+                                fg,
+                                style.attributes.bold,
+                                w,
+                                cx,
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some(sel) = frame.selection {
+                let (a, z) = if (sel.start.line, sel.start.column) <= (sel.end.line, sel.end.column)
+                {
+                    (sel.start, sel.end)
+                } else {
+                    (sel.end, sel.start)
+                };
+                if (a.line..=z.line).contains(&row.absolute_line) {
+                    let l = if a.line == row.absolute_line {
+                        a.column
+                    } else {
+                        0
+                    };
+                    let r = if z.line == row.absolute_line {
+                        z.column.saturating_add(1)
+                    } else {
+                        cols
+                    };
+                    w.paint_quad(fill(
+                        rect(l, y, r.saturating_sub(l)),
+                        rgb(0x77adff).alpha(0.35),
+                    ));
+                }
+            }
+        }
+        let cur = frame.cursor;
+        if !log && self.ready && cur.visible && frame.scrollback_offset == 0 {
+            let alpha = if self.focus.is_focused(w) { 0.65 } else { 0.22 };
+            w.paint_quad(fill(
+                rect(cur.column, cur.row, 1),
+                rgb(0x9ccaff).alpha(alpha),
+            ));
+            text(&self.marked, cur.column, cur.row, 0xf8fafc, true, w, cx);
+        }
+    }
+}

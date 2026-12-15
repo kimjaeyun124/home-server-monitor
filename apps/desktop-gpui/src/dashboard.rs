@@ -15,6 +15,10 @@ mod console;
 mod deployment_page;
 #[path = "pages.rs"]
 mod pages;
+#[path = "ssh_pane.rs"]
+mod ssh_pane;
+#[path = "ssh_workspace.rs"]
+mod ssh_workspace;
 #[path = "ubuntu_page.rs"]
 mod ubuntu_page;
 use crate::{Command, run_command};
@@ -138,6 +142,7 @@ pub struct Dashboard {
     command: Entity<Input>,
     quick_menu: Option<usize>,
     terminal_logs: console::LogPanels,
+    ssh: Option<Entity<ssh_workspace::Workspace>>,
     tab: usize,
     fullscreen: bool,
     notice: String,
@@ -193,6 +198,7 @@ impl Dashboard {
             command: Input::new(cx, "", "", true),
             quick_menu: None,
             terminal_logs: Default::default(),
+            ssh: None,
             tab: 0,
             fullscreen: false,
             notice: String::new(),
@@ -975,6 +981,9 @@ fn usage(c: &crate::monitor::Container, sample: Sample) -> (String, String) {
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(workspace) = &self.ssh {
+            return div().size_full().child(workspace.clone());
+        }
         let m = self.monitor.read(cx);
         if let Some(live) = &m.live {
             return self.live_dashboard(m, live, window, cx);
@@ -1034,6 +1043,12 @@ impl Render for Dashboard {
                         MUTED,
                     )),
             )
+            .when(self.page == Page::Overview && h.id == 1, |r| {
+                r.child(
+                    button("g10-ssh", "G10 SSH", true)
+                        .on_click(cx.listener(|this, _, w, cx| this.open_ssh(None, w, cx))),
+                )
+            })
             .child(
                 button(
                     "toggle-pause",

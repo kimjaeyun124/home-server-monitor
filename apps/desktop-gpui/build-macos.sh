@@ -7,6 +7,7 @@ base=$(pwd -P)
 app="$base/target/release/Home Server Preview.app"
 cargo build --release --locked --target-dir "$base/target"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+install -m 644 terminal-licenses.txt "$app/Contents/Resources/terminal-licenses.txt"
 install -m 755 target/release/home-server-preview "$app/Contents/MacOS/home-server-preview"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

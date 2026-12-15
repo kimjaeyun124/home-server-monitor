@@ -7,6 +7,7 @@ mod input;
 mod lab;
 mod monitor;
 mod shell;
+mod ssh;
 mod tray;
 mod tray_panel;
 mod ubuntu;

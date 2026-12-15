@@ -101,6 +101,10 @@ impl Dashboard {
                     ),
             )
             .child(
+                button("real-ssh", "G10 SSH", true)
+                    .on_click(cx.listener(|this, _, w, cx| this.open_ssh(None, w, cx))),
+            )
+            .child(
                 button(
                     "live-pause",
                     if m.paused {
@@ -193,7 +197,7 @@ impl Dashboard {
                 )
                 .child(live_metrics(live, s, narrow))
                 .child(live_storage(s, m.disk_alert))
-                .child(live_docker(s, narrow));
+                .child(live_docker(s, narrow, cx));
         } else {
             body = body.child(
                 card()
@@ -346,7 +350,7 @@ fn live_storage(s: &Snapshot, limit: u32) -> Div {
         }))
 }
 
-fn live_docker(s: &Snapshot, narrow: bool) -> Div {
+fn live_docker(s: &Snapshot, narrow: bool, cx: &Context<Dashboard>) -> Div {
     let cell = |t: String, w: f32, color| label(t, 12., color).w(px(w)).text_right().truncate();
     card()
         .p(px(16.))
@@ -366,10 +370,12 @@ fn live_docker(s: &Snapshot, narrow: bool) -> Div {
                     .when(!narrow, |r| r.child(label("이미지", 12., MUTED).flex_1()))
                     .child(cell("상태".into(), 88., MUTED))
                     .child(cell("CPU".into(), 76., MUTED))
-                    .child(cell("메모리".into(), 99., MUTED)),
+                    .child(cell("메모리".into(), 99., MUTED))
+                    .child(div().w(px(58.))),
             )
         })
-        .children(s.containers().iter().map(|c| {
+        .children(s.containers().iter().enumerate().map(|(i, c)| {
+            let name = c.name.clone();
             let running = c.state == "running";
             let ram = c
                 .memory_bytes
@@ -396,5 +402,13 @@ fn live_docker(s: &Snapshot, narrow: bool) -> Div {
                 ))
                 .child(cell(value(c.cpu_percent, "%"), 76., INK))
                 .child(cell(ram, 99., INK))
+                .child(
+                    button(("ssh-row", i), "SSH", true)
+                        .w(px(58.))
+                        .justify_center()
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.open_ssh(Some(name.clone()), w, cx)
+                        })),
+                )
         }))
 }

@@ -1,0 +1,510 @@
+//! 실제 SSH 세션을 데모 셸·키체인 조회와 분리하고 대시보드 창의 수명에 묶는다.
+use super::ssh_pane::Pane;
+use super::*;
+use crate::ssh::{self, Container, Target};
+use gpui::{EventEmitter, ScrollHandle};
+
+const BASE: u32 = 0x11141a;
+const BAR: u32 = 0x1b2028;
+const EDGE: u32 = 0x2d3440;
+const TEXT: u32 = 0xe0e6f0;
+const DIM: u32 = 0xa5b1c3;
+const BLUE: u32 = 0x91bdff;
+const MINT: u32 = 0x7bdfb3;
+const TERM: &str = "M3 4h18v16H3z M7 9l3 3-3 3 M13 15h4";
+
+pub(super) struct Workspace {
+    focus: FocusHandle,
+    items: Vec<Container>,
+    filter: Option<String>,
+    busy: bool,
+    error: Option<&'static str>,
+    tabs: Vec<Entity<Pane>>,
+    active: Option<usize>,
+    scroll: ScrollHandle,
+    logs: [Option<Entity<Pane>>; 2],
+    collapsed: bool,
+}
+
+struct Exit;
+impl EventEmitter<Exit> for Workspace {}
+
+impl Dashboard {
+    pub(super) fn open_ssh(
+        &mut self,
+        filter: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = cx.focus_handle();
+        w.focus(&focus, cx);
+        let space = cx.new(|cx| {
+            let mut space = Workspace {
+                focus,
+                items: vec![],
+                filter,
+                busy: false,
+                error: None,
+                tabs: vec![],
+                active: None,
+                scroll: ScrollHandle::new(),
+                logs: [None, None],
+                collapsed: false,
+            };
+            space.refresh(cx);
+            space
+        });
+        cx.subscribe_in(&space, w, |this, _, _: &Exit, w, cx| {
+            this.ssh = None;
+            let focus = if this.page == Page::Terminal
+                && !this.shells.is_empty()
+                && this.monitor.read(cx).live.is_none()
+            {
+                this.command.read(cx).focus.clone()
+            } else {
+                this.focus.clone()
+            };
+            w.focus(&focus, cx);
+            cx.notify();
+        })
+        .detach();
+        self.ssh = Some(space);
+        cx.notify();
+    }
+}
+
+fn action(id: impl Into<gpui::ElementId>, title: &'static str, accent: bool) -> Stateful<Div> {
+    row()
+        .id(id)
+        .cursor_pointer()
+        .flex_shrink_0()
+        .rounded(px(6.))
+        .gap(px(5.))
+        .px(px(9.))
+        .h(px(29.))
+        .bg(rgb(if accent { 0x243956 } else { 0x222a35 }))
+        .hover(|s| s.bg(rgb(0x334660)))
+        .child(label(title, 12., if accent { BLUE } else { TEXT }))
+}
+
+impl Workspace {
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        let server = cx.background_executor().spawn(async { ssh::inventory() });
+        cx.spawn(async move |view, cx| {
+            let result = server.await;
+            let _ = view.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(items) => this.items = items,
+                    Err(err) => {
+                        this.items.clear();
+                        this.error = Some(err);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn select(&mut self, tab: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
+        self.active = tab;
+        if let Some(i) = tab {
+            self.scroll.scroll_to_item(i);
+            w.focus(&self.tabs[i].read(cx).focus.clone(), cx);
+        } else {
+            w.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+    fn shell(&mut self, target: Target, w: &mut Window, cx: &mut Context<Self>) {
+        let found = self.tabs.iter().position(|p| p.read(cx).target == target);
+        let index = found.unwrap_or(self.tabs.len());
+        if index >= 8 {
+            self.error = Some("셸 탭은 최대 8개입니다. 사용하지 않는 탭을 먼저 닫으세요.");
+            self.select(None, w, cx);
+            return;
+        }
+        if found.is_none() {
+            self.tabs.push(Pane::open(target, cx));
+        } else if !self.tabs[index].read(cx).active() {
+            self.tabs[index] = Pane::open(target, cx);
+        }
+        self.select(Some(index), w, cx);
+    }
+    fn close(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(i);
+        let next = self.active.and_then(|index| {
+            if index == i {
+                (!self.tabs.is_empty()).then(|| i.min(self.tabs.len() - 1))
+            } else {
+                Some(index - usize::from(index > i))
+            }
+        });
+        if self.tabs.len() < 8 && !self.items.is_empty() {
+            self.error = None;
+        }
+        self.select(next, w, cx);
+    }
+    fn watch(&mut self, c: Container, slot: usize, cx: &mut Context<Self>) {
+        let target = Target::Logs(c);
+        let other = 1 - slot;
+        if self.logs[other]
+            .as_ref()
+            .is_some_and(|p| p.read(cx).target == target)
+        {
+            self.logs.swap(slot, other);
+        }
+        if self.logs[slot]
+            .as_ref()
+            .is_none_or(|p| p.read(cx).target != target || !p.read(cx).active())
+        {
+            self.logs[slot] = Some(Pane::open(target, cx));
+        }
+        self.collapsed = false;
+        cx.notify();
+    }
+
+    fn table(&self, compact: bool, cx: &Context<Self>) -> Div {
+        let filtered = self
+            .items
+            .iter()
+            .filter(|c| self.filter.as_ref().is_none_or(|f| f == &c.name));
+        let mut list = col()
+            .id("real-containers")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(16.));
+        for (i, c) in filtered.enumerate() {
+            let title = row()
+                .gap(px(8.))
+                .flex_1()
+                .min_w_0()
+                .child(dot(if c.running() { MINT } else { DIM }).flex_shrink_0())
+                .child(
+                    label(c.name.clone(), 13., TEXT)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .flex_1(),
+                )
+                .child(label(c.label(), 11., DIM).flex_shrink_0());
+            let mut actions = row().gap(px(5.)).flex_shrink_0();
+            if c.running() {
+                let shell = c.clone();
+                actions = actions.child(action(("real-shell", i), "셸 열기", true).on_click(
+                    cx.listener(move |this, _, w, cx| {
+                        this.shell(Target::Shell(shell.clone()), w, cx)
+                    }),
+                ));
+            }
+            for (slot, panel) in self.logs.iter().enumerate() {
+                let c = c.clone();
+                let watching = panel.as_ref().is_some_and(
+                    |p| matches!(&p.read(cx).target, Target::Logs(current) if current == &c),
+                );
+                actions = actions.child(
+                    action(
+                        ("log-slot", i * 2 + slot),
+                        if slot == 0 {
+                            "위 로그"
+                        } else {
+                            "아래 로그"
+                        },
+                        watching,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.watch(c.clone(), slot, cx))),
+                );
+            }
+            let line = if compact {
+                col().gap(px(6.))
+            } else {
+                row().gap(px(20.))
+            };
+            list = list.child(
+                line.py(px(9.))
+                    .border_b_1()
+                    .border_color(rgb(EDGE))
+                    .flex_shrink_0()
+                    .child(title)
+                    .child(actions),
+            );
+        }
+        col()
+            .size_full()
+            .min_w_0()
+            .child(
+                row()
+                    .px(px(16.))
+                    .py(px(13.))
+                    .gap(px(8.))
+                    .flex_shrink_0()
+                    .child(icon(BOX, BLUE, 16.))
+                    .child(
+                        label(format!("컨테이너  {}", self.items.len()), 14., TEXT)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .when(self.filter.is_some(), |r| {
+                        r.child(action("reset-filter", "전체", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.filter = None;
+                                cx.notify();
+                            },
+                        )))
+                    })
+                    .child(
+                        action(
+                            "refresh-ssh",
+                            if self.busy {
+                                "조회 중…"
+                            } else {
+                                "새로고침"
+                            },
+                            false,
+                        )
+                        .ml_auto()
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    ),
+            )
+            .when_some(self.error, |r, e| {
+                r.child(label(e, 12., 0xffb484).px(px(16.)).py(px(10.)))
+            })
+            .when(
+                !self.busy
+                    && self.error.is_none()
+                    && self
+                        .items
+                        .iter()
+                        .all(|c| self.filter.as_ref().is_some_and(|f| f != &c.name)),
+                |r| r.child(label("조회된 컨테이너가 없습니다.", 13., DIM).px(px(16.))),
+            )
+            .child(list)
+    }
+
+    fn logs(&self, cx: &Context<Self>) -> Div {
+        let mut area = col()
+            .h_full()
+            .w(relative(0.42))
+            .flex_shrink_0()
+            .border_l_1()
+            .border_color(rgb(EDGE));
+        for (slot, pane) in self.logs.iter().enumerate() {
+            let mut panel = col()
+                .flex_1()
+                .min_h_0()
+                .when(slot == 1, |r| r.border_t_1().border_color(rgb(EDGE)));
+            if let Some(p) = pane {
+                let target = &p.read(cx).target;
+                let Target::Logs(c) = target else {
+                    unreachable!()
+                };
+                let c = c.clone();
+                let title = format!("{}  ·  {}", c.name, &c.identifier()[..8]);
+                let selected = c.clone();
+                let retry = c.clone();
+                panel = panel
+                    .child(
+                        row()
+                            .px(px(10.))
+                            .gap(px(5.))
+                            .h(px(42.))
+                            .flex_shrink_0()
+                            .bg(rgb(BAR))
+                            .child(icon(BOX, DIM, 15.).flex_shrink_0())
+                            .child(label(title, 12., TEXT).truncate().min_w_0().flex_1())
+                            .when(c.running(), |r| {
+                                r.child(action(("shell-from-log", slot), "셸 열기", true).on_click(
+                                    cx.listener(move |this, _, w, cx| {
+                                        this.shell(Target::Shell(selected.clone()), w, cx)
+                                    }),
+                                ))
+                            })
+                            .when(!p.read(cx).active(), |r| {
+                                r.child(action(("logs-retry", slot), "다시", false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.watch(retry.clone(), slot, cx)
+                                    }),
+                                ))
+                            })
+                            .child(action(("log-end", slot), "×", false).on_click(cx.listener(
+                                move |this, _, w, cx| {
+                                    this.logs[slot] = None;
+                                    this.select(this.active, w, cx);
+                                },
+                            ))),
+                    )
+                    .child(div().flex_1().min_h_0().child(p.clone()));
+            } else {
+                panel = panel
+                    .items_center()
+                    .justify_center()
+                    .gap(px(10.))
+                    .child(label(
+                        if slot == 0 {
+                            "위쪽 로그"
+                        } else {
+                            "아래쪽 로그"
+                        },
+                        12.,
+                        DIM,
+                    ))
+                    .child(
+                        action(("log-select", slot), "컨테이너 선택", true).on_click(cx.listener(
+                            |this, _, w, cx| {
+                                this.filter = None;
+                                this.select(None, w, cx);
+                            },
+                        )),
+                    );
+            }
+            area = area.child(panel);
+        }
+        area
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let logs = self.logs.iter().any(Option::is_some);
+        let split = logs && !self.collapsed;
+        let compact = split && w.viewport_size().width < px(990.);
+        let mut tabs = row()
+            .id("remote-tabs")
+            .track_scroll(&self.scroll)
+            .overflow_x_scroll()
+            .flex_1()
+            .min_w_0()
+            .h_full();
+        for (i, p) in self.tabs.iter().enumerate() {
+            let pane = p.read(cx);
+            let name = pane.target.name();
+            tabs = tabs.child(
+                row()
+                    .h_full()
+                    .flex_shrink_0()
+                    .border_r_1()
+                    .border_color(rgb(EDGE))
+                    .when(self.active == Some(i), |r| {
+                        r.bg(rgb(BASE)).border_t_2().border_color(rgb(BLUE))
+                    })
+                    .child(
+                        row()
+                            .id(("shell-tab", i))
+                            .px(px(10.))
+                            .gap(px(8.))
+                            .h_full()
+                            .cursor_pointer()
+                            .child(icon(TERM, if pane.active() { BLUE } else { DIM }, 15.))
+                            .child(label(name.to_owned(), 13., TEXT).truncate().max_w(px(220.)))
+                            .on_click(
+                                cx.listener(move |this, _, w, cx| this.select(Some(i), w, cx)),
+                            ),
+                    )
+                    .child(
+                        action(("shell-end", i), "×", false)
+                            .mr(px(5.))
+                            .on_click(cx.listener(move |this, _, w, cx| this.close(i, w, cx))),
+                    ),
+            );
+        }
+        let header = row()
+            .h(px(49.))
+            .flex_shrink_0()
+            .px(px(13.))
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(rgb(EDGE))
+            .child(icon(TERM, BLUE, 18.))
+            .child(label("G10", 15., TEXT).font_weight(FontWeight::BOLD))
+            .child(label("실제 SSH", 12., 0xffc38c))
+            .child(
+                action("host-ssh", "서버 셸", true)
+                    .ml_auto()
+                    .on_click(cx.listener(|this, _, w, cx| this.shell(Target::Host, w, cx))),
+            )
+            .when(logs, |r| {
+                r.child(
+                    action(
+                        "toggle-real-logs",
+                        if split {
+                            "로그 접기"
+                        } else {
+                            "로그 열기"
+                        },
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.collapsed = !this.collapsed;
+                        this.select(this.active, w, cx);
+                    })),
+                )
+            })
+            .child(
+                action("exit-ssh", "연결 닫기", false)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Exit))),
+            );
+        col()
+            .size_full()
+            .bg(rgb(BASE))
+            .text_size(px(13.))
+            .text_color(rgb(TEXT))
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &crate::Close, w, cx| {
+                if let Some(i) = this.active {
+                    this.close(i, w, cx);
+                } else {
+                    cx.emit(Exit);
+                }
+            }))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                let k = &e.keystroke;
+                if k.modifiers.control && k.key == "tab" && !this.tabs.is_empty() {
+                    let next = this.active.map_or(0, |i| (i + 1) % this.tabs.len());
+                    this.select(Some(next), w, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(header)
+            .child(
+                row()
+                    .h(px(41.))
+                    .flex_shrink_0()
+                    .bg(rgb(BAR))
+                    .border_b_1()
+                    .border_color(rgb(EDGE))
+                    .child(
+                        action("show-docker", "Docker", self.active.is_none())
+                            .mx(px(10.))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.filter = None;
+                                this.select(None, w, cx);
+                            })),
+                    )
+                    .child(tabs),
+            )
+            .child(
+                row()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .h_full()
+                            .map(|r| match self.active {
+                                Some(i) => r.child(self.tabs[i].clone()),
+                                None => r.child(self.table(compact, cx)),
+                            }),
+                    )
+                    .when(split, |r| r.child(self.logs(cx))),
+            )
+    }
+}

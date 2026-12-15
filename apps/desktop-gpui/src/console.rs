@@ -255,6 +255,9 @@ impl Dashboard {
                         .ml_auto()
                         .flex_shrink_0()
                         .gap(px(4.))
+                        .when(h.id==1,|r|r.child(row().id("g10-console").px(px(9.)).h(px(28.)).rounded(px(6.))
+                            .bg(rgb(0x253851)).cursor_pointer().child(label("G10 SSH",12.,ACCENT))
+                            .on_click(cx.listener(|this,_,w,cx|this.open_ssh(None,w,cx)))))
                         .when(has_logs, |r| r.child(self.log_toggle(cx)))
                         .child(
                             row()

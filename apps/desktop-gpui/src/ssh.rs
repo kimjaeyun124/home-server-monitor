@@ -1,0 +1,298 @@
+//! G10 전용 OpenSSH 전송 계층. 원격 명령에는 검증된 전체 컨테이너 ID만 넣는다.
+use async_channel::{Receiver, Sender};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use std::{
+    io::{Read, Write},
+    process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+const SSH: &str = "/usr/bin/ssh";
+const OPTIONS: &[&str] = &[
+    "-oBatchMode=yes",
+    "-oStrictHostKeyChecking=yes",
+    "-oUpdateHostKeys=no",
+    "-oForwardAgent=no",
+    "-oForwardX11=no",
+    "-oClearAllForwardings=yes",
+    "-oControlPath=none",
+    "-oPermitLocalCommand=no",
+    "-oEscapeChar=none",
+    "-oConnectTimeout=8",
+    "-oServerAliveInterval=10",
+    "-oServerAliveCountMax=2",
+];
+const HOST: &str = "g10-server";
+const CHECK: &str = r#"test "$(hostname)" = g10-server || exit 79; "#;
+const READY: &[u8] = b"\x1eG10\x1f";
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Container {
+    id: String,
+    pub name: String,
+    pub state: String,
+}
+
+impl Container {
+    pub fn running(&self) -> bool {
+        self.state == "running"
+    }
+    pub fn identifier(&self) -> &str {
+        &self.id
+    }
+    pub fn label(&self) -> &str {
+        match self.state.as_str() {
+            "running" => "실행 중",
+            "paused" => "일시 정지",
+            "restarting" => "재시작 중",
+            "exited" | "dead" => "정지",
+            "created" => "생성됨",
+            _ => "대기",
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, &'static str>;
+const INVALID: &str = "Docker 목록 형식을 확인할 수 없습니다.";
+const CONNECTION: &str = "G10 SSH 키와 등록된 호스트 키, 네트워크를 확인하세요.";
+
+fn parse_list(bytes: &[u8]) -> Result<Vec<Container>> {
+    let mut items = Vec::new();
+    for line in std::str::from_utf8(bytes).map_err(|_| INVALID)?.lines() {
+        let mut fields = line.split('|');
+        let id = fields.next().ok_or(INVALID)?;
+        let name = fields.next().ok_or(INVALID)?;
+        let state = fields.next().ok_or(INVALID)?;
+        if id.len() != 64
+            || !id.bytes().all(|b| b.is_ascii_hexdigit())
+            || name.is_empty()
+            || name.len() > 255
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+            || state.is_empty()
+            || !state.bytes().all(|b| b.is_ascii_lowercase())
+            || fields.next().is_some()
+            || items.len() >= 2048
+        {
+            return Err(INVALID);
+        }
+        items.push(Container {
+            id: id.into(),
+            name: name.into(),
+            state: state.into(),
+        });
+    }
+    items.sort_by(|a, b| b.running().cmp(&a.running()).then(a.name.cmp(&b.name)));
+    Ok(items)
+}
+
+// 에이전트나 키체인 연결과 독립적으로 SSH에서 대상 ID와 실행 상태를 함께 확인한다.
+pub fn inventory() -> Result<Vec<Container>> {
+    const LIMIT: u64 = 1024 * 1024;
+    let list = "exec timeout 12 docker ps -a --no-trunc --format '{{.ID}}|{{.Names}}|{{.State}}'";
+    let mut child = Command::new(SSH)
+        .args(OPTIONS)
+        .args(["-T", "--", HOST])
+        .arg(format!("{CHECK}{list}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| CONNECTION)?;
+    let stdout = child.stdout.take().ok_or(CONNECTION)?;
+    let reader = thread::spawn(move || {
+        let mut data = Vec::new();
+        stdout.take(LIMIT + 1).read_to_end(&mut data).map(|_| data)
+    });
+    let deadline = Instant::now() + Duration::from_secs(23);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Docker 목록 조회 시간이 초과되었습니다.");
+            }
+        }
+    };
+    let bytes = reader.join().map_err(|_| INVALID)?.map_err(|_| INVALID)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(INVALID);
+    }
+    match status.code() {
+        Some(0) => parse_list(&bytes),
+        Some(79) => Err("원격 호스트 이름이 G10과 달라 중단했습니다."),
+        Some(255) => Err(CONNECTION),
+        _ => Err("Docker 조회에 실패했습니다. 사용자 권한과 Docker 실행 상태를 확인하세요."),
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum Target {
+    Host,
+    Shell(Container),
+    Logs(Container),
+}
+impl Target {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Host => "G10",
+            Self::Shell(c) | Self::Logs(c) => &c.name,
+        }
+    }
+    pub fn read_only(&self) -> bool {
+        matches!(self, Self::Logs(_))
+    }
+    fn command(&self) -> Result<String> {
+        let command = match self {
+            Self::Host => r#"exec "$SHELL" -l"#.to_string(),
+            Self::Shell(c) if c.running() => format!(
+                "exec docker exec -it -e TERM=xterm-256color {} sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'",
+                c.id
+            ),
+            Self::Shell(_) => return Err("실행 중인 컨테이너에서만 셸을 열 수 있습니다."),
+            Self::Logs(c) => format!(
+                "exec docker logs --tail 100 {}{}",
+                if c.running() { "--follow " } else { "" },
+                c.id
+            ),
+        };
+        Ok(format!("{CHECK}printf '\\036G10\\037'; {command}"))
+    }
+}
+
+pub enum Event {
+    Ready,
+    Data(Vec<u8>),
+}
+
+// PTY는 로그에도 할당한다. SSH 연결을 닫으면 원격의 대기 중인 logs -f에도 HUP이 전달된다.
+pub struct Transport {
+    master: Box<dyn MasterPty + Send>,
+    input: Option<mpsc::SyncSender<Vec<u8>>>,
+    _log_writer: Option<Box<dyn Write + Send>>,
+    child: Option<Box<dyn Child + Send + Sync>>,
+}
+
+impl Transport {
+    pub fn open(target: &Target, size: PtySize) -> Result<(Self, Receiver<Event>)> {
+        let mut command = CommandBuilder::new(SSH);
+        command.args(OPTIONS.iter().copied());
+        command.args(["-tt", "--", HOST]);
+        command.arg(target.command()?);
+        command.env("TERM", "xterm-256color");
+        let pair = native_pty_system()
+            .openpty(size)
+            .map_err(|_| "터미널을 준비할 수 없습니다.")?;
+        let reader = pair.master.try_clone_reader().map_err(|_| CONNECTION)?;
+        let mut writer = pair.master.take_writer().map_err(|_| CONNECTION)?;
+        let child = pair.slave.spawn_command(command).map_err(|_| CONNECTION)?;
+        drop(pair.slave);
+        let mut transport = Self {
+            master: pair.master,
+            input: None,
+            _log_writer: None,
+            child: Some(child),
+        };
+        // 로그 세션에는 키 입력이나 터미널 질의 응답을 되돌려 보낼 경로를 두지 않는다.
+        // 읽기 전용 PTY도 writer를 먼저 버리면 EOF가 전달되어 접속이 끊길 수 있다.
+        let (tx, rx) = async_channel::bounded(16);
+        thread::spawn(move || receive(reader, &tx));
+        if !target.read_only() {
+            let (input, pending) = mpsc::sync_channel::<Vec<u8>>(128);
+            transport.input = Some(input);
+            thread::spawn(move || {
+                for bytes in pending {
+                    if writer
+                        .write_all(&bytes)
+                        .and_then(|_| writer.flush())
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        } else {
+            transport._log_writer = Some(writer);
+        }
+        Ok((transport, rx))
+    }
+
+    pub fn send(&self, bytes: Vec<u8>) -> bool {
+        bytes.len() <= 65536
+            && self
+                .input
+                .as_ref()
+                .is_some_and(|i| i.try_send(bytes).is_ok())
+    }
+    pub fn resize(&self, size: PtySize) -> bool {
+        self.master.resize(size).is_ok()
+    }
+    pub fn finish(mut self) -> i32 {
+        let mut child = self.child.take().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            match child.try_wait() {
+                Ok(Some(exit)) => return exit.exit_code() as i32,
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return -1;
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Transport {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            self.input.take();
+            // 맥의 PTY 종료 대기는 UI 스레드에서 하지 않는다.
+            thread::spawn(move || {
+                if !matches!(child.try_wait(), Ok(Some(_))) {
+                    let _ = child.kill();
+                }
+                let _ = child.wait();
+            });
+        }
+    }
+}
+
+fn receive(mut reader: impl Read, tx: &Sender<Event>) {
+    let mut startup = Vec::new();
+    let mut ready = false;
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        let part = if !ready {
+            startup.extend_from_slice(&buf[..n]);
+            if let Some(i) = startup.windows(READY.len()).position(|b| b == READY) {
+                ready = true;
+                if tx.send_blocking(Event::Ready).is_err() {
+                    return;
+                }
+                &startup[i + READY.len()..]
+            } else if startup.len() > 65536 {
+                break;
+            } else {
+                continue;
+            }
+        } else {
+            &buf[..n]
+        };
+        if !part.is_empty() && tx.send_blocking(Event::Data(part.to_vec())).is_err() {
+            return;
+        }
+    }
+}
