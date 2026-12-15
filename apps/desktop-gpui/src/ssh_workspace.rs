@@ -130,10 +130,15 @@ impl Workspace {
             self.select(None, w, cx);
             return;
         }
-        if found.is_none() {
-            self.tabs.push(Pane::open(target, cx));
-        } else if !self.tabs[index].read(cx).active() {
-            self.tabs[index] = Pane::open(target, cx);
+        if found.is_none() || !self.tabs[index].read(cx).active() {
+            let pane = Pane::open(target, cx);
+            cx.subscribe(&pane, |_, _, _: &ssh_pane::Closed, cx| cx.notify())
+                .detach();
+            if found.is_none() {
+                self.tabs.push(pane);
+            } else {
+                self.tabs[index] = pane;
+            }
         }
         self.select(Some(index), w, cx);
     }
@@ -167,10 +172,21 @@ impl Workspace {
             .as_ref()
             .is_none_or(|p| p.read(cx).target != target || !p.read(cx).active())
         {
-            self.logs[slot] = Some(Pane::open(target, cx));
+            let pane = Pane::open(target, cx);
+            cx.subscribe(&pane, |_, _, _: &ssh_pane::Closed, cx| cx.notify())
+                .detach();
+            self.logs[slot] = Some(pane);
         }
         self.collapsed = false;
         cx.notify();
+    }
+
+    fn no_shell(&self, c: &Container, cx: &Context<Self>) -> bool {
+        self.tabs.iter().any(|p| {
+            let pane = p.read(cx);
+            pane.no_shell
+                && matches!(&pane.target,Target::Shell(item) if item.identifier()==c.identifier())
+        })
     }
 
     fn table(&self, compact: bool, cx: &Context<Self>) -> Div {
@@ -198,7 +214,9 @@ impl Workspace {
                 )
                 .child(label(c.label(), 11., DIM).flex_shrink_0());
             let mut actions = row().gap(px(5.)).flex_shrink_0();
-            if c.running() {
+            if self.no_shell(c, cx) {
+                actions = actions.child(label("셸 미지원", 12., DIM).mr(px(6.)));
+            } else if c.running() {
                 let shell = c.clone();
                 actions = actions.child(action(("real-shell", i), "셸 열기", true).on_click(
                     cx.listener(move |this, _, w, cx| {
@@ -320,7 +338,7 @@ impl Workspace {
                             .bg(rgb(BAR))
                             .child(icon(BOX, DIM, 15.).flex_shrink_0())
                             .child(label(title, 12., TEXT).truncate().min_w_0().flex_1())
-                            .when(c.running(), |r| {
+                            .when(c.running() && !self.no_shell(&c, cx), |r| {
                                 r.child(action(("shell-from-log", slot), "셸 열기", true).on_click(
                                     cx.listener(move |this, _, w, cx| {
                                         this.shell(Target::Shell(selected.clone()), w, cx)

@@ -147,13 +147,20 @@ impl Target {
     pub fn read_only(&self) -> bool {
         matches!(self, Self::Logs(_))
     }
+
+    pub fn missing_shell(&self, ready: bool, code: i32) -> bool {
+        matches!(self, Self::Shell(_)) && !ready && code == 127
+    }
     fn command(&self) -> Result<String> {
         let command = match self {
             Self::Host => r#"exec "$SHELL" -l"#.to_string(),
-            Self::Shell(c) if c.running() => format!(
-                "exec docker exec -it -e TERM=xterm-256color {} sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'",
-                c.id
-            ),
+            // 컨테이너 안의 sh가 실제로 실행된 다음에만 키 입력을 허용한다.
+            Self::Shell(c) if c.running() => {
+                return Ok(format!(
+                    r#"{CHECK}exec docker exec -it -e TERM=xterm-256color {} sh -c 'printf "\036G10\037"; if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'"#,
+                    c.id
+                ));
+            }
             Self::Shell(_) => return Err("실행 중인 컨테이너에서만 셸을 열 수 있습니다."),
             Self::Logs(c) => format!(
                 "exec docker logs --tail 100 {}{}",

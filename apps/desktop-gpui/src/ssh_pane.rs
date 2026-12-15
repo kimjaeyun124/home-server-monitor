@@ -34,6 +34,7 @@ pub(super) struct Pane {
     engine: RefCell<TerminalEngine>,
     pty: Option<Transport>,
     ready: bool,
+    pub no_shell: bool,
     status: &'static str,
     warning: Option<&'static str>,
     marked: String,
@@ -43,6 +44,9 @@ pub(super) struct Pane {
     wheel: f32,
     pump: Option<gpui::Task<()>>,
 }
+
+pub(super) struct Closed;
+impl gpui::EventEmitter<Closed> for Pane {}
 
 pub(super) fn new_engine(log: bool) -> TerminalEngine {
     let limits = TerminalLimits {
@@ -72,6 +76,7 @@ impl Pane {
                 target: target.clone(),
                 pty: None,
                 ready: false,
+                no_shell: false,
                 status: "연결 중",
                 warning: None,
                 marked: String::new(),
@@ -144,8 +149,10 @@ impl Pane {
                     .spawn(async move { pty.finish() })
                     .await;
                 let _ = view.update(cx, |this, cx| {
+                    this.no_shell = this.target.missing_shell(this.ready, code);
                     this.ready = false;
                     this.status = match code {
+                        _ if this.no_shell => "셸 미지원",
                         0 if this.target.read_only() => "기록 끝",
                         0 => "셸 종료",
                         79 => "G10 호스트 불일치",
@@ -153,6 +160,7 @@ impl Pane {
                         _ if this.target.read_only() => "로그 조회 실패",
                         _ => "셸 종료 · 상태와 sh 설치 여부 확인",
                     };
+                    cx.emit(Closed);
                     cx.notify();
                 });
             }));
@@ -311,6 +319,23 @@ impl Render for Pane {
             .bg(rgb(if log { 0x15191f } else { 0x11141a }))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .when(self.no_shell, |r| {
+                r.child(
+                    col()
+                        .p(px(24.))
+                        .gap(px(10.))
+                        .child(label(
+                            "이 컨테이너에서 sh를 찾을 수 없습니다.",
+                            15.,
+                            0xffc38c,
+                        ))
+                        .child(label(
+                            "Docker 목록에서 위 로그 또는 아래 로그를 선택해 출력을 확인하세요.",
+                            13.,
+                            0xb2c0d4,
+                        )),
+                )
+            })
             .child(
                 div()
                     .flex_1()
