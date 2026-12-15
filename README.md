@@ -8,7 +8,7 @@ Home Server Monitor는 Linux 홈서버의 시스템 사용량과 Docker 상태�
 | --- | --- | --- |
 | [agent](agent) | 시스템·Docker 지표 수집, API, Docker 소켓 프록시 | Linux, Go |
 | [apps/desktop](apps/desktop) | 대시보드, 메뉴 막대, SSH 터미널, Docker 관리 | macOS, React·Tauri 2 |
-| [apps/desktop-gpui](apps/desktop-gpui) | 서버 없이 실행하는 Home Server Preview 데모와 메뉴 막대 | macOS, Rust·GPUI |
+| [apps/desktop-gpui](apps/desktop-gpui) | Home Server Preview 데모, 메뉴 막대, G10 실시간 조회와 SSH 셸, 컨테이너별 실시간 로그 | macOS, Rust·GPUI |
 | [apps/mobile](apps/mobile) | 대시보드, Docker 목록 및 상태 제어 | iOS·iPadOS·Android, Expo·React Native |
 | [agent/cmd/web](agent/cmd/web) | 사용자 계정, 일회용 초대, 서버별 접근 제어와 에이전트 연결 | Go · SQLite |
 | [apps/web](apps/web) | 공유 서버와 팀 관리 화면, 별도 Proxmox·Linux·Docker·DNS 데모 | 브라우저 |
