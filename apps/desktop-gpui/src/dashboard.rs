@@ -182,7 +182,7 @@ impl Dashboard {
                 include_bytes!("../icons/sidebar.png").to_vec(),
             )),
             focus,
-            page: Page::Overview,
+            page: Page::Hosts,
             range: 60,
             chart: Chart::default(),
             selected: None,

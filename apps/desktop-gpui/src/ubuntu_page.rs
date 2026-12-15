@@ -19,7 +19,14 @@ impl Dashboard {
                 .child(
                     label(profile.origin.clone(), 12., MUTED)
                         .flex_1()
+                        .min_w_0()
                         .truncate(),
+                )
+                .child(
+                    button("ubuntu-ssh", "G10 SSH", false)
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .on_click(cx.listener(|this, _, w, cx| this.open_ssh(None, w, cx))),
                 )
                 .child(
                     button("ubuntu-connect", "읽기 전용 연결", true).on_click(cx.listener(
