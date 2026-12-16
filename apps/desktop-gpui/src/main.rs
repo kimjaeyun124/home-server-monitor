@@ -8,6 +8,7 @@ mod lab;
 mod monitor;
 mod shell;
 mod ssh;
+mod terminal_theme;
 mod tray;
 mod tray_panel;
 mod ubuntu;
@@ -25,6 +26,7 @@ actions!(home_server, [Show, ShowPanel, Settings, Close, Quit]);
 
 struct Session {
     ubuntu: Option<ubuntu::Profile>,
+    terminal_theme: terminal_theme::Theme,
     monitor: Entity<Monitor>,
     opening: bool,
     panel_opening: bool,
@@ -283,6 +285,7 @@ fn main() {
         let auto_connect = ubuntu::Profile::auto_connect();
         cx.set_global(Session {
             ubuntu: profile,
+            terminal_theme: terminal_theme::Theme::default(),
             monitor: monitor.clone(),
             opening: false,
             panel_opening: false,

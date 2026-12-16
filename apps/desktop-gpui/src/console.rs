@@ -5,16 +5,6 @@ use crate::shell::Line;
 mod logs;
 pub(super) use logs::LogPanels;
 
-pub(super) const SURFACE: u32 = 0x11141a;
-pub(super) const BAR: u32 = 0x1c2027;
-pub(super) const RULE: u32 = 0x303640;
-pub(super) const HOVER: u32 = 0x303741;
-pub(super) const DIM: u32 = 0xa1abba;
-pub(super) const ACCENT: u32 = 0x92bfff;
-pub(super) const OUTPUT: u32 = 0xd3dae6;
-pub(super) const MINT: u32 = 0x85dcb5;
-pub(super) const TINT: u32 = 0x253851;
-
 impl Dashboard {
     pub(super) fn open_shell(
         &mut self,
@@ -210,20 +200,24 @@ impl Dashboard {
         cx.notify();
     }
 
-    pub(super) fn terminal(&self, h: &Host, cx: &Context<Self>) -> Div {
+    pub(super) fn terminal(&self, h: &Host, colors: &'static Palette, cx: &Context<Self>) -> Div {
         let Some(shell) = self.shells.get(self.tab) else {
             return col()
                 .flex_1()
-                .bg(rgb(SURFACE))
+                .bg(rgb(colors.surface))
                 .items_center()
                 .justify_center()
                 .gap(px(12.))
-                .child(icon("M4 5l7 7-7 7 M12 18h8", 0x8db9ff, 32.))
+                .child(icon("M4 5l7 7-7 7 M12 18h8", colors.accent, 32.))
                 .child(
-                    label("열린 터미널이 없습니다", 17., 0xf1f4fa)
+                    label("열린 터미널이 없습니다", 17., colors.text)
                         .font_weight(FontWeight::SEMIBOLD),
                 )
-                .child(label("로컬 데모에서만 명령을 실행합니다.", 13., OUTPUT))
+                .child(label(
+                    "로컬 데모에서만 명령을 실행합니다.",
+                    13.,
+                    colors.output,
+                ))
                 .child(
                     row()
                         .id("new-terminal")
@@ -233,10 +227,10 @@ impl Dashboard {
                         .h(px(34.))
                         .gap(px(9.))
                         .rounded(px(8.))
-                        .bg(rgb(0x2b3951))
-                        .hover(|s| s.bg(rgb(0x364a6b)))
-                        .child(label("새 탭 열기", 13., 0xe1ebff))
-                        .child(label("⌘T", 12., 0xaac9ff))
+                        .bg(rgb(colors.tint))
+                        .hover(move |s| s.bg(rgb(colors.hover)))
+                        .child(label("새 탭 열기", 13., colors.text))
+                        .child(label("⌘T", 12., colors.accent))
                         .on_click(
                             cx.listener(|this, _, w, cx| this.prompt(Action::Console(None), w, cx)),
                         ),
@@ -247,14 +241,14 @@ impl Dashboard {
         let toolbar =
             row()
                 .h(px(44.))
-                .bg(rgb(BAR))
+                .bg(rgb(colors.bar))
                 .border_b_1()
-                .border_color(rgb(RULE))
+                .border_color(rgb(colors.rule))
                 .flex_shrink_0()
                 .pr(px(10.))
                 .gap(px(7.))
-                .child(self.terminal_tabs(h, cx))
-                .child(tool("new-tab", "M12 5v14 M5 12h14", "새 탭  ⌘T").on_click(
+                .child(self.terminal_tabs(colors, h, cx))
+                .child(tool(colors, "new-tab", "M12 5v14 M5 12h14", "새 탭  ⌘T").on_click(
                     cx.listener(|this, _, w, cx| this.prompt(Action::Console(None), w, cx)),
                 ))
                 .child(
@@ -263,9 +257,9 @@ impl Dashboard {
                         .flex_shrink_0()
                         .gap(px(4.))
                         .when(h.id==1,|r|r.child(row().id("g10-console").px(px(9.)).h(px(28.)).rounded(px(6.))
-                            .bg(rgb(TINT)).cursor_pointer().child(label("G10 SSH",12.,ACCENT))
+                            .bg(rgb(colors.tint)).cursor_pointer().child(label("G10 SSH",12.,colors.accent))
                             .on_click(cx.listener(|this,_,w,cx|this.open_ssh(None,w,cx)))))
-                        .when(has_logs, |r| r.child(self.log_toggle(cx)))
+                        .when(has_logs, |r| r.child(self.log_toggle(colors, cx)))
                         .child(
                             row()
                                 .id("quick-input")
@@ -274,11 +268,11 @@ impl Dashboard {
                                 .px(px(8.))
                                 .h(px(30.))
                                 .rounded(px(7.))
-                                .when(self.quick_menu.is_some(), |r| r.bg(rgb(0x344663)))
-                                .hover(|s| s.bg(rgb(HOVER)))
-                                .child(icon("M13 2L4 14h7l-1 8 10-13h-8z", OUTPUT, 15.))
-                                .child(label("빠른 입력", 13., 0xf0f1f5))
-                                .child(icon("M6 9l6 6 6-6", DIM, 13.))
+                                .when(self.quick_menu.is_some(), |r| r.bg(rgb(colors.tint)))
+                                .hover(move |s| s.bg(rgb(colors.hover)))
+                                .child(icon("M13 2L4 14h7l-1 8 10-13h-8z", colors.output, 15.))
+                                .child(label("빠른 입력", 13., colors.text))
+                                .child(icon("M6 9l6 6 6-6", colors.muted, 13.))
                                 .on_click(cx.listener(|this, _, w, cx| {
                                     if !this.command.read(cx).composing() {
                                         this.quick_menu = Some(0);
@@ -288,7 +282,7 @@ impl Dashboard {
                                 })),
                         )
                         .child(
-                            tool(
+                            tool(colors,
                                 "clear-output",
                                 "M4 19l-2-2 12-13a2 2 0 0 1 3 0l4 4a2 2 0 0 1 0 3l-9 9H5z M7 12l7 7 M11 20h10",
                                 "화면 지우기  ⌘K",
@@ -302,7 +296,7 @@ impl Dashboard {
                             })),
                         )
                         .child(
-                            tool(
+                            tool(colors,
                                 "terminal-size",
                                 if self.fullscreen {
                                     "M9 3v6H3 M15 3v6h6 M3 15h6v6 M21 15h-6v6"
@@ -322,7 +316,7 @@ impl Dashboard {
         let can_recall = input.text.is_empty() && !input.composing();
         let body = col()
             .id("scrollback")
-            .bg(rgb(SURFACE))
+            .bg(rgb(colors.surface))
             .track_scroll(&shell.scroll)
             .overflow_y_scroll()
             .flex_1()
@@ -333,7 +327,7 @@ impl Dashboard {
             .font_family("Menlo")
             .text_size(px(15.))
             .line_height(px(24.))
-            .text_color(rgb(OUTPUT))
+            .text_color(rgb(colors.output))
             .on_click(
                 cx.listener(|this, _, w, cx| w.focus(&this.command.read(cx).focus.clone(), cx)),
             )
@@ -346,16 +340,16 @@ impl Dashboard {
                             format!("{}  ·  CPU {}코어  ·  RAM {} GiB", h.kind, h.cores, h.ram)
                         },
                         13.,
-                        0x9da2ae,
+                        colors.muted,
                     )
                     .flex_shrink_0()
                     .truncate()
                     .when(shell.container.is_none() && has_logs, |r| r.mb(px(6.))),
-                    Line::Command(cmd) => self.past_command(target, i, cmd, can_recall, cx),
+                    Line::Command(cmd) => self.past_command(colors, target, i, cmd, can_recall, cx),
                     Line::Output(text) => div().flex_shrink_0().child(text.clone()),
-                    Line::DockerHeader => docker_row("NAME", "STATUS", "PORTS", None),
+                    Line::DockerHeader => docker_row(colors, "NAME", "STATUS", "PORTS", None),
                     Line::Container { name, status, port } => {
-                        docker_row(name, status.label(), port, Some(*status))
+                        docker_row(colors, name, status.label(), port, Some(*status))
                     }
                 }
             }))
@@ -364,9 +358,9 @@ impl Dashboard {
                     && has_logs
                     && matches!(shell.lines.front(), Some(Line::Welcome)),
                 |r| {
-                    r.child(docker_row("NAME", "STATUS", "PORTS", None))
+                    r.child(docker_row(colors, "NAME", "STATUS", "PORTS", None))
                         .children(h.containers.iter().take(6).map(|c| {
-                            docker_row(&c.name, c.status.label(), &c.port, Some(c.status))
+                            docker_row(colors, &c.name, c.status.label(), &c.port, Some(c.status))
                         }))
                         .when(h.containers.len() > 6, |r| {
                             r.child(label(
@@ -375,13 +369,13 @@ impl Dashboard {
                                     h.containers.len() - 6
                                 ),
                                 12.,
-                                DIM,
+                                colors.muted,
                             ))
                         })
                 },
             )
             .child(
-                command_row(target, !shell.lines.is_empty())
+                command_row(colors, target, !shell.lines.is_empty())
                     .child(div().flex_1().min_w_0().child(self.command.clone())),
             );
         let location = match &shell.container {
@@ -390,7 +384,7 @@ impl Dashboard {
         };
         let session = col()
             .relative()
-            .bg(rgb(SURFACE))
+            .bg(rgb(colors.surface))
             .h_full()
             .min_w_0()
             .flex_1()
@@ -402,14 +396,18 @@ impl Dashboard {
                     .gap(px(8.))
                     .px(px(14.))
                     .border_t_1()
-                    .border_color(rgb(RULE))
+                    .border_color(rgb(colors.rule))
                     .child(icon(
                         "M3 4h18v6H3z M3 14h18v6H3z M6 7h1M6 17h1",
-                        ACCENT,
+                        colors.accent,
                         15.,
                     ))
-                    .child(label(location, 12., DIM).truncate())
-                    .child(label("로컬 데모", 12., MINT).ml_auto().flex_shrink_0()),
+                    .child(label(location, 12., colors.muted).truncate())
+                    .child(
+                        label("로컬 데모", 12., colors.success)
+                            .ml_auto()
+                            .flex_shrink_0(),
+                    ),
             )
             .when(
                 shell.scroll.max_offset().y + shell.scroll.offset().y > px(24.),
@@ -425,12 +423,12 @@ impl Dashboard {
                             .px(px(11.))
                             .gap(px(6.))
                             .rounded_full()
-                            .bg(rgb(0x263854))
+                            .bg(rgb(colors.tint))
                             .shadow_sm()
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(0x32496d)))
-                            .child(icon("M12 4v15m-6-6 6 6 6-6", ACCENT, 15.))
-                            .child(label("입력 줄로", 12., 0xe2eeff))
+                            .hover(move |s| s.bg(rgb(colors.hover)))
+                            .child(icon("M12 4v15m-6-6 6 6 6-6", colors.accent, 15.))
+                            .child(label("입력 줄로", 12., colors.text))
                             .on_click(cx.listener(|this, _, w, cx| this.show_prompt(w, cx))),
                     )
                 },
@@ -447,14 +445,14 @@ impl Dashboard {
                     .min_h_0()
                     .child(session)
                     .when(has_logs && !self.terminal_logs.collapsed, |r| {
-                        r.child(self.log_panels(h, cx))
+                        r.child(self.log_panels(colors, h, cx))
                     }),
             )
             .when(self.terminal_logs.picking(), |r| {
-                r.child(self.log_picker(h, cx))
+                r.child(self.log_picker(colors, h, cx))
             })
             .when_some(self.quick_menu, |r, index| {
-                r.child(self.command_menu(index, cx))
+                r.child(self.command_menu(colors, index, cx))
             })
     }
 
@@ -467,15 +465,20 @@ impl Dashboard {
 
     fn past_command(
         &self,
+        colors: &'static Palette,
         target: &str,
         index: usize,
         command: &str,
         can_recall: bool,
         cx: &Context<Self>,
     ) -> Div {
-        command_row(target, index > 0)
+        command_row(colors, target, index > 0)
             .group("past-command")
-            .child(label(command.to_owned(), 15., 0xf2f4f8).flex_1().min_w_0())
+            .child(
+                label(command.to_owned(), 15., colors.text)
+                    .flex_1()
+                    .min_w_0(),
+            )
             .child(
                 row()
                     .id(("recall", index))
@@ -489,13 +492,13 @@ impl Dashboard {
                     .px(px(7.))
                     .gap(px(5.))
                     .rounded(px(5.))
-                    .hover(|s| s.bg(rgb(HOVER)))
+                    .hover(move |s| s.bg(rgb(colors.hover)))
                     .child(icon(
                         "M3 10h12a5 5 0 0 1 0 10h-3 M9 4l-6 6 6 6",
-                        ACCENT,
+                        colors.accent,
                         14.,
                     ))
-                    .child(label("다시 입력", 12., ACCENT))
+                    .child(label("다시 입력", 12., colors.accent))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         let field = this.command.read(cx);
                         if field.text.is_empty()
@@ -558,7 +561,7 @@ impl Dashboard {
         self.dismiss_quick_menu(w, cx);
     }
 
-    fn command_menu(&self, selected: usize, cx: &Context<Self>) -> Div {
+    fn command_menu(&self, colors: &'static Palette, selected: usize, cx: &Context<Self>) -> Div {
         let commands = self.quick_commands(cx);
         let enabled = self.accepts_quick_command(&commands, cx);
         let menu = col()
@@ -567,14 +570,14 @@ impl Dashboard {
             .top(px(45.))
             .w(px(260.))
             .occlude()
-            .bg(rgb(0x282a30))
+            .bg(rgb(colors.surface))
             .border_1()
-            .border_color(rgb(0x414349))
+            .border_color(rgb(colors.rule))
             .rounded(px(11.))
             .shadow_lg()
             .p(px(5.))
             .when(!enabled, |r| {
-                r.child(label("작성 중인 명령을 먼저 지워 주세요.", 12., DIM).p(px(9.)))
+                r.child(label("작성 중인 명령을 먼저 지워 주세요.", 12., colors.muted).p(px(9.)))
             })
             .children(
                 commands
@@ -586,12 +589,12 @@ impl Dashboard {
                             .h(px(35.))
                             .px(px(10.))
                             .rounded(px(6.))
-                            .child(label(cmd, 13., 0xf0f1f5).font_family("Menlo"))
-                            .child(label(description, 12., DIM).ml_auto())
+                            .child(label(cmd, 13., colors.text).font_family("Menlo"))
+                            .child(label(description, 12., colors.muted).ml_auto())
                             .when(!enabled, |r| r.opacity(0.55))
                             .when(enabled, |r| {
                                 r.cursor_pointer()
-                                    .when(i == selected, |r| r.bg(rgb(0x344663)))
+                                    .when(i == selected, |r| r.bg(rgb(colors.tint)))
                                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
                                         if this.quick_menu != Some(i) {
                                             this.quick_menu = Some(i);
@@ -624,7 +627,12 @@ impl Dashboard {
         cx.notify();
     }
 
-    fn terminal_tabs(&self, h: &Host, cx: &Context<Self>) -> Stateful<Div> {
+    fn terminal_tabs(
+        &self,
+        colors: &'static Palette,
+        h: &Host,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         row()
             .id("tabs")
             .track_scroll(&self.tabs_scroll)
@@ -634,7 +642,7 @@ impl Dashboard {
             .h_full()
             .children(self.shells.iter().enumerate().map(|(i, s)| {
                 let on = self.tab == i;
-                let color = if on { 0xfafaff } else { 0xc2c6ce };
+                let color = if on { colors.text } else { colors.output };
                 let title = s.container.as_deref().unwrap_or(&h.name).to_owned();
                 let location: SharedString = match &s.container {
                     Some(name) => format!("{}  ›  Docker  ›  {name}", h.name),
@@ -657,19 +665,19 @@ impl Dashboard {
                     .pl(px(11.))
                     .pr(px(6.))
                     .border_r_1()
-                    .border_color(rgb(RULE))
+                    .border_color(rgb(colors.rule))
                     .when(on, |r| {
-                        r.relative().bg(rgb(SURFACE)).child(
+                        r.relative().bg(rgb(colors.surface)).child(
                             div()
                                 .absolute()
                                 .top_0()
                                 .left_0()
                                 .w_full()
                                 .h(px(2.))
-                                .bg(rgb(ACCENT)),
+                                .bg(rgb(colors.accent)),
                         )
                     })
-                    .when(!on, |r| r.hover(|r| r.bg(rgb(HOVER))))
+                    .when(!on, |r| r.hover(move |r| r.bg(rgb(colors.hover))))
                     .child(
                         icon(
                             if s.container.is_some() {
@@ -677,7 +685,7 @@ impl Dashboard {
                             } else {
                                 "M4 5l7 7-7 7 M12 18h8"
                             },
-                            if on { ACCENT } else { DIM },
+                            if on { colors.accent } else { colors.muted },
                             16.,
                         )
                         .flex_shrink_0(),
@@ -690,7 +698,10 @@ impl Dashboard {
                             .tooltip(move |_, cx| cx.new(|_| ToolLabel(location.clone())).into()),
                     )
                     .when(duplicate > 0, |r| {
-                        r.child(label(format!("({})", duplicate + 1), 12., DIM).flex_shrink_0())
+                        r.child(
+                            label(format!("({})", duplicate + 1), 12., colors.muted)
+                                .flex_shrink_0(),
+                        )
                     })
                     .child(
                         row()
@@ -703,7 +714,7 @@ impl Dashboard {
                             .when(!on, |b| {
                                 b.opacity(0.).group_hover("terminal-tab", |s| s.opacity(1.))
                             })
-                            .hover(|s| s.bg(rgb(0x4d5058)))
+                            .hover(move |s| s.bg(rgb(colors.hover)))
                             .child(icon("M6 6l12 12 M18 6L6 18", color, 14.))
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 cx.stop_propagation();
@@ -725,27 +736,37 @@ impl Dashboard {
     }
 }
 
-fn command_row(target: &str, spaced: bool) -> Div {
+fn command_row(colors: &'static Palette, target: &str, spaced: bool) -> Div {
     row()
         .items_start()
         .flex_shrink_0()
         .gap(px(8.))
         .when(spaced, |r| r.mt(px(12.)))
         .child(
-            label(format!("demo@{target}"), 15., MINT)
+            label(format!("demo@{target}"), 15., colors.success)
                 .max_w(relative(0.4))
                 .flex_shrink_0()
                 .truncate(),
         )
-        .child(label("~ %", 15., ACCENT).flex_shrink_0())
+        .child(label("~ %", 15., colors.accent).flex_shrink_0())
 }
 
-fn docker_row(name: &str, status: &'static str, port: &str, state: Option<Status>) -> Div {
-    let color = if state.is_some() { OUTPUT } else { 0x8d9db5 };
+fn docker_row(
+    colors: &'static Palette,
+    name: &str,
+    status: &'static str,
+    port: &str,
+    state: Option<Status>,
+) -> Div {
+    let color = if state.is_some() {
+        colors.output
+    } else {
+        colors.muted
+    };
     let state_color = match state {
-        Some(Status::Running) => 0x77d6ae,
-        Some(Status::Restarting) => 0xf4bd76,
-        Some(Status::Stopped) => 0xf49a9e,
+        Some(Status::Running) => colors.success,
+        Some(Status::Restarting) => colors.warning,
+        Some(Status::Stopped) => colors.danger,
         None => color,
     };
     row()
@@ -770,9 +791,10 @@ fn docker_row(name: &str, status: &'static str, port: &str, state: Option<Status
 struct ToolLabel(SharedString);
 
 impl Render for ToolLabel {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        label(self.0.clone(), 12., 0xf6f7fb)
-            .bg(rgb(0x363b46))
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = terminal_theme::colors(w, cx);
+        label(self.0.clone(), 12., colors.text)
+            .bg(rgb(colors.button))
             .rounded(px(6.))
             .px(px(9.))
             .py(px(5.))
@@ -780,7 +802,12 @@ impl Render for ToolLabel {
     }
 }
 
-fn tool(id: &'static str, path: &'static str, title: &'static str) -> Stateful<Div> {
+fn tool(
+    colors: &'static Palette,
+    id: &'static str,
+    path: &'static str,
+    title: &'static str,
+) -> Stateful<Div> {
     row()
         .id(id)
         .cursor_pointer()
@@ -788,7 +815,7 @@ fn tool(id: &'static str, path: &'static str, title: &'static str) -> Stateful<D
         .size(px(29.))
         .flex_shrink_0()
         .rounded(px(7.))
-        .hover(|s| s.bg(rgb(HOVER)))
+        .hover(move |s| s.bg(rgb(colors.hover)))
         .tooltip(move |_, cx| cx.new(|_| ToolLabel(title.into())).into())
-        .child(icon(path, OUTPUT, 17.))
+        .child(icon(path, colors.output, 17.))
 }

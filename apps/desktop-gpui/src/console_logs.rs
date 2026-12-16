@@ -2,7 +2,6 @@
 use super::*;
 use crate::monitor::Container;
 
-const PANEL: u32 = 0x15191f;
 const WIDTH: f32 = 0.43;
 
 #[derive(Default)]
@@ -77,7 +76,7 @@ impl LogPanels {
 }
 
 impl Dashboard {
-    pub(super) fn log_toggle(&self, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn log_toggle(&self, colors: &'static Palette, cx: &Context<Self>) -> Stateful<Div> {
         let hidden = self.terminal_logs.collapsed;
         row()
             .id("toggle-logs")
@@ -86,10 +85,10 @@ impl Dashboard {
             .gap(px(6.))
             .px(px(8.))
             .rounded(px(6.))
-            .hover(|s| s.bg(rgb(HOVER)))
+            .hover(move |s| s.bg(rgb(colors.hover)))
             .child(icon(
                 "M3 4h18v16H3z M14 4v16",
-                if hidden { DIM } else { ACCENT },
+                if hidden { colors.muted } else { colors.accent },
                 16.,
             ))
             .child(label(
@@ -99,7 +98,7 @@ impl Dashboard {
                     "로그 접기"
                 },
                 13.,
-                OUTPUT,
+                colors.output,
             ))
             .on_click(cx.listener(|this, _, w, cx| {
                 this.terminal_logs.collapsed = !this.terminal_logs.collapsed;
@@ -108,23 +107,35 @@ impl Dashboard {
             }))
     }
 
-    pub(super) fn log_panels(&self, host: &Host, cx: &Context<Self>) -> Div {
+    pub(super) fn log_panels(
+        &self,
+        colors: &'static Palette,
+        host: &Host,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut layout = col()
             .w(relative(WIDTH))
             .h_full()
             .flex_shrink_0()
-            .bg(rgb(PANEL))
+            .bg(rgb(colors.panel))
             .border_l_1()
-            .border_color(rgb(RULE));
+            .border_color(rgb(colors.rule));
         for (slot, name) in self.terminal_logs.names.iter().enumerate() {
             if let Some(index) = host.containers.iter().position(|c| c.name == *name) {
-                layout = layout.child(self.log_panel(slot, index, host, cx));
+                layout = layout.child(self.log_panel(colors, slot, index, host, cx));
             }
         }
         layout
     }
 
-    fn log_panel(&self, slot: usize, index: usize, host: &Host, cx: &Context<Self>) -> Div {
+    fn log_panel(
+        &self,
+        colors: &'static Palette,
+        slot: usize,
+        index: usize,
+        host: &Host,
+        cx: &Context<Self>,
+    ) -> Div {
         let c = &host.containers[index];
         let name = c.name.to_string();
         let running = host.running && c.status == Status::Running;
@@ -134,17 +145,17 @@ impl Dashboard {
             .min_w_0()
             .px(px(6.))
             .h(px(30.))
-            .child(icon(BOX, DIM, 15.).flex_shrink_0())
+            .child(icon(BOX, colors.muted, 15.).flex_shrink_0())
             .child(
-                label(name.clone(), 13., 0xebeff5)
+                label(name.clone(), 13., colors.text)
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate(),
             );
         let picker = picker.when(host.containers.len() > 1, |r| {
             r.cursor_pointer()
                 .rounded(px(6.))
-                .hover(|s| s.bg(rgb(HOVER)))
-                .child(icon("M6 9l6 6 6-6", DIM, 14.).flex_shrink_0())
+                .hover(move |s| s.bg(rgb(colors.hover)))
+                .child(icon("M6 9l6 6 6-6", colors.muted, 14.).flex_shrink_0())
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if this.command.read(cx).composing() {
                         return;
@@ -171,9 +182,13 @@ impl Dashboard {
             .when(running, |r| {
                 let name = name.clone();
                 r.cursor_pointer()
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .child(icon("M3 4h18v16H3z M7 9l3 3-3 3 M13 15h4", ACCENT, 15.))
-                    .child(label("셸 열기", 12., ACCENT))
+                    .hover(move |s| s.bg(rgb(colors.hover)))
+                    .child(icon(
+                        "M3 4h18v16H3z M7 9l3 3-3 3 M13 15h4",
+                        colors.accent,
+                        15.,
+                    ))
+                    .child(label("셸 열기", 12., colors.accent))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if this.command.read(cx).composing() {
                             return;
@@ -190,7 +205,9 @@ impl Dashboard {
                         }
                     }))
             })
-            .when(!running, |r| r.child(label(c.status.label(), 12., DIM)));
+            .when(!running, |r| {
+                r.child(label(c.status.label(), 12., colors.muted))
+            });
         let lab = &self.monitor.read(cx).lab;
         let mut events = lab.logs(&name).take(20).peekable();
         let samples = sample_lines(c);
@@ -208,27 +225,27 @@ impl Dashboard {
         if events.peek().is_none() {
             lines = lines.children(samples.iter().map(|&(time, tag, text)| {
                 let color = match tag {
-                    "502" => 0xffbc80,
-                    "200" | "SAVE" => MINT,
-                    _ => ACCENT,
+                    "502" => colors.warning,
+                    "200" | "SAVE" => colors.success,
+                    _ => colors.accent,
                 };
                 row()
                     .items_start()
                     .flex_shrink_0()
                     .gap(px(10.))
-                    .child(label(time, 12., DIM).flex_shrink_0())
+                    .child(label(time, 12., colors.muted).flex_shrink_0())
                     .child(label(tag, 12., color).w(px(32.)).flex_shrink_0())
-                    .child(label(text, 12., OUTPUT).min_w_0().flex_1())
+                    .child(label(text, 12., colors.output).min_w_0().flex_1())
             }));
             if samples.is_empty() {
                 lines = lines
-                    .child(label(c.image.to_string(), 12., OUTPUT).truncate())
+                    .child(label(c.image.to_string(), 12., colors.output).truncate())
                     .child(label(
                         format!("{}  ·  포트 {}", c.status.label(), c.port),
                         12.,
-                        DIM,
+                        colors.muted,
                     ))
-                    .child(label("아직 기록된 작업이 없습니다.", 12., DIM));
+                    .child(label("아직 기록된 작업이 없습니다.", 12., colors.muted));
             }
         } else {
             lines = lines.children(events.map(|e| {
@@ -236,14 +253,18 @@ impl Dashboard {
                     .items_start()
                     .flex_shrink_0()
                     .gap(px(10.))
-                    .child(label(e.age(), 12., DIM).flex_shrink_0())
-                    .child(label(e.detail.clone(), 12., OUTPUT).min_w_0().flex_1())
+                    .child(label(e.age(), 12., colors.muted).flex_shrink_0())
+                    .child(
+                        label(e.detail.clone(), 12., colors.output)
+                            .min_w_0()
+                            .flex_1(),
+                    )
             }));
         }
         col()
             .flex_1()
             .min_h_0()
-            .when(slot == 1, |r| r.border_t_1().border_color(rgb(RULE)))
+            .when(slot == 1, |r| r.border_t_1().border_color(rgb(colors.rule)))
             .child(
                 row()
                     .h(px(46.))
@@ -252,7 +273,7 @@ impl Dashboard {
                     .flex_shrink_0()
                     .child(picker)
                     .when(show_examples, |r| {
-                        r.child(label("예시", 11., DIM).flex_shrink_0())
+                        r.child(label("예시", 11., colors.muted).flex_shrink_0())
                     })
                     .child(open),
             )
@@ -297,7 +318,7 @@ impl Dashboard {
         }
     }
 
-    pub(super) fn log_picker(&self, h: &Host, cx: &Context<Self>) -> Div {
+    pub(super) fn log_picker(&self, colors: &'static Palette, h: &Host, cx: &Context<Self>) -> Div {
         let Some(picker) = &self.terminal_logs.picker else {
             return div();
         };
@@ -319,18 +340,26 @@ impl Dashboard {
                     .gap(px(8.))
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .when(i == picker.cursor, |r| r.bg(rgb(0x2b3b54)))
-                    .hover(|s| s.bg(rgb(HOVER)))
+                    .when(i == picker.cursor, |r| r.bg(rgb(colors.tint)))
+                    .hover(move |s| s.bg(rgb(colors.hover)))
                     .child(
                         icon(
                             if selected { "M4 12l5 5L20 6" } else { BOX },
-                            if selected { ACCENT } else { DIM },
+                            if selected {
+                                colors.accent
+                            } else {
+                                colors.muted
+                            },
                             15.,
                         )
                         .flex_shrink_0(),
                     )
-                    .child(label(c.name.to_string(), 13., OUTPUT).truncate())
-                    .child(label(c.status.label(), 12., DIM).ml_auto().flex_shrink_0())
+                    .child(label(c.name.to_string(), 13., colors.output).truncate())
+                    .child(
+                        label(c.status.label(), 12., colors.muted)
+                            .ml_auto()
+                            .flex_shrink_0(),
+                    )
                     .on_click(cx.listener(move |this, _, w, cx| this.select_log(i, w, cx))),
             );
         }
@@ -353,9 +382,9 @@ impl Dashboard {
                     .right_0()
                     .bottom_0()
                     .w(relative(WIDTH))
-                    .bg(rgb(BAR))
+                    .bg(rgb(colors.bar))
                     .border_l_1()
-                    .border_color(rgb(RULE))
+                    .border_color(rgb(colors.rule))
                     .p(px(8.))
                     .child(
                         row()
@@ -369,16 +398,19 @@ impl Dashboard {
                                     "아래쪽 로그 선택"
                                 },
                                 13.,
-                                OUTPUT,
+                                colors.output,
                             ))
                             .child(
-                                tool("close-log-picker", "M6 6l12 12 M18 6L6 18", "닫기  Esc")
-                                    .ml_auto()
-                                    .on_click(
-                                        cx.listener(|this, _, w, cx| {
-                                            this.dismiss_log_picker(w, cx)
-                                        }),
-                                    ),
+                                tool(
+                                    colors,
+                                    "close-log-picker",
+                                    "M6 6l12 12 M18 6L6 18",
+                                    "닫기  Esc",
+                                )
+                                .ml_auto()
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.dismiss_log_picker(w, cx)),
+                                ),
                             ),
                     )
                     .child(choices),

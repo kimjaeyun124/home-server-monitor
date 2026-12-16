@@ -70,6 +70,7 @@ impl Dashboard {
         let compact = window.viewport_size().width < px(970.);
         let narrow = window.viewport_size().width < px(if compact { 850. } else { 1047. });
         let terminal = self.page == Page::Terminal;
+        let colors = terminal_theme::colors(window, cx);
         let mut content = col()
             .flex_1()
             .min_w_0()
@@ -77,8 +78,8 @@ impl Dashboard {
             .when(!terminal, |r| r.p(px(18.)).gap(px(12.)));
         if compact {
             content = content.child(
-                self.navigation(true, cx)
-                    .when(terminal, |v| v.p(px(8.)).bg(rgb(console::BAR))),
+                self.navigation(true, colors, cx)
+                    .when(terminal, |v| v.p(px(8.)).bg(rgb(colors.bar))),
             );
         }
         if terminal {
@@ -281,11 +282,11 @@ impl Dashboard {
             .relative()
             .size_full()
             .track_focus(&self.focus)
-            .bg(rgb(if terminal { console::SURFACE } else { 0xfafbfd }))
+            .bg(rgb(if terminal { colors.surface } else { 0xfafbfd }))
             .text_size(px(13.))
             .text_color(rgb(INK))
             .when(!terminal, |r| r.on_key_down(cx.listener(Self::handle_key)))
-            .when(!compact, |r| r.child(self.sidebar(cx)))
+            .when(!compact, |r| r.child(self.sidebar(colors, cx)))
             .child(content)
             .when_some(self.live_selected.as_ref(), |r, id| {
                 r.child(self.live_drawer(id, live, cx))

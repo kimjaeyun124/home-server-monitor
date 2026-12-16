@@ -23,6 +23,7 @@ mod ssh_pane;
 mod ssh_workspace;
 #[path = "ubuntu_page.rs"]
 mod ubuntu_page;
+use crate::terminal_theme::{self, Palette};
 use crate::{Command, run_command};
 use actions::{Action, Dialog};
 use gpui::{
@@ -159,6 +160,12 @@ impl Dashboard {
     pub fn new(monitor: Entity<Monitor>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        cx.observe_window_appearance(window, |_, _, cx| {
+            if cx.global::<crate::Session>().terminal_theme == terminal_theme::Theme::System {
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe(&monitor, |this, model, cx| {
             let state = model.read(cx);
             if let Some(live) = &state.live {
@@ -278,7 +285,7 @@ impl Dashboard {
         self.navigate(Page::Overview, cx);
     }
 
-    fn navigation(&self, narrow: bool, cx: &Context<Self>) -> Div {
+    fn navigation(&self, narrow: bool, colors: &'static Palette, cx: &Context<Self>) -> Div {
         let links = [
             (Page::Overview, "개요", PULSE),
             (
@@ -327,18 +334,18 @@ impl Dashboard {
             }
         });
         let group = if narrow { row() } else { col() };
-        let terminal = self.page == Page::Terminal;
-        let highlight = if terminal { console::TINT } else { 0xe2ebff };
-        let hover = if terminal { console::HOVER } else { 0xeceff4 };
+        let dark = self.page == Page::Terminal && colors.dark;
+        let highlight = if dark { colors.tint } else { 0xe2ebff };
+        let hover = if dark { colors.hover } else { 0xeceff4 };
         group
             .flex_shrink_0()
             .when(narrow, |el| el.flex_wrap())
             .gap(px(3.))
             .children(links.map(|(page, title, path)| {
                 let active = self.page == page;
-                let color = match (terminal, active) {
-                    (true, true) => console::ACCENT,
-                    (true, false) => console::OUTPUT,
+                let color = match (dark, active) {
+                    (true, true) => colors.accent,
+                    (true, false) => colors.output,
                     (false, true) => CPU,
                     (false, false) => 0x4b586c,
                 };
@@ -379,7 +386,7 @@ impl Dashboard {
                                 label(
                                     count.to_string(),
                                     12.,
-                                    if terminal { console::DIM } else { MUTED },
+                                    if dark { colors.muted } else { MUTED },
                                 )
                                 .ml_auto(),
                             )
@@ -388,7 +395,7 @@ impl Dashboard {
             }))
     }
 
-    fn sidebar(&self, cx: &Context<Self>) -> Stateful<Div> {
+    fn sidebar(&self, colors: &'static Palette, cx: &Context<Self>) -> Stateful<Div> {
         let model = self.monitor.read(cx);
         let h = model.lab.current();
         let live = model.live.as_ref();
@@ -414,11 +421,11 @@ impl Dashboard {
                 "모의 데이터 사용 중",
             ),
         };
-        let terminal = self.page == Page::Terminal;
-        let muted = if terminal { console::DIM } else { MUTED };
-        let accent = if terminal { console::ACCENT } else { CPU };
+        let dark = self.page == Page::Terminal && colors.dark;
+        let muted = if dark { colors.muted } else { MUTED };
+        let accent = if dark { colors.accent } else { CPU };
         let title = |text: SharedString, size| {
-            label(text, size, if terminal { 0xf1f4fa } else { INK })
+            label(text, size, if dark { colors.text } else { INK })
                 .font_weight(FontWeight::SEMIBOLD)
         };
         col()
@@ -427,9 +434,9 @@ impl Dashboard {
             .w(px(197.))
             .flex_shrink_0()
             .h_full()
-            .bg(rgb(if terminal { console::BAR } else { 0xf4f6fa }))
+            .bg(rgb(if dark { colors.bar } else { 0xf4f6fa }))
             .border_r_1()
-            .border_color(rgb(if terminal { console::RULE } else { LINE }))
+            .border_color(rgb(if dark { colors.rule } else { LINE }))
             .p(px(15.))
             .gap(px(16.))
             .child(
@@ -447,8 +454,8 @@ impl Dashboard {
                     .child(
                         card()
                             .id("server-picker")
-                            .when(terminal, |r| {
-                                r.bg(rgb(0x232830)).border_color(rgb(console::RULE))
+                            .when(dark, |r| {
+                                r.bg(rgb(colors.button)).border_color(rgb(colors.rule))
                             })
                             .cursor_pointer()
                             .hover(|s| s.border_color(rgb(accent)))
@@ -466,8 +473,8 @@ impl Dashboard {
                                             ORANGE
                                         } else if live.is_some_and(|l| l.latest.is_none()) {
                                             CPU
-                                        } else if terminal {
-                                            console::MINT
+                                        } else if dark {
+                                            colors.success
                                         } else {
                                             GREEN
                                         },
@@ -478,14 +485,14 @@ impl Dashboard {
                                             .ml_auto()
                                             .px(px(6.))
                                             .py(px(2.))
-                                            .bg(rgb(if terminal { console::TINT } else { BLUE_BG }))
+                                            .bg(rgb(if dark { colors.tint } else { BLUE_BG }))
                                             .rounded(px(4.)),
                                     ),
                             )
                             .child(label(format!("{}  ›", kind), 12., muted)),
                     ),
             )
-            .child(self.navigation(false, cx))
+            .child(self.navigation(false, colors, cx))
             .child(
                 col()
                     .mt_auto()
@@ -1139,17 +1146,18 @@ impl Render for Dashboard {
                 |r| r.child(self.act("ssh", "터미널", Action::Console(None), cx)),
             );
         let terminal = self.page == Page::Terminal;
+        let colors = terminal_theme::colors(window, cx);
         let mut body = col()
             .size_full()
             .when(!terminal, |r| r.p(px(18.)).gap(px(12.)));
         if !self.fullscreen {
             if narrow {
-                body = body.child(self.navigation(true, cx).when(terminal, |r| {
+                body = body.child(self.navigation(true, colors, cx).when(terminal, |r| {
                     r.px(px(16.))
                         .py(px(8.))
-                        .bg(rgb(console::BAR))
+                        .bg(rgb(colors.bar))
                         .border_b_1()
-                        .border_color(rgb(console::RULE))
+                        .border_color(rgb(colors.rule))
                 }));
             }
             if self.page == Page::Chat {
@@ -1174,8 +1182,8 @@ impl Render for Dashboard {
                         .px(px(10.))
                         .h(px(30.))
                         .rounded(px(7.))
-                        .hover(|s| s.bg(rgb(console::HOVER)))
-                        .child(label("닫기", 12., console::ACCENT))
+                        .hover(move |s| s.bg(rgb(colors.hover)))
+                        .child(label("닫기", 12., colors.accent))
                 } else {
                     button("clear-msg", "닫기", true)
                 };
@@ -1185,13 +1193,13 @@ impl Render for Dashboard {
                         .px(px(12.))
                         .py(px(7.))
                         .rounded(px(8.))
-                        .bg(rgb(if terminal { console::BAR } else { BLUE_BG }))
+                        .bg(rgb(if terminal { colors.bar } else { BLUE_BG }))
                         .flex_shrink_0()
                         .child(
                             label(
                                 self.notice.clone(),
                                 12.,
-                                if terminal { console::OUTPUT } else { CPU },
+                                if terminal { colors.output } else { CPU },
                             )
                             .truncate(),
                         )
@@ -1206,7 +1214,7 @@ impl Render for Dashboard {
             body = body.child(self.chat_panel(cx));
         } else if self.page == Page::Terminal {
             self.terminal_logs.sync(h);
-            body = body.child(self.terminal(h, cx));
+            body = body.child(self.terminal(h, colors, cx));
         } else {
             let mut scroll = col()
                 .id(("body", self.page as usize))
@@ -1243,7 +1251,7 @@ impl Render for Dashboard {
             .relative()
             .size_full()
             .track_focus(&self.focus)
-            .bg(rgb(if terminal { console::SURFACE } else { 0xfafbfd }))
+            .bg(rgb(if terminal { colors.surface } else { 0xfafbfd }))
             .text_size(px(13.))
             .text_color(rgb(INK))
             .on_key_down(cx.listener(Self::handle_key))
@@ -1258,7 +1266,9 @@ impl Render for Dashboard {
                     cx.propagate();
                 }
             }))
-            .when(!narrow && !self.fullscreen, |r| r.child(self.sidebar(cx)))
+            .when(!narrow && !self.fullscreen, |r| {
+                r.child(self.sidebar(colors, cx))
+            })
             .child(div().flex_1().min_w_0().h_full().child(body))
             .when_some(self.selected, |r, i| r.child(self.drawer(i, s, cx)))
             .when_some(self.form.as_ref(), |r, d| r.child(self.dialog(d, cx)))

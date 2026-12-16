@@ -4,13 +4,6 @@ use super::*;
 use crate::ssh::{self, Container, Target};
 use gpui::{EventEmitter, ScrollHandle};
 
-const BASE: u32 = 0x11141a;
-const BAR: u32 = 0x1b2028;
-const EDGE: u32 = 0x2d3440;
-const TEXT: u32 = 0xe0e6f0;
-const DIM: u32 = 0xa5b1c3;
-const BLUE: u32 = 0x91bdff;
-const MINT: u32 = 0x7bdfb3;
 const TERM: &str = "M3 4h18v16H3z M7 9l3 3-3 3 M13 15h4";
 
 pub(super) struct Workspace {
@@ -112,7 +105,12 @@ impl Dashboard {
     }
 }
 
-fn action(id: impl Into<gpui::ElementId>, title: &'static str, accent: bool) -> Stateful<Div> {
+fn action(
+    colors: &'static Palette,
+    id: impl Into<gpui::ElementId>,
+    title: &'static str,
+    accent: bool,
+) -> Stateful<Div> {
     row()
         .id(id)
         .cursor_pointer()
@@ -121,9 +119,13 @@ fn action(id: impl Into<gpui::ElementId>, title: &'static str, accent: bool) -> 
         .gap(px(5.))
         .px(px(9.))
         .h(px(29.))
-        .bg(rgb(if accent { 0x243956 } else { 0x222a35 }))
-        .hover(|s| s.bg(rgb(0x334660)))
-        .child(label(title, 12., if accent { BLUE } else { TEXT }))
+        .bg(rgb(if accent { colors.tint } else { colors.button }))
+        .hover(move |s| s.bg(rgb(colors.hover)))
+        .child(label(
+            title,
+            12.,
+            if accent { colors.accent } else { colors.text },
+        ))
 }
 
 impl Workspace {
@@ -228,7 +230,7 @@ impl Workspace {
         })
     }
 
-    fn table(&self, compact: bool, cx: &Context<Self>) -> Div {
+    fn table(&self, compact: bool, colors: &'static Palette, cx: &Context<Self>) -> Div {
         let filtered = self
             .items
             .iter()
@@ -244,24 +246,31 @@ impl Workspace {
                 .gap(px(8.))
                 .flex_1()
                 .min_w_0()
-                .child(dot(if c.running() { MINT } else { DIM }).flex_shrink_0())
                 .child(
-                    label(c.name.clone(), 13., TEXT)
+                    dot(if c.running() {
+                        colors.success
+                    } else {
+                        colors.muted
+                    })
+                    .flex_shrink_0(),
+                )
+                .child(
+                    label(c.name.clone(), 13., colors.text)
                         .font_weight(FontWeight::SEMIBOLD)
                         .truncate()
                         .flex_1(),
                 )
-                .child(label(c.label(), 11., DIM).flex_shrink_0());
+                .child(label(c.label(), 11., colors.muted).flex_shrink_0());
             let mut actions = row().gap(px(5.)).flex_shrink_0();
             if self.no_shell(c, cx) {
-                actions = actions.child(label("셸 미지원", 12., DIM).mr(px(6.)));
+                actions = actions.child(label("셸 미지원", 12., colors.muted).mr(px(6.)));
             } else if c.running() {
                 let shell = c.clone();
-                actions = actions.child(action(("real-shell", i), "셸 열기", true).on_click(
-                    cx.listener(move |this, _, w, cx| {
-                        this.shell(Target::Shell(shell.clone()), w, cx)
-                    }),
-                ));
+                actions = actions.child(
+                    action(colors, ("real-shell", i), "셸 열기", true).on_click(cx.listener(
+                        move |this, _, w, cx| this.shell(Target::Shell(shell.clone()), w, cx),
+                    )),
+                );
             }
             for (slot, panel) in self.logs.iter().enumerate() {
                 let c = c.clone();
@@ -270,6 +279,7 @@ impl Workspace {
                 );
                 actions = actions.child(
                     action(
+                        colors,
                         ("log-slot", i * 2 + slot),
                         if slot == 0 {
                             "위 로그"
@@ -289,7 +299,7 @@ impl Workspace {
             list = list.child(
                 line.py(px(9.))
                     .border_b_1()
-                    .border_color(rgb(EDGE))
+                    .border_color(rgb(colors.rule))
                     .flex_shrink_0()
                     .child(title)
                     .child(actions),
@@ -304,21 +314,22 @@ impl Workspace {
                     .py(px(13.))
                     .gap(px(8.))
                     .flex_shrink_0()
-                    .child(icon(BOX, BLUE, 16.))
+                    .child(icon(BOX, colors.accent, 16.))
                     .child(
-                        label(format!("컨테이너  {}", self.items.len()), 14., TEXT)
+                        label(format!("컨테이너  {}", self.items.len()), 14., colors.text)
                             .font_weight(FontWeight::SEMIBOLD),
                     )
                     .when(self.filter.is_some(), |r| {
-                        r.child(action("reset-filter", "전체", false).on_click(cx.listener(
-                            |this, _, _, cx| {
+                        r.child(action(colors, "reset-filter", "전체", false).on_click(
+                            cx.listener(|this, _, _, cx| {
                                 this.filter = None;
                                 cx.notify();
-                            },
-                        )))
+                            }),
+                        ))
                     })
                     .child(
                         action(
+                            colors,
                             "refresh-ssh",
                             if self.busy {
                                 "조회 중…"
@@ -332,7 +343,7 @@ impl Workspace {
                     ),
             )
             .when_some(self.error, |r, e| {
-                r.child(label(e, 12., 0xffb484).px(px(16.)).py(px(10.)))
+                r.child(label(e, 12., colors.warning).px(px(16.)).py(px(10.)))
             })
             .when(
                 !self.busy
@@ -341,23 +352,23 @@ impl Workspace {
                         .items
                         .iter()
                         .all(|c| self.filter.as_ref().is_some_and(|f| f != &c.name)),
-                |r| r.child(label("조회된 컨테이너가 없습니다.", 13., DIM).px(px(16.))),
+                |r| r.child(label("조회된 컨테이너가 없습니다.", 13., colors.muted).px(px(16.))),
             )
             .child(list)
     }
 
-    fn logs(&self, cx: &Context<Self>) -> Div {
+    fn logs(&self, colors: &'static Palette, cx: &Context<Self>) -> Div {
         let mut area = col()
             .h_full()
             .w(relative(0.42))
             .flex_shrink_0()
             .border_l_1()
-            .border_color(rgb(EDGE));
+            .border_color(rgb(colors.rule));
         for (slot, pane) in self.logs.iter().enumerate() {
             let mut panel = col()
                 .flex_1()
                 .min_h_0()
-                .when(slot == 1, |r| r.border_t_1().border_color(rgb(EDGE)));
+                .when(slot == 1, |r| r.border_t_1().border_color(rgb(colors.rule)));
             if let Some(p) = pane {
                 let target = &p.read(cx).target;
                 let Target::Logs(c) = target else {
@@ -374,29 +385,32 @@ impl Workspace {
                             .gap(px(5.))
                             .h(px(42.))
                             .flex_shrink_0()
-                            .bg(rgb(BAR))
-                            .child(icon(BOX, DIM, 15.).flex_shrink_0())
-                            .child(label(title, 12., TEXT).truncate().min_w_0().flex_1())
+                            .bg(rgb(colors.bar))
+                            .child(icon(BOX, colors.muted, 15.).flex_shrink_0())
+                            .child(label(title, 12., colors.text).truncate().min_w_0().flex_1())
                             .when(c.running() && !self.no_shell(&c, cx), |r| {
-                                r.child(action(("shell-from-log", slot), "셸 열기", true).on_click(
-                                    cx.listener(move |this, _, w, cx| {
-                                        this.shell(Target::Shell(selected.clone()), w, cx)
-                                    }),
-                                ))
+                                r.child(
+                                    action(colors, ("shell-from-log", slot), "셸 열기", true)
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            this.shell(Target::Shell(selected.clone()), w, cx)
+                                        })),
+                                )
                             })
                             .when(!p.read(cx).active(), |r| {
-                                r.child(action(("logs-retry", slot), "다시", false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.watch(retry.clone(), slot, cx)
-                                    }),
-                                ))
+                                r.child(
+                                    action(colors, ("logs-retry", slot), "다시", false).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.watch(retry.clone(), slot, cx)
+                                        }),
+                                    ),
+                                )
                             })
-                            .child(action(("log-end", slot), "×", false).on_click(cx.listener(
-                                move |this, _, w, cx| {
+                            .child(action(colors, ("log-end", slot), "×", false).on_click(
+                                cx.listener(move |this, _, w, cx| {
                                     this.logs[slot] = None;
                                     this.select(this.active, w, cx);
-                                },
-                            ))),
+                                }),
+                            )),
                     )
                     .child(div().flex_1().min_h_0().child(p.clone()));
             } else {
@@ -411,15 +425,15 @@ impl Workspace {
                             "아래쪽 로그"
                         },
                         12.,
-                        DIM,
+                        colors.muted,
                     ))
                     .child(
-                        action(("log-select", slot), "컨테이너 선택", true).on_click(cx.listener(
-                            |this, _, w, cx| {
+                        action(colors, ("log-select", slot), "컨테이너 선택", true).on_click(
+                            cx.listener(|this, _, w, cx| {
                                 this.filter = None;
                                 this.select(None, w, cx);
-                            },
-                        )),
+                            }),
+                        ),
                     );
             }
             area = area.child(panel);
@@ -430,6 +444,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = terminal_theme::colors(w, cx);
         let logs = self.logs.iter().any(Option::is_some);
         let split = logs && !self.collapsed;
         let compact = split && w.viewport_size().width < px(1190.);
@@ -448,9 +463,11 @@ impl Render for Workspace {
                     .h_full()
                     .flex_shrink_0()
                     .border_r_1()
-                    .border_color(rgb(EDGE))
+                    .border_color(rgb(colors.rule))
                     .when(self.active == Some(i), |r| {
-                        r.bg(rgb(BASE)).border_t_2().border_color(rgb(BLUE))
+                        r.bg(rgb(colors.surface))
+                            .border_t_2()
+                            .border_color(rgb(colors.accent))
                     })
                     .child(
                         row()
@@ -459,14 +476,26 @@ impl Render for Workspace {
                             .gap(px(8.))
                             .h_full()
                             .cursor_pointer()
-                            .child(icon(TERM, if pane.active() { BLUE } else { DIM }, 15.))
-                            .child(label(name.to_owned(), 13., TEXT).truncate().max_w(px(220.)))
+                            .child(icon(
+                                TERM,
+                                if pane.active() {
+                                    colors.accent
+                                } else {
+                                    colors.muted
+                                },
+                                15.,
+                            ))
+                            .child(
+                                label(name.to_owned(), 13., colors.text)
+                                    .truncate()
+                                    .max_w(px(220.)),
+                            )
                             .on_click(
                                 cx.listener(move |this, _, w, cx| this.select(Some(i), w, cx)),
                             ),
                     )
                     .child(
-                        action(("shell-end", i), "×", false)
+                        action(colors, ("shell-end", i), "×", false)
                             .mr(px(5.))
                             .on_click(cx.listener(move |this, _, w, cx| this.close(i, w, cx))),
                     ),
@@ -478,18 +507,19 @@ impl Render for Workspace {
             .px(px(13.))
             .gap(px(8.))
             .border_b_1()
-            .border_color(rgb(EDGE))
-            .child(icon(TERM, BLUE, 18.))
-            .child(label("G10", 15., TEXT).font_weight(FontWeight::BOLD))
-            .child(label("실제 SSH", 12., 0xffc38c))
+            .border_color(rgb(colors.rule))
+            .child(icon(TERM, colors.accent, 18.))
+            .child(label("G10", 15., colors.text).font_weight(FontWeight::BOLD))
+            .child(label("실제 SSH", 12., colors.warning))
             .child(
-                action("host-ssh", "서버 셸", true)
+                action(colors, "host-ssh", "서버 셸", true)
                     .ml_auto()
                     .on_click(cx.listener(|this, _, w, cx| this.shell(Target::Host, w, cx))),
             )
             .when(logs, |r| {
                 r.child(
                     action(
+                        colors,
                         "toggle-real-logs",
                         if split {
                             "로그 접기"
@@ -505,14 +535,14 @@ impl Render for Workspace {
                 )
             })
             .child(
-                action("exit-ssh", "연결 닫기", false)
+                action(colors, "exit-ssh", "연결 닫기", false)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Exit))),
             );
         col()
             .size_full()
-            .bg(rgb(BASE))
+            .bg(rgb(colors.surface))
             .text_size(px(13.))
-            .text_color(rgb(TEXT))
+            .text_color(rgb(colors.text))
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &crate::Close, w, cx| {
                 if let Some(i) = this.active {
@@ -534,11 +564,11 @@ impl Render for Workspace {
                 row()
                     .h(px(41.))
                     .flex_shrink_0()
-                    .bg(rgb(BAR))
+                    .bg(rgb(colors.bar))
                     .border_b_1()
-                    .border_color(rgb(EDGE))
+                    .border_color(rgb(colors.rule))
                     .child(
-                        action("show-docker", "Docker", self.active.is_none())
+                        action(colors, "show-docker", "Docker", self.active.is_none())
                             .mx(px(10.))
                             .on_click(cx.listener(|this, _, w, cx| {
                                 this.filter = None;
@@ -558,10 +588,10 @@ impl Render for Workspace {
                             .h_full()
                             .map(|r| match self.active {
                                 Some(i) => r.child(self.tabs[i].clone()),
-                                None => r.child(self.table(compact, cx)),
+                                None => r.child(self.table(compact, colors, cx)),
                             }),
                     )
-                    .when(split, |r| r.child(self.logs(cx))),
+                    .when(split, |r| r.child(self.logs(colors, cx))),
             )
     }
 }
