@@ -196,8 +196,8 @@ impl Dashboard {
         Self {
             monitor,
             app_icon: Arc::new(Image::from_bytes(
-                ImageFormat::Png,
-                include_bytes!("../icons/sidebar.png").to_vec(),
+                ImageFormat::Svg,
+                include_bytes!("../icons/sidebar.svg").to_vec(),
             )),
             focus,
             page: Page::Hosts,
@@ -421,7 +421,6 @@ impl Dashboard {
             label(text, size, if terminal { 0xf1f4fa } else { INK })
                 .font_weight(FontWeight::SEMIBOLD)
         };
-        let icon_bg = if terminal { 0x000000 } else { 0xffffff };
         col()
             .id("sidebar")
             .overflow_y_scroll()
@@ -438,16 +437,7 @@ impl Dashboard {
                     .gap(px(9.))
                     .mt(px(6.))
                     .ml(px(4.))
-                    .child(
-                        row()
-                            .size(px(28.))
-                            .flex_shrink_0()
-                            .justify_center()
-                            .rounded(px(7.))
-                            .bg(rgb(icon_bg))
-                            .shadow_sm()
-                            .child(img(self.app_icon.clone()).size(px(34.)).flex_shrink_0()),
-                    )
+                    .child(img(self.app_icon.clone()).size(px(28.)).flex_shrink_0())
                     .child(title("Home Server".into(), 17.)),
             )
             .child(
