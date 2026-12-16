@@ -148,7 +148,6 @@ pub fn inventory() -> Result<Vec<Container>> {
 #[derive(Clone, PartialEq, Eq)]
 pub enum Target {
     Host,
-    Resolver,
     Shell(Container),
     Logs(Container),
 }
@@ -156,12 +155,11 @@ impl Target {
     pub fn name(&self) -> &str {
         match self {
             Self::Host => "G10",
-            Self::Resolver => "G10 DNS",
             Self::Shell(c) | Self::Logs(c) => &c.name,
         }
     }
     pub fn read_only(&self) -> bool {
-        matches!(self, Self::Logs(_) | Self::Resolver)
+        matches!(self, Self::Logs(_))
     }
 
     pub fn missing_shell(&self, ready: bool, code: i32) -> bool {
@@ -170,7 +168,6 @@ impl Target {
     fn command(&self) -> Result<String> {
         let command = match self {
             Self::Host => r#"exec "$SHELL" -l"#.to_string(),
-            Self::Resolver => "timeout 8 resolvectl dns 2>/dev/null || awk '$1 == \"nameserver\" { print $2 }' /etc/resolv.conf".to_owned(),
             // 컨테이너 안의 sh가 실제로 실행된 다음에만 키 입력을 허용한다.
             Self::Shell(c) if c.running() => {
                 return Ok(format!(
