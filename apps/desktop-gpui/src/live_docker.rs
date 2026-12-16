@@ -6,6 +6,25 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+const STATE_WIDTH: f32 = 86.;
+const PORT_WIDTH: f32 = 126.;
+const CPU_WIDTH: f32 = 68.;
+const MEMORY_WIDTH: f32 = 96.;
+const ACTION_WIDTH: f32 = 164.;
+const ROW_HOVER: u32 = 0xf4f7fd;
+
+// 목록의 다이제스트만 줄인다. 상세 보기와 검색은 원본 이미지 이름을 사용한다.
+fn image_label(image: &str) -> String {
+    if let Some((prefix, digest)) = image.rsplit_once("sha256:")
+        && (prefix.is_empty() || prefix.ends_with('@'))
+        && digest.len() == 64
+        && digest.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return format!("{prefix}sha256:{}", &digest[..12]);
+    }
+    image.to_owned()
+}
+
 fn memory(c: &Container) -> String {
     c.memory_bytes
         .map_or_else(|| "—".into(), |n| format!("{:.1} MiB", n as f64 / 1048576.))
@@ -18,7 +37,8 @@ fn state(c: &Container) -> Div {
         _ => MUTED,
     };
     row()
-        .w(px(86.))
+        .w(px(STATE_WIDTH))
+        .flex_shrink_0()
         .gap(px(6.))
         .child(dot(color))
         .child(label(c.state_label().to_owned(), 12., color).truncate())
@@ -34,7 +54,7 @@ impl Dashboard {
             .h_full()
             .when(ssh::valid_id(&id), |v| {
                 v.cursor_pointer()
-                    .hover(|s| s.bg(rgb(0xf4f7fd)))
+                    .hover(|s| s.bg(rgb(ROW_HOVER)))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         w.focus(&this.focus, cx);
                         this.pending_action = None;
@@ -49,18 +69,41 @@ impl Dashboard {
             return row().child(label("ID 확인 필요", 12., MUTED));
         };
         let shell = target.clone();
+        let action = |id: &'static str, title: &'static str, path: &str, width: f32| {
+            row()
+                .id(id)
+                .role(gpui::Role::Button)
+                .aria_label(format!("{} {title}", c.name))
+                .cursor_pointer()
+                .justify_center()
+                .flex_shrink_0()
+                .w(px(width))
+                .h(px(28.))
+                .gap(px(5.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(rgb(LINE))
+                .bg(rgb(0xffffff))
+                .hover(|s| s.bg(rgb(BLUE_BG)).border_color(rgb(0xc1d4ff)))
+                .child(icon(path, MUTED, 14.))
+                .child(label(title, 12., INK).font_weight(FontWeight::MEDIUM))
+        };
         row()
-            .gap(px(3.))
+            .gap(px(6.))
             .justify_end()
             .when(target.running(), |r| {
-                r.child(button("shell", "터미널", false).on_click(cx.listener(
-                    move |this, _, w, cx| this.live_ssh(Some(Target::Shell(shell.clone())), w, cx),
-                )))
+                r.child(
+                    action("shell", "터미널", "M4 5l7 7-7 7 M13 18h7", 74.).on_click(cx.listener(
+                        move |this, _, w, cx| {
+                            this.live_ssh(Some(Target::Shell(shell.clone())), w, cx)
+                        },
+                    )),
+                )
             })
             .child(
-                button("logs", "로그", true).on_click(cx.listener(move |this, _, w, cx| {
-                    this.live_ssh(Some(Target::Logs(target.clone())), w, cx)
-                })),
+                action("logs", "로그", "M4 5h16M4 12h16M4 19h10", 62.).on_click(cx.listener(
+                    move |this, _, w, cx| this.live_ssh(Some(Target::Logs(target.clone())), w, cx),
+                )),
             )
     }
 
@@ -171,61 +214,97 @@ impl Dashboard {
                 );
             }
         }
-        view.child(
-            row()
-                .h(px(30.))
-                .px(px(8.))
-                .bg(rgb(0xf6f8fb))
-                .rounded(px(5.))
-                .child(label("컨테이너 / 이미지", 12., MUTED).flex_1())
-                .child(label("상태", 12., MUTED).w(px(86.)))
-                .when(!narrow, |r| {
-                    r.child(label("게시 포트", 12., MUTED).w(px(126.)))
-                })
-                .child(label("CPU", 12., MUTED).text_right().w(px(68.)))
-                .child(label("메모리", 12., MUTED).text_right().w(px(96.)))
-                .child(
-                    label("SSH", 12., MUTED)
-                        .w(px(132.))
-                        .text_right()
-                        .pr(px(10.)),
-                ),
-        )
-        .when(rows.is_empty(), |r| {
-            r.child(label("표시할 컨테이너가 없습니다.", 13., MUTED).my(px(14.)))
-        })
-        .children(rows.into_iter().map(|c| {
-            row()
-                .id(SharedString::from(format!("container-{}", c.id)))
-                .px(px(8.))
-                .h(px(49.))
-                .flex_shrink_0()
-                .border_b_1()
-                .border_color(rgb(LINE))
-                .child(
-                    self.container_link(c, cx)
-                        .child(icon(BOX, MUTED, 16.).mr(px(8.)))
-                        .child(
-                            col()
-                                .min_w_0()
-                                .flex_1()
-                                .pr(px(10.))
-                                .child(bold(c.name.clone(), 13.).truncate())
-                                .child(label(c.image.clone(), 12., MUTED).truncate()),
-                        )
-                        .child(state(c))
-                        .when(!narrow, |r| {
-                            r.child(label(c.ports_label(), 12., MUTED).w(px(126.)).truncate())
-                        })
-                        .child(
-                            label(value(c.cpu_percent, "%"), 13., INK)
-                                .text_right()
-                                .w(px(68.)),
-                        )
-                        .child(label(memory(c), 13., INK).text_right().w(px(96.))),
-                )
-                .child(self.container_links(c, cx).w(px(132.)))
-        }))
+        let table = col()
+            .flex_shrink_0()
+            .font_features(gpui::FontFeatures(vec![("tnum".into(), 1)].into()))
+            .child(
+                row()
+                    .h(px(32.))
+                    .px(px(10.))
+                    .bg(rgb(0xf6f8fb))
+                    .rounded(px(6.))
+                    .child(label("컨테이너", 12., MUTED).flex_1().min_w_0())
+                    .child(label("상태", 12., MUTED).w(px(STATE_WIDTH)))
+                    .when(!narrow, |r| {
+                        r.child(label("게시 포트", 12., MUTED).w(px(PORT_WIDTH)))
+                    })
+                    .child(label("CPU", 12., MUTED).text_right().w(px(CPU_WIDTH)))
+                    .child(label("메모리", 12., MUTED).text_right().w(px(MEMORY_WIDTH)))
+                    .child(
+                        label("SSH 작업", 12., MUTED)
+                            .w(px(ACTION_WIDTH))
+                            .text_center()
+                            .pl(px(22.)),
+                    ),
+            )
+            .when(rows.is_empty(), |r| {
+                r.child(label("표시할 컨테이너가 없습니다.", 13., MUTED).my(px(14.)))
+            })
+            .children(rows.into_iter().enumerate().map(|(index, c)| {
+                row()
+                    .id(SharedString::from(format!("container-{}", c.id)))
+                    .px(px(10.))
+                    .h(px(58.))
+                    .flex_shrink_0()
+                    .when(index > 0, |r| r.border_t_1().border_color(rgb(LINE)))
+                    .when(ssh::valid_id(&c.id), |r| r.hover(|s| s.bg(rgb(ROW_HOVER))))
+                    .child(
+                        self.container_link(c, cx)
+                            .child(
+                                row()
+                                    .size(px(30.))
+                                    .mr(px(10.))
+                                    .flex_shrink_0()
+                                    .justify_center()
+                                    .rounded(px(8.))
+                                    .bg(rgb(BLUE_BG))
+                                    .child(icon(BOX, CPU, 17.)),
+                            )
+                            .child(
+                                col()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .gap(px(2.))
+                                    .pr(px(14.))
+                                    .child(
+                                        bold(c.name.clone(), 13.).line_height(px(18.)).truncate(),
+                                    )
+                                    .child(
+                                        label(image_label(&c.image), 11.5, MUTED)
+                                            .line_height(px(16.))
+                                            .truncate(),
+                                    ),
+                            )
+                            .child(state(c))
+                            .when(!narrow, |r| {
+                                r.child(
+                                    label(c.ports_label(), 12., MUTED)
+                                        .w(px(PORT_WIDTH))
+                                        .flex_shrink_0()
+                                        .pr(px(8.))
+                                        .truncate(),
+                                )
+                            })
+                            .child(
+                                label(value(c.cpu_percent, "%"), 13., INK)
+                                    .text_right()
+                                    .flex_shrink_0()
+                                    .w(px(CPU_WIDTH)),
+                            )
+                            .child(
+                                label(memory(c), 13., INK)
+                                    .text_right()
+                                    .flex_shrink_0()
+                                    .w(px(MEMORY_WIDTH)),
+                            ),
+                    )
+                    .child(
+                        self.container_links(c, cx)
+                            .w(px(ACTION_WIDTH))
+                            .flex_shrink_0(),
+                    )
+            }));
+        view.child(table)
     }
 
     pub(super) fn live_deployments(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
