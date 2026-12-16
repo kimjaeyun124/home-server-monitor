@@ -18,7 +18,7 @@ use portable_pty::PtySize;
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[path = "ssh_grid.rs"]
@@ -26,6 +26,10 @@ mod grid;
 #[cfg(test)]
 #[path = "ssh_tests.rs"]
 mod tests;
+
+const OUTPUT_INTERVAL: Duration = Duration::from_millis(16);
+const MAX_BATCH_EVENTS: usize = 8;
+const BULK_OUTPUT_BYTES: usize = 4096;
 
 pub(super) struct Pane {
     pub target: Target,
@@ -119,24 +123,35 @@ impl Pane {
                 {
                     return;
                 }
+                let mut burst_start = Instant::now();
+                let mut event_count = 0;
+                let mut byte_count = 0;
                 while let Ok(first) = events.recv().await {
-                    if view
-                        .update(cx, |this, cx| {
-                            // 대량 출력도 한 프레임이 UI를 독점하지 않게 묶음 크기를 제한한다.
-                            for event in std::iter::once(first)
-                                .chain(std::iter::from_fn(|| events.try_recv().ok()).take(7))
-                            {
-                                this.consume(event);
-                            }
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
-                        return;
+                    // 짧은 셸 응답은 즉시 처리하되 잘게 나뉜 연속 출력도 같은 구간에 합산한다.
+                    if burst_start.elapsed() >= OUTPUT_INTERVAL {
+                        burst_start = Instant::now();
+                        event_count = 0;
+                        byte_count = 0;
                     }
-                    cx.background_executor()
-                        .timer(Duration::from_millis(16))
-                        .await;
+                    let Ok(log) = view.update(cx, |this, cx| {
+                        for event in std::iter::once(first)
+                            .chain(std::iter::from_fn(|| events.try_recv().ok()))
+                            .take(MAX_BATCH_EVENTS)
+                        {
+                            event_count += 1;
+                            if let Event::Data(data) = &event {
+                                byte_count += data.len();
+                            }
+                            this.consume(event);
+                        }
+                        cx.notify();
+                        this.target.read_only()
+                    }) else {
+                        return;
+                    };
+                    if log || event_count >= MAX_BATCH_EVENTS || byte_count >= BULK_OUTPUT_BYTES {
+                        cx.background_executor().timer(OUTPUT_INTERVAL).await;
+                    }
                 }
                 let Ok(Some(pty)) = view.update(cx, |this, _| this.pty.take()) else {
                     return;
