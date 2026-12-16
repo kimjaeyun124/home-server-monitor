@@ -203,15 +203,20 @@ impl Pane {
             self.warning = Some("입력이 전달되지 않았습니다. 연결과 입력 길이를 확인하세요.");
         }
     }
-    fn input(&mut self, event: InputEvent) {
+    fn input(&mut self, event: InputEvent, cx: &mut Context<Self>) {
         if !self.ready || self.target.read_only() {
             return;
         }
+        let previous_warning = self.warning;
         let engine = self.engine.get_mut();
         engine.scroll_to_offset(0);
         if let Some(bytes) = encode_input(&event, engine.input_modes()) {
             self.warning = None;
             self.send(bytes);
+        }
+        // 일반 키는 셸이 돌려준 결과로 그린다. 전송 직후에는 로컬 상태가 바뀔 때만 다시 그린다.
+        if self.offset.get() != 0 || self.warning != previous_warning {
+            cx.notify();
         }
     }
 
@@ -237,12 +242,13 @@ impl Pane {
                                 "한 줄씩 붙여넣으세요. 제어 문자와 64KB 이상의 입력은 차단합니다.",
                             );
                         } else {
-                            self.input(InputEvent::Paste(text));
+                            self.input(InputEvent::Paste(text), cx);
                         }
                     }
                 }
                 _ => return,
             }
+            cx.notify();
         } else if !self.target.read_only() {
             if m.control && k.key == "tab" {
                 return;
@@ -273,25 +279,27 @@ impl Pane {
                 // 일반 문자와 한글 조합은 AppKit의 commit 경로에서 한 번만 전송한다.
                 _ => return,
             };
-            self.input(InputEvent::Key(TerminalKeyEvent {
-                key,
-                phase: if e.is_held {
-                    KeyPhase::Repeat
-                } else {
-                    KeyPhase::Press
-                },
-                modifiers: InputModifiers {
-                    control: m.control,
-                    alt: m.alt,
-                    shift: m.shift,
-                    super_key: false,
-                },
-            }));
+            self.input(
+                InputEvent::Key(TerminalKeyEvent {
+                    key,
+                    phase: if e.is_held {
+                        KeyPhase::Repeat
+                    } else {
+                        KeyPhase::Press
+                    },
+                    modifiers: InputModifiers {
+                        control: m.control,
+                        alt: m.alt,
+                        shift: m.shift,
+                        super_key: false,
+                    },
+                }),
+                cx,
+            );
         } else {
             return;
         }
         cx.stop_propagation();
-        cx.notify();
     }
 
     fn at(&self, p: Point<Pixels>) -> TerminalPoint {
@@ -455,9 +463,9 @@ impl EntityInputHandler for Pane {
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let s = std::mem::take(&mut self.marked);
         if !s.is_empty() {
-            self.input(InputEvent::Text(s));
+            self.input(InputEvent::Text(s), cx);
+            cx.notify();
         }
-        cx.notify();
     }
     fn replace_text_in_range(
         &mut self,
@@ -466,11 +474,13 @@ impl EntityInputHandler for Pane {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.marked.clear();
-        if !text.chars().any(char::is_control) {
-            self.input(InputEvent::Text(text.into()));
+        if !self.marked.is_empty() {
+            self.marked.clear();
+            cx.notify();
         }
-        cx.notify();
+        if !text.is_empty() && !text.chars().any(char::is_control) {
+            self.input(InputEvent::Text(text.into()), cx);
+        }
     }
     fn replace_and_mark_text_in_range(
         &mut self,
@@ -491,13 +501,9 @@ impl EntityInputHandler for Pane {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let (cw, ch, _) = grid::metrics(false);
-        let cur = self
-            .engine
-            .get_mut()
-            .render_snapshot(RenderSnapshotRequest::default())
-            .cursor;
+        let (row, column) = self.engine.get_mut().diagnostic_cursor_position();
         Some(Bounds::new(
-            self.origin.get() + point(px(cw * cur.column as f32), px(ch * cur.row as f32)),
+            self.origin.get() + point(px(cw * column as f32), px(ch * row as f32)),
             size(px(cw), px(ch)),
         ))
     }

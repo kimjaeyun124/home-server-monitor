@@ -1,7 +1,7 @@
 //! Kerminal의 셀 좌표를 기준으로 그려서 리사이즈와 복사 위치를 PTY에 맞춘다.
 use super::*;
 use gpui::{TextAlign, TextRun, fill};
-use kerminal_terminal::TerminalColor;
+use kerminal_terminal::{TerminalColor, snapshot::TerminalCursorShape};
 
 pub(super) fn metrics(log: bool) -> (f32, f32, f32) {
     let font = if log { 12. } else { 14. };
@@ -40,7 +40,8 @@ impl Pane {
             Bounds::new(pos(x, y), size(px(cw * width as f32), px(ch)))
         };
         let text = |s: &str, x: u16, y: u16, fg: u32, bold: bool, w: &mut Window, cx: &mut App| {
-            if s.trim().is_empty() {
+            let s = s.trim_end_matches(' ');
+            if s.is_empty() {
                 return;
             }
             let mut face = gpui::font("Menlo");
@@ -55,9 +56,7 @@ impl Pane {
                 underline: None,
                 strikethrough: None,
             };
-            let line = w
-                .text_system()
-                .shape_line(s.to_owned().into(), px(font), &[run], None);
+            let line = w.text_system().shape_line(s.into(), px(font), &[run], None);
             let _ = line.paint(pos(x, y), px(ch), TextAlign::Left, None, w, cx);
         };
         for row in frame.rows.iter() {
@@ -92,10 +91,17 @@ impl Pane {
                             cx,
                         );
                     } else {
-                        for span in run.cell_spans.iter() {
+                        // 한글이 섞인 줄에서도 연속된 ASCII 영역은 한 번에 배치한다.
+                        for cells in run.cell_spans.chunk_by(|a, b| {
+                            a.byte_range.len() == 1
+                                && b.byte_range.len() == 1
+                                && a.column_range.end == b.column_range.start
+                        }) {
+                            let first = &cells[0];
+                            let last = &cells[cells.len() - 1];
                             text(
-                                &run.text[span.byte_range.clone()],
-                                span.column_range.start,
+                                &run.text[first.byte_range.start..last.byte_range.end],
+                                first.column_range.start,
                                 y,
                                 fg,
                                 style.attributes.bold,
@@ -133,11 +139,27 @@ impl Pane {
         }
         let cur = frame.cursor;
         if !log && self.ready && cur.visible && frame.scrollback_offset == 0 {
-            let alpha = if self.focus.is_focused(w) { 0.65 } else { 0.22 };
-            w.paint_quad(fill(
-                rect(cur.column, cur.row, 1),
-                rgb(colors.cursor).alpha(alpha),
-            ));
+            // 기본 프롬프트는 가는 커서를 쓰고 편집기가 지정한 커서 모양은 유지한다.
+            let shape = if cur.style_from_terminal || frame.modes.alternate_screen {
+                cur.shape
+            } else {
+                TerminalCursorShape::Beam
+            };
+            let mut caret = rect(cur.column, cur.row, 1);
+            let alpha = match shape {
+                TerminalCursorShape::Beam => {
+                    caret.size.width = px(1.5);
+                    1.
+                }
+                TerminalCursorShape::Underline => {
+                    caret.origin.y = caret.bottom() - px(2.);
+                    caret.size.height = px(2.);
+                    1.
+                }
+                TerminalCursorShape::Block => 0.65,
+            };
+            let alpha = if self.focus.is_focused(w) { alpha } else { 0.3 };
+            w.paint_quad(fill(caret, rgb(colors.cursor).alpha(alpha)));
             text(&self.marked, cur.column, cur.row, colors.text, true, w, cx);
         }
     }

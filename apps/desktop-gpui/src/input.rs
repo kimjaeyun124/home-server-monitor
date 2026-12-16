@@ -311,25 +311,15 @@ impl Render for Input {
                             strikethrough: None,
                         };
                         let line = w.text_system().shape_line(
-                            text.to_owned().into(),
+                            text.into(),
                             px(if field.terminal { 15. } else { 13. }),
                             &[run],
                             None,
                         );
                         let cursor = line.x_for_index(field.selection.end);
                         let start = line.x_for_index(field.selection.start);
-                        let block = field.terminal
-                            && field.selection.is_empty()
-                            && field.selection.end == field.text.len();
-                        let caret = px(if block {
-                            9.
-                        } else if field.terminal {
-                            2.
-                        } else {
-                            1.5
-                        });
-                        let x = bounds.left()
-                            - (cursor - bounds.size.width + caret.max(px(4.))).max(px(0.));
+                        let caret = px(1.5);
+                        let x = bounds.left() - (cursor - bounds.size.width + px(4.)).max(px(0.));
                         if field.focus.is_focused(w) {
                             w.paint_quad(fill(
                                 Bounds::new(
