@@ -169,6 +169,9 @@ impl Dashboard {
             let mut body = col()
                 .id(("live-body", self.page as usize))
                 .overflow_y_scroll()
+                .when(self.page == Page::Deployments, |v| {
+                    v.track_scroll(&self.projects.scroll)
+                })
                 .min_h_0()
                 .flex_1()
                 .gap(px(14.))
@@ -209,7 +212,7 @@ impl Dashboard {
             } else if let Some(s) = &live.latest {
                 body = match self.page {
                     Page::Docker => body.child(self.live_docker(s, narrow, cx)),
-                    Page::Deployments => body.child(self.live_deployments(s, cx)),
+                    Page::Deployments => body.child(self.live_projects(s, cx)),
                     Page::Storage => body.child(live_storage(s, m.disk_alert)),
                     Page::Hosts => body,
                     _ => body

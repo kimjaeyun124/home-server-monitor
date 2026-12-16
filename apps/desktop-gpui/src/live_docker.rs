@@ -264,7 +264,12 @@ impl Dashboard {
                     .pt(px(12.))
                     .border_t_1()
                     .border_color(rgb(LINE))
-                    .child(bold(image.clone(), 13.).truncate())
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(bold(image.clone(), 13.).truncate().flex_1().min_w_0())
+                            .when_some(items.first(), |r, c| r.child(self.image_check(c, cx))),
+                    )
                     .children(items.into_iter().map(|c| {
                         row().h(px(34.)).child(
                             self.container_link(c, cx)

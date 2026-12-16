@@ -3,6 +3,7 @@ mod chat_api;
 mod cloudflare;
 mod dashboard;
 mod deploy;
+mod deploy_client;
 mod dns;
 mod input;
 mod lab;

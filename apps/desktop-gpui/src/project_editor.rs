@@ -1,0 +1,444 @@
+use super::*;
+use gpui::App;
+
+struct Variable {
+    key: Entity<Input>,
+    value: Entity<Input>,
+    saved: bool,
+}
+
+impl Variable {
+    fn new(key: &str, cx: &mut App) -> Self {
+        Self {
+            key: Input::new(cx, "환경 변수 이름", key, false),
+            value: Input::secret(
+                cx,
+                if key.is_empty() {
+                    "값"
+                } else {
+                    "비워 두면 저장된 값 유지"
+                },
+            ),
+            saved: !key.is_empty(),
+        }
+    }
+}
+
+pub(super) struct Editor {
+    name: Entity<Input>,
+    existing: bool,
+    generation: String,
+    kind: Kind,
+    source: Entity<Input>,
+    branch: Entity<Input>,
+    pub(super) branches: Vec<String>,
+    branch_source: String,
+    file: Entity<Input>,
+    port: Entity<Input>,
+    internal: Entity<Input>,
+    domain: Entity<Input>,
+    https: bool,
+    auto: bool,
+    variables: Vec<Variable>,
+    yaml: Option<String>,
+    stored_yaml: bool,
+}
+
+fn text(field: &Entity<Input>, cx: &App) -> String {
+    field.read(cx).text.trim().to_string()
+}
+
+impl Editor {
+    pub(super) fn new(project: Option<&Project>, cx: &mut App) -> Self {
+        let old = project.and_then(|p| p.config.as_ref());
+        let default = Spec {
+            file: "Dockerfile".into(),
+            branch: "main".into(),
+            internal: 80,
+            ..Default::default()
+        };
+        let spec = old.unwrap_or(&default);
+        Self {
+            name: Input::new(
+                cx,
+                "예시  my-service",
+                project.map_or("", |p| p.name.as_str()),
+                false,
+            ),
+            existing: project.is_some(),
+            generation: spec.generation.clone(),
+            kind: spec.kind,
+            source: Input::new(
+                cx,
+                if spec.kind == Kind::Image {
+                    "nginx:alpine"
+                } else {
+                    "https://github.com/owner/repo.git"
+                },
+                &spec.source,
+                false,
+            ),
+            branch: Input::new(cx, "main", &spec.branch, false),
+            branches: vec![],
+            branch_source: String::new(),
+            file: Input::new(cx, "저장소의 상대 경로", &spec.file, false),
+            internal: Input::new(cx, "80", &spec.internal.to_string(), false),
+            port: Input::new(
+                cx,
+                "선택 · 1024~65535",
+                &(spec.port > 0)
+                    .then(|| spec.port.to_string())
+                    .unwrap_or_default(),
+                false,
+            ),
+            domain: Input::new(cx, "선택 · app.example.com", &spec.domain, false),
+            https: spec.https,
+            auto: spec.auto,
+            variables: spec.env.keys().map(|k| Variable::new(k, cx)).collect(),
+            yaml: None,
+            stored_yaml: spec.kind == Kind::Yaml,
+        }
+    }
+
+    fn request(&self, cx: &App) -> Result<Request, &'static str> {
+        let name = text(&self.name, cx);
+        if !name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            || name.len() > 36
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        {
+            return Err("이름은 소문자로 시작하는 1~36자의 영문 소문자·숫자·하이픈만 허용합니다.");
+        }
+        let mut spec = Spec {
+            kind: self.kind,
+            domain: text(&self.domain, cx).to_ascii_lowercase(),
+            https: self.https,
+            ..Default::default()
+        };
+        if self.kind == Kind::Yaml {
+            if !self.stored_yaml && self.yaml.is_none() {
+                return Err("Compose YAML을 붙여넣으세요.");
+            }
+            spec.yaml = self.yaml.clone();
+        } else {
+            spec.source = text(&self.source, cx);
+            if spec.source.is_empty() {
+                return Err("저장소 또는 이미지 주소가 필요합니다.");
+            }
+            if self.kind.repository() {
+                if !spec.source.starts_with("https://github.com/")
+                    && !spec.source.starts_with("git@github.com:")
+                {
+                    return Err(
+                        "GitHub HTTPS 또는 git@github.com:owner/repo.git 주소를 사용하세요.",
+                    );
+                }
+                spec.file = text(&self.file, cx);
+                spec.branch = text(&self.branch, cx);
+                spec.auto = self.auto;
+                if spec.file.is_empty() || spec.branch.is_empty() {
+                    return Err("브랜치와 파일 경로를 입력하세요.");
+                }
+            }
+        }
+        if !self.kind.compose() {
+            spec.internal = text(&self.internal, cx)
+                .parse()
+                .ok()
+                .filter(|v| *v > 0)
+                .ok_or("컨테이너 포트를 확인하세요.")?;
+        }
+        let port = text(&self.port, cx);
+        if !port.is_empty() {
+            spec.port = port
+                .parse()
+                .ok()
+                .filter(|v| *v >= 1024)
+                .ok_or("G10 포트는 1024~65535 사이로 입력하세요.")?;
+        }
+        if !spec.domain.is_empty() && spec.port == 0 {
+            return Err("연결할 G10 포트를 입력하세요.");
+        }
+        if spec.https && spec.domain.is_empty() {
+            return Err("HTTPS 도메인을 입력하세요.");
+        }
+        for var in &self.variables {
+            let key = text(&var.key, cx);
+            let val = &var.value.read(cx).text;
+            if key.is_empty() || spec.env.contains_key(&key) {
+                return Err("환경 변수 이름은 비워 두거나 중복할 수 없습니다.");
+            }
+            spec.env
+                .insert(key, (!var.saved || !val.is_empty()).then(|| val.clone()));
+        }
+        Ok(Request::Publish {
+            name,
+            generation: self.generation.clone(),
+            spec: Box::new(spec),
+        })
+    }
+}
+
+fn field(title: &'static str, input: &Entity<Input>) -> Div {
+    col()
+        .gap(px(5.))
+        .min_w_0()
+        .flex_1()
+        .child(label(title, 12., MUTED))
+        .child(input.clone())
+}
+
+impl Dashboard {
+    fn edit_project(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Editor, &mut App)) {
+        if let Some(edit) = self.projects.edit.as_mut() {
+            change(edit, cx);
+            self.projects.error.clear();
+            cx.notify();
+        }
+    }
+    pub(super) fn render_editor(&self, e: &Editor, cx: &Context<Self>) -> Div {
+        let mut form =
+            card()
+                .p(px(16.))
+                .gap(px(12.))
+                .child(
+                    row()
+                        .gap(px(10.))
+                        .child(bold(
+                            if e.existing {
+                                format!("G10  /  {}", text(&e.name, cx))
+                            } else {
+                                "새 프로젝트".into()
+                            },
+                            16.,
+                        ))
+                        .child(control("cancel-form", "취소", false).ml_auto().on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.projects.edit = None;
+                                this.projects.reset_info();
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .when(!e.existing, |r| r.child(field("프로젝트 이름", &e.name)))
+                .child(
+                    row().gap(px(6.)).flex_wrap().children(
+                        [Kind::Git, Kind::Image, Kind::Compose, Kind::Yaml]
+                            .into_iter()
+                            .map(|kind| {
+                                control(kind.title(), kind.title(), kind == e.kind).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.edit_project(cx, |editor, cx| {
+                                            if editor.kind == kind {
+                                                return;
+                                            }
+                                            if !(editor.kind.repository() && kind.repository()) {
+                                                editor.source = Input::new(
+                                                    cx,
+                                                    if kind == Kind::Image {
+                                                        "nginx:alpine"
+                                                    } else {
+                                                        "https://github.com/owner/repo.git"
+                                                    },
+                                                    "",
+                                                    false,
+                                                );
+                                                editor.branches.clear();
+                                            }
+                                            editor.kind = kind;
+                                            editor.file = Input::new(
+                                                cx,
+                                                "저장소의 상대 경로",
+                                                if kind == Kind::Git {
+                                                    "Dockerfile"
+                                                } else {
+                                                    "compose.yaml"
+                                                },
+                                                false,
+                                            );
+                                            editor.auto = false;
+                                        });
+                                    }),
+                                )
+                            }),
+                    ),
+                );
+        if e.kind.repository() {
+            form = form
+                .child(field(
+                    "GitHub 저장소  ·  비공개 저장소는 G10에 등록한 Git 권한을 사용합니다.",
+                    &e.source,
+                ))
+                .child(
+                    row()
+                        .items_end()
+                        .gap(px(8.))
+                        .child(field("브랜치", &e.branch))
+                        .child(control("load-branches", "브랜치 조회", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(edit) = this.projects.edit.as_mut() {
+                                    let source = text(&edit.source, cx);
+                                    edit.branch_source = source.clone();
+                                    edit.branches.clear();
+                                    this.project_request(Request::Branches { source }, cx);
+                                }
+                            }),
+                        ))
+                        .child(field("파일 경로", &e.file)),
+                );
+            if !e.branches.is_empty() && e.branch_source == text(&e.source, cx) {
+                form = form.child(
+                    col()
+                        .id("available-branches")
+                        .max_h(px(135.))
+                        .overflow_y_scroll()
+                        .children(e.branches.iter().enumerate().map(|(i, branch)| {
+                            let b = branch.clone();
+                            row()
+                                .id(("branch", i))
+                                .cursor_pointer()
+                                .gap(px(7.))
+                                .px(px(8.))
+                                .h(px(28.))
+                                .flex_shrink_0()
+                                .hover(|r| r.bg(rgb(BLUE_BG)))
+                                .child(label(b.clone(), 12., CPU).truncate())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.edit_project(cx, |edit, cx| {
+                                        edit.branch
+                                            .update(cx, |field, cx| field.set(b.clone(), cx));
+                                        edit.branches.clear();
+                                    })
+                                }))
+                        })),
+                );
+            }
+            form = form.child(
+                row()
+                    .gap(px(7.))
+                    .child(
+                        control(
+                            "push",
+                            if e.auto {
+                                "✓ 자동 배포"
+                            } else {
+                                "자동 배포"
+                            },
+                            e.auto,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.edit_project(cx, |edit, _| edit.auto = !edit.auto)
+                        })),
+                    )
+                    .child(label(
+                        "G10에서 약 90초마다 브랜치의 새 커밋을 확인합니다.",
+                        12.,
+                        MUTED,
+                    )),
+            );
+        } else if e.kind == Kind::Image {
+            form = form.child(field("레지스트리 이미지 및 태그", &e.source));
+        } else {
+            let info = e
+                .yaml
+                .as_ref()
+                .map(|s| format!("{}줄  ·  {}바이트", s.lines().count(), s.len()))
+                .unwrap_or_else(|| {
+                    if e.stored_yaml {
+                        "기존 YAML 유지".into()
+                    } else {
+                        "클립보드에서 최대 128 KiB".into()
+                    }
+                });
+            form =
+                form.child(
+                    row()
+                        .gap(px(10.))
+                        .child(control("paste-yaml", "Compose 붙여넣기", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(yaml) = cx
+                                    .read_from_clipboard()
+                                    .and_then(|c| c.text())
+                                    .filter(|text| {
+                                        !text.trim().is_empty()
+                                            && text.len() <= 131072
+                                            && !text.contains('\0')
+                                    })
+                                {
+                                    this.edit_project(cx, |edit, _| edit.yaml = Some(yaml));
+                                } else {
+                                    this.projects.error =
+                                        "클립보드에서 Compose YAML을 찾지 못했습니다.".into();
+                                    cx.notify();
+                                }
+                            }),
+                        ))
+                        .child(label(info, 12., MUTED)),
+                );
+        }
+        form=form.child(bold("포트 및 도메인",14.))
+            .child(row().gap(px(9.)).items_end()
+                 .when(!e.kind.compose(),|r|r.child(field("컨테이너 포트",&e.internal)))
+                 .child(field("G10 로컬 포트",&e.port)).child(field("도메인",&e.domain))
+                 .child(control("https",if e.https{"✓ HTTPS"}else{"HTTPS"},e.https).on_click(cx.listener(
+                      |this,_,_,cx|this.edit_project(cx,|edit,_|edit.https=!edit.https)))))
+            .child(row().gap(px(8.)).child(label(if e.kind.compose(){
+                    "Compose에서 127.0.0.1로 게시한 포트를 지정하세요. 도메인은 G10을 가리켜야 합니다."
+                }else{"게시 포트는 G10 내부에서만 열립니다. 도메인을 G10에 연결하면 Caddy가 HTTPS 인증서를 발급·갱신합니다."},12.,MUTED).flex_1())
+                .child(control("project-dns","DNS 열기",false).on_click(cx.listener(|this,_,w,cx|this.live_navigate(Page::Dns,w,cx)))))
+            .child(row().gap(px(6.)).child(bold("환경 변수",14.))
+                .child(label(if e.kind.compose(){"Compose 치환용"}else{"실행 시 주입"},12.,MUTED))
+                .child(control("add-var","＋ 변수",false).ml_auto().on_click(cx.listener(|this,_,_,cx|{
+                    this.edit_project(cx,|edit,cx| edit.variables.push(Variable::new("",cx)));
+                }))));
+        for (i, v) in e.variables.iter().enumerate() {
+            let key = if v.saved {
+                label(text(&v.key, cx), 13., INK).truncate()
+            } else {
+                div().child(v.key.clone())
+            };
+            form = form.child(
+                row()
+                    .gap(px(7.))
+                    .child(key.flex_1().min_w_0())
+                    .child(div().flex_1().min_w_0().child(v.value.clone()))
+                    .child(
+                        control(("remove-var", i), "삭제", false).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.edit_project(cx, |edit, _| {
+                                    if i < edit.variables.len() {
+                                        edit.variables.remove(i);
+                                    }
+                                });
+                            },
+                        )),
+                    ),
+            );
+        }
+        form.child(
+            row()
+                .gap(px(9.))
+                .child(label(
+                    "값은 G10의 사용자 전용 폴더에 보관됩니다.",
+                    12.,
+                    MUTED,
+                ))
+                .child(
+                    control("review-deploy", "배포 검토", true)
+                        .ml_auto()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(edit) = &this.projects.edit {
+                                let request = edit.request(cx);
+                                this.projects.reset_info();
+                                match request {
+                                    Ok(req) => this.projects.pending = Some(req),
+                                    Err(msg) => this.projects.error = msg.into(),
+                                }
+                                cx.notify();
+                            }
+                        })),
+                ),
+        )
+    }
+}

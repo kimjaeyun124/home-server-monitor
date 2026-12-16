@@ -17,6 +17,8 @@ mod deployment_page;
 mod dns_page;
 #[path = "live_docker.rs"]
 mod live_docker;
+#[path = "live_projects.rs"]
+mod live_projects;
 #[path = "pages.rs"]
 mod pages;
 #[path = "ssh_pane.rs"]
@@ -156,6 +158,7 @@ pub struct Dashboard {
     chat: chat::Chat,
     cloud: dns_page::State,
     deployment: deployment_page::Selection,
+    projects: live_projects::State,
 }
 
 impl Dashboard {
@@ -234,10 +237,12 @@ impl Dashboard {
             chat: chat::Chat::default(),
             cloud: Default::default(),
             deployment: Default::default(),
+            projects: Default::default(),
         }
     }
 
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.projects.cancel_confirmation();
         self.page = page;
         self.deployment.targets = false;
         self.form = None;

@@ -73,6 +73,38 @@ pub fn valid_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+// 사용자 입력은 SSH 명령 문자열에 삽입하지 않고 JSON으로만 전달한다.
+pub fn deployment(input: Vec<u8>) -> Result<Vec<u8>> {
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    let script = include_str!("deploy_g10.py").replace('\'', "'\\''");
+    let mut child = Command::new(SSH)
+        .args(OPTIONS)
+        .args(["-T", "--", HOST])
+        .arg(format!("{CHECK}exec timeout 1800 python3 -I -c '{script}'"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| CONNECTION)?;
+    let mut stdin = child.stdin.take().ok_or(CONNECTION)?;
+    let writer = thread::spawn(move || stdin.write_all(&input));
+    let stdout = child.stdout.take().ok_or(CONNECTION)?;
+    let mut bytes = Vec::new();
+    let read = stdout.take(LIMIT + 1).read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() as u64 > LIMIT {
+        let _ = child.kill();
+    }
+    let code = child.wait().map_err(|_| CONNECTION)?.code();
+    let sent = matches!(writer.join(), Ok(Ok(())));
+    match code {
+        Some(0) if sent && read.is_ok() && bytes.len() as u64 <= LIMIT => Ok(bytes),
+        Some(79) => Err("G10 호스트 이름이 일치하지 않습니다."),
+        Some(124) => Err("배포 시간이 초과됐습니다. 재실행 전 프로젝트 상태를 확인하세요."),
+        Some(127) => Err("G10에 Python 3와 timeout 명령이 필요합니다."),
+        _ => Err("G10 SSH 연결 또는 배포 응답을 확인하세요. 재실행 전에 이력을 확인하세요."),
+    }
+}
+
 fn parse_list(bytes: &[u8]) -> Result<Vec<Container>> {
     let mut items = Vec::new();
     for line in std::str::from_utf8(bytes).map_err(|_| INVALID)?.lines() {
