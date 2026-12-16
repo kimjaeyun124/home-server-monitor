@@ -25,6 +25,8 @@ mod pages;
 mod ssh_pane;
 #[path = "ssh_workspace.rs"]
 mod ssh_workspace;
+#[path = "storage_files.rs"]
+mod storage_files;
 #[path = "ubuntu_page.rs"]
 mod ubuntu_page;
 use crate::terminal_theme::{self, Palette};
@@ -159,6 +161,7 @@ pub struct Dashboard {
     cloud: dns_page::State,
     deployment: deployment_page::Selection,
     projects: live_projects::State,
+    files: storage_files::State,
 }
 
 impl Dashboard {
@@ -184,6 +187,8 @@ impl Dashboard {
                 {
                     this.pending_action = None;
                 }
+                let session = Arc::downgrade(&live.session);
+                this.files.check_session(&session, cx);
                 cx.notify();
                 return;
             }
@@ -238,6 +243,7 @@ impl Dashboard {
             cloud: Default::default(),
             deployment: Default::default(),
             projects: Default::default(),
+            files: storage_files::State::new(cx),
         }
     }
 
