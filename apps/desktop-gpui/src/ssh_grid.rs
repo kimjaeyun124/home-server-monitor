@@ -3,8 +3,8 @@ use super::*;
 use gpui::{TextAlign, TextRun, fill};
 use kerminal_terminal::{TerminalColor, snapshot::TerminalCursorShape};
 
-pub(super) fn metrics(log: bool) -> (f32, f32, f32) {
-    let font = if log { 12. } else { 14. };
+pub(super) fn metrics(size: u8) -> (f32, f32, f32) {
+    let font = f32::from(size);
     (font * 0.60205, font + 7., font)
 }
 fn color(c: TerminalRgb) -> u32 {
@@ -15,7 +15,7 @@ impl Pane {
     pub(super) fn paint(&self, b: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
         let log = self.target.read_only();
         let colors = terminal_theme::colors(w, cx);
-        let (cw, ch, font) = metrics(log);
+        let (cw, ch, font) = metrics(self.font_size);
         let cols = (f32::from(b.size.width) / cw).clamp(8., 500.) as u16;
         let rows = (f32::from(b.size.height) / ch).clamp(2., 200.) as u16;
         self.origin.set(b.origin);

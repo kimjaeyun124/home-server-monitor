@@ -13,6 +13,7 @@ pub struct Input {
     terminal: bool,
     secret: bool,
     selection: Range<usize>,
+    reversed: bool,
     marked: Option<Range<usize>>,
     layout: RefCell<Option<(Pixels, ShapedLine)>>,
 }
@@ -27,6 +28,7 @@ impl Input {
             terminal,
             secret: false,
             selection: end..end,
+            reversed: false,
             marked: None,
             layout: RefCell::new(None),
         })
@@ -38,6 +40,7 @@ impl Input {
     }
     pub fn set(&mut self, text: String, cx: &mut Context<Self>) {
         self.selection = text.len()..text.len();
+        self.reversed = false;
         self.marked = None;
         self.text = text;
         cx.notify();
@@ -84,11 +87,85 @@ impl Input {
         self.marked = (mark && !clean.is_empty()).then_some(r.start..end);
         self.text.replace_range(r, &clean);
         self.selection = end..end;
+        self.reversed = false;
         w.notify_text_input_changed(&self.focus);
         cx.notify();
     }
+    // 데모 명령줄과 터미널 검색창에서는 실제 입력 문자열 안에서만 선택 범위를 이동한다.
+    fn terminal_edit(
+        &mut self,
+        k: &gpui::Keystroke,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let m = k.modifiers;
+        let key = k.key.as_str();
+        if m.control
+            || !(matches!(
+                key,
+                "left" | "right" | "home" | "end" | "backspace" | "delete"
+            ) || (m.shift && matches!(key, "up" | "down")))
+        {
+            return false;
+        }
+        let s = self.selection.clone();
+        let (anchor, head) = if self.reversed {
+            (s.end, s.start)
+        } else {
+            (s.start, s.end)
+        };
+        let left = matches!(key, "left" | "home" | "up" | "backspace");
+        let dest = if m.platform || matches!(key, "up" | "down" | "home" | "end") {
+            if left { 0 } else { self.text.len() }
+        } else if m.alt {
+            if left {
+                self.text[..head]
+                    .trim_end()
+                    .trim_end_matches(|c: char| !c.is_whitespace())
+                    .len()
+            } else {
+                self.text.len()
+                    - self.text[head..]
+                        .trim_start()
+                        .trim_start_matches(|c: char| !c.is_whitespace())
+                        .len()
+            }
+        } else if left {
+            self.text[..head]
+                .char_indices()
+                .next_back()
+                .map_or(0, |(i, _)| i)
+        } else {
+            head + self.text[head..].chars().next().map_or(0, char::len_utf8)
+        };
+        if matches!(key, "backspace" | "delete") {
+            if s.is_empty() {
+                self.selection = dest.min(head)..dest.max(head);
+            }
+            self.replace(None, "", false, w, cx);
+        } else if m.shift {
+            self.selection = anchor.min(dest)..anchor.max(dest);
+            self.reversed = dest < anchor;
+        } else {
+            let pos = if !s.is_empty() && !m.alt && !m.platform && matches!(key, "left" | "right") {
+                if left { s.start } else { s.end }
+            } else {
+                dest
+            };
+            self.selection = pos..pos;
+            self.reversed = false;
+        }
+        true
+    }
+
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.marked.is_some() {
+            return;
+        }
+        if self.terminal && self.terminal_edit(&e.keystroke, w, cx) {
+            w.notify_text_selection_changed(&self.focus);
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         let key = e.keystroke.key.as_str();
@@ -99,7 +176,10 @@ impl Input {
             .map_or(0, |(i, _)| i);
         let next = s.end + self.text[s.end..].chars().next().map_or(0, char::len_utf8);
         match (e.keystroke.modifiers.platform, key) {
-            (true, "a") => self.selection = 0..self.text.len(),
+            (true, "a") => {
+                self.reversed = false;
+                self.selection = 0..self.text.len();
+            }
             (true, "v") => {
                 if let Some(item) = cx.read_from_clipboard() {
                     self.paste(item, w, cx);
@@ -176,11 +256,12 @@ impl EntityInputHandler for Input {
     ) -> Option<UTF16Selection> {
         Some(UTF16Selection {
             range: self.utf(&self.selection),
-            reversed: false,
+            reversed: self.reversed,
         })
     }
     fn set_selected_text_range(&mut self, r: Range<usize>, _: &mut Window, cx: &mut Context<Self>) {
         self.selection = self.bytes(r);
+        self.reversed = false;
         cx.notify();
     }
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
@@ -261,6 +342,7 @@ impl Render for Input {
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, w, cx| {
                     w.focus(&this.focus, cx);
+                    this.reversed = false;
                     if e.click_count > 1 {
                         this.selection = 0..this.text.len();
                     } else if let Some(i) = this.character_index_for_point(e.position, w, cx) {
@@ -319,7 +401,8 @@ impl Render for Input {
                         let cursor = line.x_for_index(field.selection.end);
                         let start = line.x_for_index(field.selection.start);
                         let caret = px(1.5);
-                        let x = bounds.left() - (cursor - bounds.size.width + px(4.)).max(px(0.));
+                        let head = if field.reversed { start } else { cursor };
+                        let x = bounds.left() - (head - bounds.size.width + px(4.)).max(px(0.));
                         if field.focus.is_focused(w) {
                             w.paint_quad(fill(
                                 Bounds::new(

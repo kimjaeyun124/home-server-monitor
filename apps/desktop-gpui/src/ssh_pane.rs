@@ -21,8 +21,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "ssh_find.rs"]
+mod find;
 #[path = "ssh_grid.rs"]
 mod grid;
+#[path = "ssh_selection.rs"]
+mod selection;
 #[cfg(test)]
 #[path = "ssh_tests.rs"]
 mod tests;
@@ -43,7 +47,10 @@ pub(super) struct Pane {
     warning: Option<&'static str>,
     marked: String,
     origin: Cell<Point<Pixels>>,
-    anchor: Option<TerminalPoint>,
+    anchor: Option<(TerminalPoint, TerminalSelectionKind)>,
+    selection: Option<selection::Selection>,
+    find: Option<find::Find>,
+    font_size: u8,
     offset: Cell<usize>,
     wheel: f32,
     pump: Option<gpui::Task<()>>,
@@ -83,6 +90,9 @@ impl Pane {
                 marked: String::new(),
                 origin: Cell::default(),
                 anchor: None,
+                selection: None,
+                find: None,
+                font_size: if target.read_only() { 12 } else { 14 },
                 offset: Cell::new(0),
                 wheel: 0.,
                 pump: None,
@@ -223,6 +233,10 @@ impl Pane {
             return;
         }
         let previous_warning = self.warning;
+        if self.selection.is_some() || self.anchor.is_some() {
+            self.clear_selection();
+            cx.notify();
+        }
         let engine = self.engine.get_mut();
         engine.scroll_to_offset(0);
         if let Some(bytes) = encode_input(&event, engine.input_modes()) {
@@ -235,11 +249,95 @@ impl Pane {
         }
     }
 
-    fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn zoom(&mut self, delta: i8, w: &mut Window, cx: &mut Context<Self>) {
+        self.font_size = if delta == 0 {
+            if self.target.read_only() { 12 } else { 14 }
+        } else {
+            self.font_size.saturating_add_signed(delta).clamp(9, 28)
+        };
+        self.clear_selection();
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let m = k.modifiers;
         if !self.marked.is_empty() {
             return;
+        }
+        let key = k.key.as_str();
+        if m.platform && key == "f" {
+            self.open_find(w, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if let Some(find) = &self.find {
+            if key == "escape" && !find.field.read(cx).composing() {
+                self.close_find(w, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if key == "enter" || (m.platform && key == "g") {
+                if !find.field.read(cx).composing() {
+                    self.find_match(m.shift, cx);
+                    cx.stop_propagation();
+                }
+            }
+            // 검색창에서 처리되지 않은 키도 원격 셸로 흘러가지 않게 한다.
+            return;
+        }
+        if m.platform && matches!(key, "+" | "=" | "-" | "0") {
+            self.zoom(
+                match key {
+                    "-" => -1,
+                    "0" => 0,
+                    _ => 1,
+                },
+                w,
+                cx,
+            );
+            cx.stop_propagation();
+            return;
+        }
+        let shell = !self.engine.get_mut().input_modes().alternate_screen;
+        if shell && m.shift && !m.control && matches!(key, "left" | "right" | "up" | "down") {
+            self.extend_selection(k);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if shell && !self.target.read_only() && !m.shift && !m.control {
+            // 매핑은 기본 셸에서만 사용한다. 전체 화면 편집기의 키 처리는 보존한다.
+            let mapped = match (m.platform, m.alt, key) {
+                (true, false, "backspace") => Some(('u', false)),
+                (false, true, "backspace") => Some(('w', false)),
+                (true, false, "left") => Some(('a', false)),
+                (true, false, "right") => Some(('e', false)),
+                (false, true, "left") => Some(('b', true)),
+                (false, true, "right") => Some(('f', true)),
+                _ => None,
+            };
+            if let Some((ch, alt)) = mapped {
+                self.input(
+                    InputEvent::Key(TerminalKeyEvent {
+                        key: Key::Character(ch),
+                        phase: if e.is_held {
+                            KeyPhase::Repeat
+                        } else {
+                            KeyPhase::Press
+                        },
+                        modifiers: InputModifiers {
+                            control: !alt,
+                            alt,
+                            ..Default::default()
+                        },
+                    }),
+                    cx,
+                );
+                cx.stop_propagation();
+                return;
+            }
         }
         if m.platform {
             match k.key.as_str() {
@@ -248,8 +346,14 @@ impl Pane {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                     }
                 }
-                "a" => self.engine.get_mut().select_all(),
-                "k" => self.engine.get_mut().clear_history(),
+                "a" => {
+                    self.clear_selection();
+                    self.engine.get_mut().select_all();
+                }
+                "k" => {
+                    self.clear_selection();
+                    self.engine.get_mut().clear_history();
+                }
                 "v" if !self.target.read_only() => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                         if text.len() > 65500 || text.chars().any(|c| c.is_control() && c != '\t') {
@@ -319,7 +423,7 @@ impl Pane {
 
     fn at(&self, p: Point<Pixels>) -> TerminalPoint {
         let sz = self.engine.borrow().size();
-        let (cw, ch, _) = grid::metrics(self.target.read_only());
+        let (cw, ch, _) = grid::metrics(self.font_size);
         let rel = p - self.origin.get();
         let row = ((f32::from(rel.y) / ch).max(0.) as u16).min(sz.rows() - 1);
         TerminalPoint {
@@ -372,21 +476,35 @@ impl Render for Pane {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                            this.find = None;
                             w.focus(&this.focus, cx);
-                            this.anchor = Some(this.at(e.position));
-                            this.engine.get_mut().set_selection(None);
+                            this.clear_selection();
+                            let start = this.at(e.position);
+                            let kind = match e.click_count {
+                                2 => TerminalSelectionKind::Word,
+                                3.. => TerminalSelectionKind::Line,
+                                _ => TerminalSelectionKind::Character,
+                            };
+                            this.anchor = Some((start, kind));
+                            if kind != TerminalSelectionKind::Character {
+                                this.engine.get_mut().set_selection(Some(TerminalSelection {
+                                    start,
+                                    end: start,
+                                    kind,
+                                }));
+                            }
                             cx.notify();
                         }),
                     )
                     .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                         if e.pressed_button == Some(MouseButton::Left)
-                            && let Some(start) = this.anchor
+                            && let Some((start, kind)) = this.anchor
                         {
                             let end = this.at(e.position);
                             this.engine.get_mut().set_selection(Some(TerminalSelection {
                                 start,
                                 end,
-                                kind: TerminalSelectionKind::Character,
+                                kind,
                             }));
                             cx.notify();
                         }
@@ -408,7 +526,11 @@ impl Render for Pane {
                             |_, _, _| (),
                             move |bounds, _, w, cx| {
                                 let pane = entity.read(cx);
-                                if !log && pane.ready {
+                                if !log
+                                    && pane.ready
+                                    && pane.focus.is_focused(w)
+                                    && pane.find.is_none()
+                                {
                                     w.handle_input(
                                         &pane.focus,
                                         ElementInputHandler::new(bounds, entity.clone()),
@@ -421,28 +543,7 @@ impl Render for Pane {
                         .size_full(),
                     ),
             )
-            .child(
-                row()
-                    .h(px(29.))
-                    .px(px(12.))
-                    .gap(px(7.))
-                    .flex_shrink_0()
-                    .border_t_1()
-                    .border_color(rgb(colors.rule))
-                    .child(dot(if self.ready {
-                        colors.success
-                    } else {
-                        colors.muted
-                    }))
-                    .child(label(self.warning.unwrap_or(self.status), 11., colors.muted).truncate())
-                    .when(!log, |r| {
-                        r.child(
-                            label("Kerminal  ·  G10", 11., colors.muted)
-                                .ml_auto()
-                                .flex_shrink_0(),
-                        )
-                    }),
-            )
+            .child(self.status_bar(colors, cx))
     }
 }
 
@@ -515,7 +616,7 @@ impl EntityInputHandler for Pane {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let (cw, ch, _) = grid::metrics(false);
+        let (cw, ch, _) = grid::metrics(self.font_size);
         let (row, column) = self.engine.get_mut().diagnostic_cursor_position();
         Some(Bounds::new(
             self.origin.get() + point(px(cw * column as f32), px(ch * row as f32)),
