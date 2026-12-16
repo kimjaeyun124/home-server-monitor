@@ -241,9 +241,18 @@ impl Dashboard {
                             MUTED,
                         ))
                         .when_some(live.error, |r, e| {
-                            if e.retry() {
+                            let r = if let crate::ubuntu::Failure::UnexpectedStatus(code) = e {
+                                r.child(label(format!("HTTP {code}"), 12., MUTED))
+                            } else {
+                                r
+                            };
+                            if m.paused {
+                                r.child(label("갱신을 재개하세요.", 12., MUTED))
+                            } else if e.retry() {
                                 r.child(label("잠시 후 자동으로 다시 연결합니다.", 12., MUTED))
-                            } else if cx.global::<crate::Session>().ubuntu.is_some() {
+                            } else if live.can_reconnect()
+                                && cx.global::<crate::Session>().ubuntu.is_some()
+                            {
                                 r.child(
                                     button("live-retry", "다시 연결", true)
                                         .on_click(|_, _, cx| crate::connect_ubuntu(cx)),

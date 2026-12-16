@@ -570,6 +570,26 @@ fn connection_row(error: Option<Failure>, paused: bool, colors: Palette) -> Div 
             format!("{INTERVAL}초마다 다시 연결을 시도합니다").into(),
             "Tailscale과 G10 상태를 확인하세요.",
         ),
+        Some(Failure::Interrupted) => (
+            RETRY,
+            "측정값 수신이 중단됐습니다".into(),
+            "다음 갱신 때 자동으로 다시 시도합니다.",
+        ),
+        Some(Failure::NotReady) => (
+            CLOCK,
+            "서버 정보가 아직 없습니다".into(),
+            "수집이 끝나면 자동으로 표시됩니다.",
+        ),
+        Some(Failure::UnexpectedStatus(code)) => (
+            RETRY,
+            format!("측정 API 응답 오류 · HTTP {code}").into(),
+            "G10 에이전트의 API 주소를 확인하세요.",
+        ),
+        Some(Failure::Oversize) => (
+            RETRY,
+            "측정값이 수신 한도를 넘었습니다".into(),
+            "G10 응답 크기가 2 MiB를 초과했습니다.",
+        ),
         Some(Failure::Stale) => (
             CLOCK,
             "측정 시각이 맞지 않습니다".into(),
@@ -591,9 +611,9 @@ fn connection_row(error: Option<Failure>, paused: bool, colors: Palette) -> Div 
             "기존 앱에서 G10 토큰을 확인하세요.",
         ),
         Some(Failure::Invalid) => (
-            CLOCK,
-            "측정값을 읽을 수 없습니다".into(),
-            "G10의 모니터링 에이전트를 확인하세요.",
+            RETRY,
+            "측정값 형식이 맞지 않습니다".into(),
+            "G10의 Ubuntu 에이전트를 확인하세요.",
         ),
     };
     let accent = if paused || error.is_some() {
@@ -809,8 +829,26 @@ impl Render for TrayPanel {
                 caption(if live.is_some() { "Ubuntu" } else { "데모" }, colors.muted)
                     .flex_shrink_0(),
             );
-        let pause = if paused {
+        let refresh = if paused {
             tool("갱신 재개", Command::Pause, "M7 4v16l13-8z", true)
+        } else if live.is_some_and(Live::can_reconnect) && cx.global::<Session>().ubuntu.is_some() {
+            row()
+                .id("g10-retry")
+                .role(gpui::Role::Button)
+                .aria_label("G10 다시 연결")
+                .cursor_pointer()
+                .h(px(26.))
+                .px(px(7.))
+                .rounded(px(6.))
+                .bg(rgb(colors.blue).alpha(0.12))
+                .hover(move |s| s.bg(rgb(colors.blue).alpha(0.2)))
+                .child(caption("다시 연결", colors.blue))
+                .on_click(|_, _, cx| {
+                    let m = cx.global::<Session>().monitor.read(cx);
+                    if !m.paused && m.live.as_ref().is_some_and(Live::can_reconnect) {
+                        crate::connect_ubuntu(cx);
+                    }
+                })
         } else {
             tool("갱신 일시 정지", Command::Pause, "M8 5v14M16 5v14", false)
         };
@@ -854,7 +892,7 @@ impl Render for TrayPanel {
                         .tooltip(|_, cx| cx.new(|_| Hint("마지막 측정 시각 (KST)".into())).into()),
                 )
             })
-            .child(pause)
+            .child(refresh)
             .child(tool("설정 열기  ⌘,", Command::Settings, gear, false).mr(px(-6.)));
         div()
             .size_full()
