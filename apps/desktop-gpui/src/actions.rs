@@ -856,23 +856,6 @@ impl Dashboard {
                     .child(icon("M9 5l7 7-7 7", MUTED, 15.))
                     .on_click(pick(preset))
             }))
-            .child(label("JSON 봇 · API 주소 직접 입력", 12., MUTED).mt(px(8.)))
-            .child(
-                row()
-                    .gap(px(8.))
-                    .children(["Maru", "Muze", "Pickle", "Vooy"].map(|name| {
-                        button(name, name, false)
-                            .flex_1()
-                            .justify_center()
-                            .border_1()
-                            .border_color(rgb(LINE))
-                            .on_click(pick(BotTemplate {
-                                name,
-                                address: "",
-                                format: "JSON 봇",
-                            }))
-                    })),
-            )
     }
 
     pub(super) fn dialog(&self, d: &Dialog, cx: &Context<Self>) -> Div {
