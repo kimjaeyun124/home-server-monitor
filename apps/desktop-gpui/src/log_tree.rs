@@ -1,0 +1,270 @@
+//! Compose 라벨은 표시용이다. 로그 연결에는 목록에서 선택한 전체 컨테이너 ID를 사용한다.
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+const LAYERS: &str = "M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5";
+const STORE: &str =
+    "M4 5a8 3 0 1 0 16 0 8 3 0 1 0-16 0 M4 5v14a8 3 0 1 0 16 0V5 M4 12a8 3 0 1 0 16 0";
+const WEB: &str =
+    "M2 12h20 M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20 M12 2c-6 5-6 15 0 20 6-5 6-15 0-20";
+
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
+enum Group {
+    Compose(String),
+    Running,
+    Inactive,
+}
+
+impl Group {
+    fn of(c: &Container) -> Self {
+        if let Some(name) = &c.project {
+            Self::Compose(name.clone())
+        } else if c.running() {
+            Self::Running
+        } else {
+            Self::Inactive
+        }
+    }
+    fn name(&self) -> &str {
+        match self {
+            Self::Compose(name) => name,
+            Self::Running => "실행 중인 컨테이너",
+            Self::Inactive => "정지 및 기타",
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Tree {
+    pub(super) open: bool,
+    pub(super) slot: usize,
+    folded: BTreeSet<Group>,
+}
+
+fn service_icon(c: &Container, colors: &Palette) -> Svg {
+    let image = c
+        .image
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .split([':', '@'])
+        .next()
+        .unwrap_or("");
+    let (shape, color) = match image {
+        "postgres" | "mysql" | "mariadb" | "mongo" => (STORE, colors.accent),
+        "redis" | "valkey" => (LAYERS, colors.danger),
+        "nginx" | "caddy" | "traefik" | "cloudflared" => (WEB, colors.success),
+        _ => (BOX, colors.muted),
+    };
+    icon(shape, color, 16.)
+}
+
+impl Workspace {
+    pub(super) fn show_tree(&mut self, slot: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.tree.open = true;
+        self.tree.slot = slot;
+        self.collapsed = false;
+        if let Some(target) = &self.logs[slot]
+            && let Target::Logs(c) = &target.read(cx).target
+            && let Some(found) = self.items.iter().find(|i| i.identifier() == c.identifier())
+        {
+            self.tree.folded.remove(&Group::of(found));
+        }
+        self.select(None, w, cx);
+    }
+
+    pub(super) fn log_tree(&self, colors: &'static Palette, cx: &Context<Self>) -> Div {
+        let mut groups = BTreeMap::<Group, Vec<&Container>>::new();
+        for c in &self.items {
+            groups.entry(Group::of(c)).or_default().push(c);
+        }
+        let mut list = col()
+            .id("compose-log-tree")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(8.))
+            .pb(px(12.))
+            .gap(px(2.));
+        for (i, (group, items)) in groups.into_iter().enumerate() {
+            let folded = self.tree.folded.contains(&group);
+            let title = group.name().to_owned();
+            let shape = if matches!(group, Group::Compose(_)) {
+                LAYERS
+            } else {
+                BOX
+            };
+            list = list.child(
+                row()
+                    .id(("log-project", i))
+                    .cursor_pointer()
+                    .h(px(33.))
+                    .flex_shrink_0()
+                    .rounded(px(6.))
+                    .mt(px(4.))
+                    .px(px(5.))
+                    .gap(px(6.))
+                    .hover(move |r| r.bg(rgb(colors.hover)))
+                    .child(
+                        icon(
+                            if folded {
+                                "m9 5 7 7-7 7"
+                            } else {
+                                "m5 9 7 7 7-7"
+                            },
+                            colors.muted,
+                            13.,
+                        )
+                        .flex_shrink_0(),
+                    )
+                    .child(icon(shape, colors.muted, 15.).flex_shrink_0())
+                    .child(
+                        label(title, 13., colors.text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .min_w_0(),
+                    )
+                    .child(label(items.len().to_string(), 12., colors.muted).flex_shrink_0())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.tree.folded.remove(&group) {
+                            this.tree.folded.insert(group.clone());
+                        }
+                        cx.notify();
+                    })),
+            );
+            if folded {
+                continue;
+            }
+            let mut branch = col()
+                .ml(px(11.))
+                .pl(px(6.))
+                .gap(px(1.))
+                .flex_shrink_0()
+                .border_l_1()
+                .border_color(rgb(colors.rule));
+            for c in items {
+                let selected=self.logs.iter().position(|pane|pane.as_ref().is_some_and(|p|
+                    matches!(&p.read(cx).target, Target::Logs(item) if item.identifier()==c.identifier())));
+                let active = selected == Some(self.tree.slot);
+                let color = if c.running() {
+                    colors.success
+                } else if c.state == "restarting" {
+                    colors.warning
+                } else {
+                    colors.muted
+                };
+                let target = c.clone();
+                branch = branch.child(
+                    row()
+                        .id(SharedString::from(format!("tree-{}", c.identifier())))
+                        .h(px(31.))
+                        .rounded(px(6.))
+                        .px(px(7.))
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .when(active, |r| r.bg(rgb(colors.tint)))
+                        .when(!active, |r| r.hover(move |s| s.bg(rgb(colors.hover))))
+                        .child(
+                            div()
+                                .relative()
+                                .size(px(17.))
+                                .flex_shrink_0()
+                                .child(service_icon(c, colors))
+                                .child(
+                                    dot(color)
+                                        .absolute()
+                                        .bottom(px(-1.))
+                                        .right(px(-2.))
+                                        .border_1()
+                                        .border_color(rgb(colors.panel)),
+                                ),
+                        )
+                        .child(
+                            label(
+                                c.name.clone(),
+                                12.5,
+                                if active { colors.accent } else { colors.output },
+                            )
+                            .min_w_0()
+                            .flex_1()
+                            .truncate(),
+                        )
+                        .when_some(selected, |r, slot| {
+                            r.child(label((slot + 1).to_string(), 11., colors.accent))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let slot = selected.unwrap_or(this.tree.slot);
+                            this.tree.slot = slot;
+                            this.watch(target.clone(), slot, cx);
+                        })),
+                );
+            }
+            list = list.child(branch);
+        }
+        col()
+            .w(px(242.))
+            .flex_shrink_0()
+            .h_full()
+            .bg(rgb(colors.panel))
+            .child(
+                row()
+                    .h(px(42.))
+                    .flex_shrink_0()
+                    .gap(px(8.))
+                    .px(px(11.))
+                    .bg(rgb(colors.bar))
+                    .child(label("G10", 14., colors.text).font_weight(FontWeight::BOLD))
+                    .child(label(format!("{}개", self.items.len()), 12., colors.muted))
+                    .child(
+                        action(
+                            colors,
+                            "log-refresh",
+                            if self.busy {
+                                "조회 중…"
+                            } else {
+                                "새로고침"
+                            },
+                            false,
+                        )
+                        .ml_auto()
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    ),
+            )
+            .child(
+                row()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .py(px(9.))
+                    .flex_shrink_0()
+                    .children(
+                        [
+                            (0, "로그 1"),
+                            (
+                                1,
+                                if self.logs[1].is_some() {
+                                    "로그 2"
+                                } else {
+                                    "＋ 비교"
+                                },
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(i, title)| {
+                            action(colors, ("choose-log-slot", i), title, self.tree.slot == i)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.tree.slot = i;
+                                    cx.notify();
+                                }))
+                        }),
+                    ),
+            )
+            .when_some(self.error, |r, error| {
+                r.child(label(error, 12., colors.warning).p(px(10.)))
+            })
+            .when(
+                self.error.is_none() && !self.busy && self.items.is_empty(),
+                |r| r.child(label("표시할 컨테이너가 없습니다.", 12., colors.muted).p(px(10.))),
+            )
+            .child(list)
+    }
+}
