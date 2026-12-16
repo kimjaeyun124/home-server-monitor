@@ -288,16 +288,16 @@ impl Dashboard {
 
     fn navigation(&self, narrow: bool, colors: &'static Palette, cx: &Context<Self>) -> Div {
         let links = [
-            (Page::Overview, "개요", PULSE),
             (
                 Page::Hosts,
-                "서버",
-                "M3 4h18v6H3z M3 14h18v6H3z M6 7h1M6 17h1",
+                "서버 관리",
+                "M12 3 2 8l10 5 10-5z M2 12l10 5 10-5 M2 16l10 5 10-5",
             ),
+            (Page::Overview, "개요", PULSE),
             (
                 Page::Proxmox,
-                "Proxmox",
-                "M3 3h18v13H3z M12 16v5 M8 21h8 M7 7l3 3-3 3 M13 12h4",
+                "서버",
+                "M3 4h18v6H3z M3 14h18v6H3z M6 7h1M6 17h1",
             ),
             (Page::Deployments, "배포 관리", deployment_page::CLOUD),
             (Page::Docker, "Docker", BOX),
@@ -328,6 +328,10 @@ impl Dashboard {
             None => host.docker.then_some(host.containers.len()),
         };
         let links = links.into_iter().filter(|(page, _, _)| {
+            // 사이드바가 숨겨진 창에서만 상단 서버 카드를 메뉴로 대체한다.
+            if *page == Page::Hosts {
+                return narrow;
+            }
             if live.is_some() {
                 *page != Page::Proxmox
             } else {
@@ -458,6 +462,7 @@ impl Dashboard {
                             .when(dark, |r| {
                                 r.bg(rgb(colors.button)).border_color(rgb(colors.rule))
                             })
+                            .when(self.page == Page::Hosts, |r| r.border_color(rgb(accent)))
                             .cursor_pointer()
                             .hover(|s| s.border_color(rgb(accent)))
                             .on_click(cx.listener(|this, _, w, cx| {
