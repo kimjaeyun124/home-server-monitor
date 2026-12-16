@@ -302,6 +302,11 @@ pub fn value(number: Option<f32>, unit: &str) -> String {
     number.map_or_else(|| "—".into(), |n| format!("{n:.1}{unit}"))
 }
 
+pub fn clock(t: OffsetDateTime) -> String {
+    let t = t.to_offset(time::UtcOffset::from_hms(9, 0, 0).unwrap());
+    format!("{:02}:{:02}:{:02}", t.hour(), t.minute(), t.second())
+}
+
 fn measurement_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<OffsetDateTime, D::Error> {
     OffsetDateTime::parse(&String::deserialize(d)?, &Rfc3339).map_err(serde::de::Error::custom)
 }

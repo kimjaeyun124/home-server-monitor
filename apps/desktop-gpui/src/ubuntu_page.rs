@@ -1,6 +1,6 @@
 //! 실측 화면에서는 Lab의 관리 동작과 데모 수치를 렌더링하지 않는다.
 use super::*;
-use crate::ubuntu::{Live, Snapshot, value};
+use crate::ubuntu::{Live, Snapshot, clock, value};
 
 impl Dashboard {
     pub(super) fn ubuntu_connection(&self, cx: &Context<Self>) -> Div {
@@ -371,11 +371,6 @@ impl Dashboard {
                     ),
             )
     }
-}
-
-fn clock(t: time::OffsetDateTime) -> String {
-    let t = t.to_offset(time::UtcOffset::from_hms(9, 0, 0).unwrap());
-    format!("{:02}:{:02}:{:02}", t.hour(), t.minute(), t.second())
 }
 
 fn live_metrics(live: &Live, s: &Snapshot, narrow: bool) -> Div {

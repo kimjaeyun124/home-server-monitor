@@ -2,7 +2,7 @@ use crate::{
     Close, Command, Session, dashboard_window,
     monitor::{Monitor, Sample, Status},
     run_command,
-    ubuntu::{Failure, INTERVAL, Live, value},
+    ubuntu::{Failure, INTERVAL, Live, clock, value},
 };
 use gpui::{
     App, Bounds, DisplayId, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, PathBuilder,
@@ -170,6 +170,7 @@ pub fn toggle(rect: Rect, cx: &mut App) {
                 if window.viewport_size().height != height {
                     window.resize(size(px(WIDTH), height));
                 }
+                window.refresh();
                 cx.notify();
             })
             .detach();
@@ -827,6 +828,7 @@ impl Render for TrayPanel {
             "M9 4l1-2h4l1 2 2 1 2-.3 2 3.5-1.5 1.7v4.2l1.5 1.7-2 3.5-2-.3-2 1-1 2h-4l-1-2-2-1-2 .3",
             "-2-3.5 1.5-1.7V9.9L3 8.2l2-3.5L7 5z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"
         );
+        let measurement = live.filter(|_| !paused).and_then(|l| l.latest.as_ref());
         let header = row()
             .h(px(HEADER))
             .gap(px(4.))
@@ -852,6 +854,16 @@ impl Render for TrayPanel {
                 .mr(px(4.))
                 .flex_shrink_0(),
             )
+            .when_some(measurement, |row, s| {
+                row.child(
+                    caption(clock(s.collected_at), colors.muted)
+                        .font_features(gpui::FontFeatures(vec![("tnum".into(), 1)].into()))
+                        .flex_shrink_0()
+                        .mr(px(4.))
+                        .id("last-measurement")
+                        .tooltip(|_, cx| cx.new(|_| Hint("마지막 측정 시각 (KST)".into())).into()),
+                )
+            })
             .child(pause)
             .child(tool("설정 열기  ⌘,", Command::Settings, gear, false).mr(px(-6.)));
         div()
