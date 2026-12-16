@@ -8,6 +8,12 @@ mod log_tree;
 
 const TERM: &str = "M3 4h18v16H3z M7 9l3 3-3 3 M13 15h4";
 
+#[derive(Clone, Copy)]
+struct ShellSplit {
+    tabs: [usize; 2],
+    stacked: bool,
+}
+
 pub(super) struct Workspace {
     focus: FocusHandle,
     items: Vec<Container>,
@@ -16,6 +22,7 @@ pub(super) struct Workspace {
     error: Option<&'static str>,
     tabs: Vec<Entity<Pane>>,
     active: Option<usize>,
+    split: Option<ShellSplit>,
     scroll: ScrollHandle,
     logs: [Option<Entity<Pane>>; 2],
     collapsed: bool,
@@ -79,6 +86,7 @@ impl Dashboard {
                 error: None,
                 tabs: vec![],
                 active: None,
+                split: None,
                 scroll: ScrollHandle::new(),
                 logs: [None, None],
                 collapsed: false,
@@ -160,16 +168,31 @@ impl Workspace {
     fn select(&mut self, tab: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
         self.active = tab;
         if let Some(i) = tab {
+            self.split = self.split.filter(|split| split.tabs.contains(&i));
             self.tree.open = false;
             self.scroll.scroll_to_item(i);
-            w.focus(&self.tabs[i].read(cx).focus.clone(), cx);
+            w.focus(&self.tabs[i].read(cx).input_focus(cx), cx);
         } else {
+            self.split = None;
             w.focus(&self.focus, cx);
         }
         cx.notify();
     }
     fn shell(&mut self, target: Target, w: &mut Window, cx: &mut Context<Self>) {
-        let found = self.tabs.iter().position(|p| p.read(cx).target == target);
+        let found = self
+            .tabs
+            .iter()
+            .position(|p| p.read(cx).target == target && p.read(cx).active())
+            .or_else(|| self.tabs.iter().position(|p| p.read(cx).target == target));
+        self.open_tab(target, found, w, cx);
+    }
+    fn open_tab(
+        &mut self,
+        target: Target,
+        found: Option<usize>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let index = found.unwrap_or(self.tabs.len());
         if index >= 8 {
             self.error = Some("셸 탭은 최대 8개입니다. 사용하지 않는 탭을 먼저 닫으세요.");
@@ -188,13 +211,49 @@ impl Workspace {
         }
         self.select(Some(index), w, cx);
     }
+
+    fn split_shell(&mut self, stacked: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(active) = self.active else { return };
+        if let Some(split) = self.split {
+            // 방향 전환과 분할 해제는 탭의 연결 수명에 영향을 주지 않는다.
+            self.split = (split.stacked != stacked).then_some(ShellSplit { stacked, ..split });
+            self.select(Some(active), w, cx);
+            return;
+        }
+        let target = self.tabs[active].read(cx).target.clone();
+        self.open_tab(target, None, w, cx);
+        if let Some(second) = self.active
+            && second != active
+        {
+            self.split = Some(ShellSplit {
+                tabs: [active, second],
+                stacked,
+            });
+            self.collapsed = true;
+            cx.notify();
+        }
+    }
+
     fn close(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         if i >= self.tabs.len() {
             return;
         }
+        let mut neighbor = None;
+        if let Some(mut split) = self.split {
+            if split.tabs.contains(&i) {
+                neighbor = split.tabs.into_iter().find(|&other| other != i);
+                self.split = None;
+            } else {
+                split.tabs = split.tabs.map(|t| t - usize::from(t > i));
+                self.split = Some(split);
+            }
+        }
         self.tabs.remove(i);
         let next = self.active.and_then(|index| {
             if index == i {
+                if let Some(other) = neighbor {
+                    return Some(other - usize::from(other > i));
+                }
                 (!self.tabs.is_empty()).then(|| i.min(self.tabs.len() - 1))
             } else {
                 Some(index - usize::from(index > i))
@@ -204,6 +263,86 @@ impl Workspace {
             self.error = None;
         }
         self.select(next, w, cx);
+    }
+
+    fn shortcuts(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        let m = k.modifiers;
+        if m.control && k.key == "tab" && !self.tabs.is_empty() {
+            let n = self.tabs.len();
+            let step = if m.shift { n - 1 } else { 1 };
+            self.select(Some(self.active.map_or(0, |i| (i + step) % n)), w, cx);
+        } else if m.platform && !m.alt && !m.control {
+            match k.key.as_str() {
+                "t" if !m.shift && !e.is_held => self.open_tab(Target::Host, None, w, cx),
+                "d" if !e.is_held => self.split_shell(m.shift, w, cx),
+                digit if !m.shift && matches!(digit.as_bytes(), [b'1'..=b'8']) => {
+                    let index = usize::from(digit.as_bytes()[0] - b'1');
+                    if index < self.tabs.len() {
+                        self.select(Some(index), w, cx);
+                    }
+                }
+                _ => return,
+            }
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+    }
+
+    fn shells(&self, active: usize, colors: &'static Palette, cx: &Context<Self>) -> Div {
+        let Some(split) = self.split else {
+            return div().size_full().child(self.tabs[active].clone());
+        };
+        div()
+            .flex()
+            .size_full()
+            .when(split.stacked, |v| v.flex_col())
+            .children(split.tabs.map(|i| {
+                let pane = &self.tabs[i];
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(rgb(if i == active {
+                        colors.accent
+                    } else {
+                        colors.rule
+                    }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, _, w, cx| {
+                            this.active = Some(i);
+                            let pane = this.tabs[i].read(cx);
+                            if !pane.focus.contains_focused(w, cx) {
+                                w.focus(&pane.input_focus(cx), cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        row()
+                            .h(px(25.))
+                            .px(px(10.))
+                            .flex_shrink_0()
+                            .bg(rgb(colors.bar))
+                            .child(
+                                label(
+                                    format!("{}  ·  {}", i + 1, pane.read(cx).target.name()),
+                                    12.,
+                                    if i == active {
+                                        colors.accent
+                                    } else {
+                                        colors.muted
+                                    },
+                                )
+                                .truncate(),
+                            ),
+                    )
+                    .child(div().min_h_0().flex_1().child(pane.clone()))
+            }))
     }
     fn watch(&mut self, c: Container, slot: usize, cx: &mut Context<Self>) {
         let target = Target::Logs(c);
@@ -521,7 +660,7 @@ impl Render for Workspace {
                                 15.,
                             ))
                             .child(
-                                label(name.to_owned(), 13., colors.text)
+                                label(format!("{}  {}", i + 1, name), 13., colors.text)
                                     .truncate()
                                     .max_w(px(220.)),
                             )
@@ -546,9 +685,38 @@ impl Render for Workspace {
             .child(icon(TERM, colors.accent, 18.))
             .child(label("G10", 15., colors.text).font_weight(FontWeight::BOLD))
             .child(label("실제 SSH", 12., colors.warning))
+            .child(div().flex_1())
+            .when(self.active.is_some(), |v| {
+                let stacked = self.split.map(|s| s.stacked);
+                v.child(
+                    action(
+                        colors,
+                        "split-side",
+                        if stacked == Some(false) {
+                            "분할 해제"
+                        } else {
+                            "좌우 ⌘D"
+                        },
+                        stacked == Some(false),
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| this.split_shell(false, w, cx))),
+                )
+                .child(
+                    action(
+                        colors,
+                        "split-stack",
+                        if stacked == Some(true) {
+                            "분할 해제"
+                        } else {
+                            "상하 ⇧⌘D"
+                        },
+                        stacked == Some(true),
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| this.split_shell(true, w, cx))),
+                )
+            })
             .child(
                 action(colors, "host-ssh", "서버 셸", true)
-                    .ml_auto()
                     .on_click(cx.listener(|this, _, w, cx| this.shell(Target::Host, w, cx))),
             )
             .when(logs && !self.tree.open, |r| {
@@ -565,6 +733,9 @@ impl Render for Workspace {
                     )
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.collapsed = !this.collapsed;
+                        if !this.collapsed {
+                            this.split = None;
+                        }
                         this.select(this.active, w, cx);
                     })),
                 )
@@ -579,9 +750,14 @@ impl Render for Workspace {
             .text_size(px(13.))
             .text_color(rgb(colors.text))
             .track_focus(&self.focus)
+            .key_context("SshWorkspace")
             .on_action(cx.listener(|this, _: &crate::Close, w, cx| {
-                if this.tree.open {
-                    let slot = this.tree.slot;
+                let focused_log = this.logs.iter().position(|p| {
+                    p.as_ref()
+                        .is_some_and(|log| log.read(cx).focus.contains_focused(w, cx))
+                });
+                if this.tree.open || focused_log.is_some() {
+                    let slot = focused_log.unwrap_or(this.tree.slot);
                     if this.logs[slot].take().is_some() {
                         this.tree.slot = if this.logs[1 - slot].is_some() {
                             1 - slot
@@ -591,21 +767,14 @@ impl Render for Workspace {
                     } else {
                         this.tree.open = false;
                     }
-                    this.select(None, w, cx);
+                    this.select(this.active, w, cx);
                 } else if let Some(i) = this.active {
                     this.close(i, w, cx);
                 } else {
                     cx.emit(Exit);
                 }
             }))
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
-                let k = &e.keystroke;
-                if k.modifiers.control && k.key == "tab" && !this.tabs.is_empty() {
-                    let next = this.active.map_or(0, |i| (i + 1) % this.tabs.len());
-                    this.select(Some(next), w, cx);
-                    cx.stop_propagation();
-                }
-            }))
+            .on_key_down(cx.listener(Self::shortcuts))
             .child(header)
             .child(
                 row()
@@ -636,7 +805,14 @@ impl Render for Workspace {
                                 cx.listener(|this, _, w, cx| this.show_tree(this.tree.slot, w, cx)),
                             ),
                     )
-                    .child(tabs),
+                    .child(tabs)
+                    .child(
+                        action(colors, "new-host-tab", "＋  ⌘T", false)
+                            .mx(px(8.))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.open_tab(Target::Host, None, w, cx)
+                            })),
+                    ),
             )
             .child(
                 row()
@@ -653,7 +829,7 @@ impl Render for Workspace {
                                 .flex_1()
                                 .h_full()
                                 .map(|r| match self.active {
-                                    Some(i) => r.child(self.tabs[i].clone()),
+                                    Some(i) => r.child(self.shells(i, colors, cx)),
                                     None => r.child(self.table(compact, colors, cx)),
                                 }),
                         )
