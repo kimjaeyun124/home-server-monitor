@@ -251,6 +251,7 @@ impl Target {
 pub enum Event {
     Ready,
     Data(Vec<u8>),
+    NetworkLost,
 }
 
 // PTY는 로그에도 할당한다. SSH 연결을 닫으면 원격의 대기 중인 logs -f에도 HUP이 전달된다.
@@ -347,7 +348,45 @@ impl Drop for Transport {
     }
 }
 
+// OpenSSH는 인증 거부와 네트워크 장애 모두 255로 종료한다. 마지막 진단이
+// 일시적인 네트워크 장애일 때만 재시도 대상으로 알린다.
+fn network_diagnostic(tail: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(tail);
+    let last = text
+        .trim_end()
+        .rsplit(['\n', '\r'])
+        .next()
+        .unwrap_or_default();
+    let line = last.to_ascii_lowercase();
+    (line.contains("timeout, server ") && line.ends_with(" not responding."))
+        || line.contains("ssh: could not resolve hostname ")
+        || (line.contains("ssh: connect to host ")
+            || line.contains("connection to ")
+            || line.contains("ssh_dispatch_run_fatal:")
+            || line.contains("client_loop: send disconnect:")
+            || line.contains("kex_exchange_identification:")
+            || line.starts_with("connection "))
+            && [
+                "timed out",
+                "broken pipe",
+                "connection refused",
+                "no route to host",
+                "network is unreachable",
+                "host is down",
+                "reset by peer",
+                "closed by remote host.",
+                "connection reset",
+                "connection closed by",
+                "network is down",
+                "timeout during banner exchange",
+            ]
+            .iter()
+            .any(|msg| line.contains(msg))
+}
+
 fn receive(mut reader: impl Read, tx: &Sender<Event>) {
+    const TAIL: usize = 1024;
+    let mut tail = Vec::with_capacity(TAIL);
     let mut startup = Vec::new();
     let mut ready = false;
     let mut buf = [0u8; 8192];
@@ -358,6 +397,10 @@ fn receive(mut reader: impl Read, tx: &Sender<Event>) {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         };
+        // 진단 문구가 여러 번에 나뉘어 읽히거나 Ready 전에 끝날 수 있다.
+        let end = &buf[n.saturating_sub(TAIL)..n];
+        tail.drain(..(tail.len() + end.len()).saturating_sub(TAIL));
+        tail.extend_from_slice(end);
         let part = if !ready {
             startup.extend_from_slice(&buf[..n]);
             if let Some(i) = startup.windows(READY.len()).position(|b| b == READY) {
@@ -377,6 +420,9 @@ fn receive(mut reader: impl Read, tx: &Sender<Event>) {
         if !part.is_empty() && tx.send_blocking(Event::Data(part.to_vec())).is_err() {
             return;
         }
+    }
+    if network_diagnostic(&tail) {
+        let _ = tx.send_blocking(Event::NetworkLost);
     }
 }
 
