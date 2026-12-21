@@ -106,6 +106,7 @@ fn probe(target: &Target) -> Result<(bool, bool), &'static str> {
                     later = true;
                 }
             }
+            Ok(Event::NetworkLost) => return Err("SSH 네트워크 연결이 끊어졌습니다."),
             Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(10)),
             Err(TryRecvError::Closed) => {
                 let code = pty.finish();
