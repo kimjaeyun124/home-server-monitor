@@ -11,6 +11,7 @@ use ureq::{
 pub mod keychain;
 
 const API: &str = "https://api.cloudflare.com/client/v4";
+const PAGE_SIZE: u32 = 20;
 const INVALID: &str = "Cloudflare 응답을 확인할 수 없습니다. 목록을 새로고침하세요.";
 const UNCERTAIN: &str = "변경 결과가 불확실합니다. 다시 제출하기 전에 레코드 목록을 확인하세요.";
 pub const TYPES: [&str; 5] = ["A", "AAAA", "CNAME", "TXT", "MX"];
@@ -353,7 +354,7 @@ impl Client {
 
     fn list<T: DeserializeOwned>(&self, path: &str, page: u32) -> ApiResult<Listing<T>> {
         let answer = self.request::<Vec<T>>(
-            &format!("{path}?page={page}&per_page=20&order=name&direction=asc"),
+            &format!("{path}?page={page}&per_page={PAGE_SIZE}&order=name&direction=asc"),
             Method::Get,
         )?;
         let info = answer.result_info.ok_or(INVALID)?;
