@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[build-dependencies]
+cc = "1"
+
 [dependencies]
 async-channel = "2"
 gpui = { version = "0.3.0", default-features = false }

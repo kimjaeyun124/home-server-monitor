@@ -41,12 +41,20 @@ elif [ "${HSM_G10_PROFILE_SHA256+set}" = set ] ||
     exit 1
 fi
 
-cargo build --release --locked --target-dir "$base/target"
 mkdir -p "$release"
 stage=$(mktemp -d "$release/.preview.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 app="$stage/Home Server Preview.app"
+unset HSM_G10_HELPER_CDHASH
+if [ "${HSM_G10_PROFILE_SHA256+set}" = set ]; then
+    sh keychain/build.sh "$stage" "$destination" "$identity" "$keychain"
+    helper="$app/Contents/XPCServices/com.homeservermonitor.gpui-preview.keychain.xpc"
+    helper_hash=$(/usr/bin/codesign -dvvv "$helper" 2>&1 | sed -n 's/^CDHash=//p')
+    printf '%s\n' "$helper_hash" | grep -Eq '^[a-f0-9]{40}$' || exit 1
+    export HSM_G10_HELPER_CDHASH="$helper_hash"
+fi
+cargo build --release --locked --target-dir "$base/target"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 644 terminal-licenses.txt "$app/Contents/Resources/terminal-licenses.txt"
 install -m 755 target/release/home-server-preview "$app/Contents/MacOS/home-server-preview"
@@ -84,9 +92,9 @@ if [ "$identity" = - ]; then
     /usr/bin/codesign --verify --strict "$app"
 else
     requirement="identifier \"com.homeservermonitor.gpui-preview\" and certificate leaf = H\"$identity\""
-    /usr/bin/codesign --force --keychain "$keychain" --sign "$identity" \
+    /usr/bin/codesign --force --options runtime --keychain "$keychain" --sign "$identity" \
         --requirements "=designated => $requirement" "$app"
-    /usr/bin/codesign --verify --strict -R "=$requirement" "$app"
+    /usr/bin/codesign --verify --strict --deep -R "=$requirement" "$app"
 fi
 
 # 같은 볼륨에서 한 번에 교체한다. 성공하면 이전 번들이 임시 폴더로 옮겨진다.
