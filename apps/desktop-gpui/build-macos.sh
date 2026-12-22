@@ -16,6 +16,31 @@ if [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$(cd ../.. && pwd -P)" ];
 fi
 destination="$release/Home Server Preview.app"
 
+# 개인용 빌드에서 처음 승인한 인증서와 앱 ID를 계속 사용해야 키체인 승인이 유지된다.
+signing_file="$HOME/Library/Application Support/com.homeservermonitor.gpui-preview/signing-identity"
+keychain="$HOME/Library/Keychains/login.keychain-db"
+identity=-
+if [ -e "$signing_file" ] || [ -L "$signing_file" ]; then
+    [ -f "$signing_file" ] && [ ! -L "$signing_file" ] || {
+        echo '미리보기 서명 설정 파일을 확인하세요.' >&2
+        exit 1
+    }
+    identity=$(cat "$signing_file")
+    if [ "${#identity}" -ne 40 ] || ! printf '%s\n' "$identity" | grep -Eq '^[0-9A-Fa-f]{40}$'; then
+        echo '미리보기 인증서 지문을 확인하세요.' >&2
+        exit 1
+    fi
+    if ! /usr/bin/security find-identity -p codesigning "$keychain" |
+        grep -Fiq "$identity \"Home Server Preview Local Signing\""; then
+        echo '로그인 키체인에서 등록한 Home Server 전용 인증서와 개인 키를 찾을 수 없습니다.' >&2
+        exit 1
+    fi
+elif [ "${HSM_G10_PROFILE_SHA256+set}" = set ] ||
+    { [ -e "$destination" ] && ! /usr/bin/codesign -dv "$destination" 2>&1 | grep -qx 'Signature=adhoc'; }; then
+    echo '전용 서명 설정이 없습니다. README의 Mac 미리보기 서명 절차를 확인하세요.' >&2
+    exit 1
+fi
+
 cargo build --release --locked --target-dir "$base/target"
 mkdir -p "$release"
 stage=$(mktemp -d "$release/.preview.XXXXXXXX")
@@ -53,8 +78,16 @@ else
     install -m 644 icons/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 fi
 plutil -lint "$app/Contents/Info.plist" >&2
-codesign --force --sign - "$app"
-codesign --verify --strict "$app"
+if [ "$identity" = - ]; then
+    # 전용 인증서를 등록하지 않은 Mac의 일반 데모 빌드에만 허용한다.
+    /usr/bin/codesign --force --sign - "$app"
+    /usr/bin/codesign --verify --strict "$app"
+else
+    requirement="identifier \"com.homeservermonitor.gpui-preview\" and certificate leaf = H\"$identity\""
+    /usr/bin/codesign --force --keychain "$keychain" --sign "$identity" \
+        --requirements "=designated => $requirement" "$app"
+    /usr/bin/codesign --verify --strict -R "=$requirement" "$app"
+fi
 
 # 같은 볼륨에서 한 번에 교체한다. 성공하면 이전 번들이 임시 폴더로 옮겨진다.
 xcrun swift - "$app" "$destination" <<'SWIFT'

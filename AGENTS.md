@@ -40,6 +40,7 @@ Codex가 병합한 직후 별도 요청 없이 실행한다. GitHub에서 직접
 - 매번 [개인용 빌드 안내](apps/desktop-gpui/README.md#g10-ubuntu-연결과-관리)에 따라 프로필 ID, 줄바꿈 한 개, 끝의 슬래시를 뺀 HTTPS 주소를 순서대로 이어 붙인 UTF-8 문자열의 SHA-256을 소문자 16진수로 계산한다. 이 값을 해당 빌드 명령의 환경 변수 `HSM_G10_PROFILE_SHA256`에만 지정한다. 값이 없으면 일반 빌드로 덮어쓰지 않는다.
 - 빌드 과정에서는 키체인 토큰을 읽지 않는다. 프로필 ID, 주소, 해시, 토큰은 저장소나 작업 일지, 로그에 남기지 않는다.
 - 이 Mac의 모든 미리보기 빌드는 최초 등록한 `Home Server Preview Local Signing` 전용 인증서와 기존 번들 ID를 유지한다. 인증서가 없거나 서명 검증에 실패하면 기존 앱을 보존하고 중단한다. 임시 서명으로 대체하거나 인증서를 자동으로 재발급하지 않는다.
+- [Mac 미리보기 서명](apps/desktop-gpui/README.md#mac-미리보기-서명)에 따라 로그인 키체인의 전용 인증서와 로컬 설정의 지문을 대조한다. 서명 키와 설정 파일은 저장소에 추가하지 않는다. macOS에서 최초 접근을 요청하면 사용자가 요청자와 항목을 확인한 후 직접 승인하도록 안내한다.
 - `apps/desktop-gpui/build-macos.sh`로 빌드하고 기본 작업 폴더의 `apps/desktop-gpui/target/release/Home Server Preview.app` 한 개만 갱신한다.
 - 커밋별 `releases/gpui-*` 폴더나 다른 위치에 미리보기 `.app`을 복사하지 않는다. 빌드 이력은 커밋과 로컬 일지에 남긴다.
 
