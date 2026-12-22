@@ -1,6 +1,6 @@
-//! 운영 DNS는 대시보드 창에만 귀속된다. 서버 측정 주기나 SSH 세션을 공유하지 않는다.
+//! 대시보드마다 DNS 세션을 만들며 서버 측정 주기나 SSH 세션을 공유하지 않는다.
 use super::*;
-use crate::cloudflare::{Change, Client, Listing, PageInfo, Record, Zone};
+use crate::cloudflare::{Change, Client, Listing, PageInfo, Record, Zone, keychain};
 use crate::lab::Result;
 
 const CLOUD: &str = "M5 18a4 4 0 1 1 .3-8 6.5 6.5 0 0 1 12.5-1 4.6 4.6 0 1 1 .6 9H5 M8 21h8";
@@ -13,6 +13,7 @@ pub(super) struct State {
     zone: Option<Zone>,
     records: Option<Listing<Record>>,
     pub busy: Option<&'static str>,
+    restore_failed: bool,
     error: Option<&'static str>,
     notice: Option<String>,
 }
@@ -37,7 +38,6 @@ impl State {
 }
 
 impl Dashboard {
-    // 한 창에서는 한 요청만 진행한다. 연결이 바뀌면 이전 응답을 표시하지 않는다.
     fn dns_request<T: Send + 'static>(
         &mut self,
         label: &'static str,
@@ -48,24 +48,29 @@ impl Dashboard {
         let Some(client) = self.cloud.client.clone() else {
             return;
         };
+        self.cloud_task(label, move || fetch(&client), done, cx);
+    }
+
+    // 키체인과 API 요청도 한 번에 하나만 진행하고, 이전 세션의 응답은 버린다.
+    fn cloud_task<T: Send + 'static>(
+        &mut self,
+        label: &'static str,
+        fetch: impl FnOnce() -> Result<T> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<T>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if self.cloud.busy.is_some() {
             return;
         }
-        let session = client.clone();
+        let session = self.cloud.client.clone();
         self.cloud.busy = Some(label);
         self.cloud.error = None;
         cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { fetch(&client) });
+        let task = cx.background_executor().spawn(async move { fetch() });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |this, cx| {
-                if !this
-                    .cloud
-                    .client
-                    .as_ref()
-                    .is_some_and(|c| Arc::ptr_eq(c, &session))
+                if this.cloud.client.as_ref().map(Arc::as_ptr) != session.as_ref().map(Arc::as_ptr)
                 {
                     return;
                 }
@@ -77,12 +82,79 @@ impl Dashboard {
         .detach();
     }
 
-    pub(super) fn cloud_connect(&mut self, client: Client, cx: &mut Context<Self>) {
-        self.cloud = State {
-            client: Some(Arc::new(client)),
-            ..Default::default()
-        };
-        self.cloud_zones(1, cx);
+    pub(super) fn cloud_restore(&mut self, cx: &mut Context<Self>) {
+        if !keychain::available() || self.cloud.client.is_some() {
+            return;
+        }
+        self.cloud_task(
+            "자동 연결 중",
+            keychain::load,
+            |this, result, cx| match result {
+                Ok(None) => this.cloud = State::default(),
+                Ok(Some(client)) => this.cloud_connect(client, false, cx),
+                Err(msg) => {
+                    this.cloud.restore_failed = true;
+                    this.cloud.error = Some(msg);
+                }
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn cloud_connect(&mut self, client: Client, save: bool, cx: &mut Context<Self>) {
+        self.cloud.notice = None;
+        self.cloud_task(
+            "도메인 조회 중",
+            move || client.zones(1).map(|zones| (client, zones)),
+            move |this, result, cx| {
+                let (client, zones) = match result {
+                    Ok(pair) => pair,
+                    Err(msg) => {
+                        this.cloud.restore_failed |= !save;
+                        this.cloud.error = Some(msg);
+                        return;
+                    }
+                };
+                let client = Arc::new(client);
+                let connected = State {
+                    client: Some(client.clone()),
+                    zones: Some(zones),
+                    ..Default::default()
+                };
+                if !save || !keychain::available() {
+                    this.cloud = connected;
+                    return;
+                }
+                // 유효한 새 토큰이고 요청한 창이 아직 열려 있을 때만 이전 항목을 교체한다.
+                this.cloud_task(
+                    "키체인에 저장 중",
+                    move || keychain::save(&client),
+                    move |this, result, _| match result {
+                        Ok(()) => this.cloud = connected,
+                        Err(msg) => this.cloud.error = Some(msg),
+                    },
+                    cx,
+                );
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn cloud_disconnect(&mut self, cx: &mut Context<Self>) {
+        if !keychain::available() {
+            self.cloud = State::default();
+            return;
+        }
+        self.cloud.notice = None;
+        self.cloud_task(
+            "연결 해제 중",
+            keychain::forget,
+            |this, result, _| match result {
+                Ok(()) => this.cloud = State::default(),
+                Err(msg) => this.cloud.error = Some(msg),
+            },
+            cx,
+        );
     }
 
     fn cloud_zones(&mut self, page: u32, cx: &mut Context<Self>) {
@@ -97,12 +169,7 @@ impl Dashboard {
             move |c| c.zones(page),
             |this, result, _| match result {
                 Ok(zones) => this.cloud.zones = Some(zones),
-                Err(msg) => {
-                    if this.cloud.zones.is_none() {
-                        this.cloud.client = None;
-                    }
-                    this.cloud.error = Some(msg);
-                }
+                Err(msg) => this.cloud.error = Some(msg),
             },
             cx,
         );
@@ -171,8 +238,10 @@ impl Dashboard {
         let connected = state.zones.is_some();
         let status = if let Some(busy) = state.busy {
             busy
+        } else if state.restore_failed {
+            "자동 연결 실패"
         } else if !connected {
-            "API 토큰으로 도메인과 DNS 레코드를 관리합니다."
+            "API 토큰으로 도메인과 레코드를 관리합니다."
         } else if state.writable() {
             "실제 계정  ·  편집 허용"
         } else {
@@ -198,27 +267,43 @@ impl Dashboard {
                             .min_w_0()
                             .gap(px(3.))
                             .child(bold("Cloudflare", 15.))
-                            .child(label(status, 12., if connected { GREEN } else { MUTED })),
+                            .child(label(status, 12., if connected { GREEN } else { MUTED }))
+                            .when(connected && keychain::available(), |v| {
+                                v.child(label("키체인에 저장됨", 11., MUTED))
+                            }),
                     )
                     .child(
                         button("cf-console", "관리 콘솔 ↗", false)
                             .on_click(|_, _, cx| cx.open_url(CF_CONSOLE)),
                     )
                     .when(state.busy.is_none(), |r| {
-                        if connected {
+                        let title = if connected {
+                            "연결 설정"
+                        } else if state.restore_failed {
+                            "토큰 변경"
+                        } else {
+                            "Cloudflare 연결"
+                        };
+                        r.when(state.restore_failed, |r| {
+                            r.child(
+                                button("cf-retry", "다시 연결", true)
+                                    .on_click(cx.listener(|this, _, _, cx| this.cloud_restore(cx))),
+                            )
+                        })
+                        .child(
+                            button("cf-connect", title, !connected && !state.restore_failed)
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.prompt(Action::CloudConnect, w, cx)
+                                })),
+                        )
+                        .when(connected || state.restore_failed, |r| {
                             r.child(self.act(
                                 "cf-disconnect",
                                 "연결 해제",
                                 Action::CloudDisconnect,
                                 cx,
                             ))
-                        } else {
-                            r.child(button("cf-connect", "Cloudflare 연결", true).on_click(
-                                cx.listener(|this, _, w, cx| {
-                                    this.prompt(Action::CloudConnect, w, cx)
-                                }),
-                            ))
-                        }
+                        })
                     }),
             )
             .when_some(state.notice.as_ref(), |v, msg| {
