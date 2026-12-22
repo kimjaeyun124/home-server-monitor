@@ -7,6 +7,9 @@ use ureq::{
     tls::{RootCerts, TlsConfig, TlsProvider},
 };
 
+#[path = "cloudflare_keychain.rs"]
+pub mod keychain;
+
 const API: &str = "https://api.cloudflare.com/client/v4";
 const INVALID: &str = "Cloudflare 응답을 확인할 수 없습니다. 목록을 새로고침하세요.";
 const UNCERTAIN: &str = "변경 결과가 불확실합니다. 다시 제출하기 전에 목록을 새로고침하세요.";
@@ -204,6 +207,7 @@ enum Method<'a> {
     Delete,
 }
 
+#[derive(Clone)]
 pub struct Client {
     agent: ureq::Agent,
     authorization: HeaderValue,
@@ -212,6 +216,9 @@ pub struct Client {
 
 impl Client {
     pub fn new(token: &str, writable: bool) -> Result<Self> {
+        if token.len() > keychain::LIMIT {
+            return Err("Cloudflare API 토큰이 너무 깁니다.");
+        }
         if token.is_empty() || !token.bytes().all(|c| c.is_ascii_graphic()) {
             return Err("Cloudflare API 토큰을 공백 없이 입력하세요.");
         }

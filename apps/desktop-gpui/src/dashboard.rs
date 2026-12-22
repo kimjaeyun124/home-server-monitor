@@ -224,7 +224,7 @@ impl Dashboard {
             .parent
             .unwrap_or(if active.kind == PVE { active.id } else { 3 });
         let guest = active.parent.map(|_| active.id);
-        Self {
+        let mut dashboard = Self {
             monitor,
             app_icon: Arc::new(Image::from_bytes(
                 ImageFormat::Svg,
@@ -262,7 +262,9 @@ impl Dashboard {
             deployment: Default::default(),
             projects: Default::default(),
             files: storage_files::State::new(cx),
-        }
+        };
+        dashboard.cloud_restore(cx);
+        dashboard
     }
 
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {

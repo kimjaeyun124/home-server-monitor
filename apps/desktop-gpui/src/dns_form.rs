@@ -34,21 +34,44 @@ impl Dashboard {
     pub(super) fn prepare_cloud_form(&self, d: &mut Dialog, action: Action, cx: &mut App) -> bool {
         match action {
             Action::CloudConnect => {
-                if self.cloud.client.is_some() {
+                if self.cloud.busy.is_some() {
                     return false;
                 }
-                d.title = "실제 Cloudflare 계정 연결".into();
-                d.note = "관리할 도메인에만 Zone 읽기와 DNS 읽기 또는 편집 권한을 부여하세요. 토큰은 이 창에서만 사용합니다.".into();
-                d.fields
-                    .push(("API 토큰", Input::secret(cx, "Cloudflare API 토큰")));
-                d.choice("앱에서 허용할 작업", &["조회만", "편집 허용"], "조회만");
+                let current = self.cloud.client.as_ref();
+                d.title = if current.is_some() {
+                    "Cloudflare 연결 설정"
+                } else {
+                    "Cloudflare 계정 연결"
+                }
+                .into();
+                d.note = if cf::keychain::available() {
+                    "도메인 조회에 성공하면 이 Mac의 키체인에 토큰과 선택한 권한을 저장하고 다음 실행부터 자동으로 연결합니다."
+                } else {
+                    "이 빌드에서는 토큰을 이 창에서만 사용합니다."
+                }.into();
+                let hint = if current.is_some() {
+                    "변경할 때만 새 토큰 입력"
+                } else {
+                    "Cloudflare API 토큰"
+                };
+                d.fields.push(("API 토큰", Input::secret(cx, hint)));
+                let permission = if current.is_some_and(|c| c.writable) {
+                    "편집 허용"
+                } else {
+                    "조회만"
+                };
+                d.choice("앱에서 허용할 작업", &["조회만", "편집 허용"], permission);
             }
             Action::CloudDisconnect => {
                 if self.cloud.busy.is_some() {
                     return false;
                 }
                 d.title = "Cloudflare 연결을 해제할까요?".into();
-                d.note = "이 창에서 토큰과 조회 결과를 지웁니다. Cloudflare의 토큰과 DNS 레코드는 유지됩니다.".into();
+                d.note = if cf::keychain::available() {
+                    "이 Mac의 키체인에서 토큰을 삭제하고 자동 연결을 끕니다. Cloudflare에서 발급한 토큰과 DNS 레코드는 유지됩니다."
+                } else {
+                    "이 창에서 토큰과 조회 결과를 지웁니다. Cloudflare의 토큰과 DNS 레코드는 유지됩니다."
+                }.into();
             }
             Action::CloudDetails(record) => {
                 d.title = "DNS 레코드 상세".into();
@@ -125,12 +148,24 @@ impl Dashboard {
         }
         let value = |i: usize| d.fields[i].1.read(cx).text.as_str();
         match &d.action {
-            Action::CloudConnect if self.cloud.client.is_none() => {
-                let client = cf::Client::new(value(0).trim(), d.chosen(0) == "편집 허용")?;
+            Action::CloudConnect => {
+                let writable = d.chosen(0) == "편집 허용";
+                let token = value(0).trim();
+                let client = match &self.cloud.client {
+                    Some(current) if token.is_empty() => {
+                        if current.writable == writable {
+                            return Ok(None);
+                        }
+                        let mut client = current.as_ref().clone();
+                        client.writable = writable;
+                        client
+                    }
+                    _ => cf::Client::new(token, writable)?,
+                };
                 d.fields[0].1.update(cx, |f, c| f.set(String::new(), c));
-                self.cloud_connect(client, cx);
+                self.cloud_connect(client, true, cx);
             }
-            Action::CloudDisconnect => self.cloud = Default::default(),
+            Action::CloudDisconnect => self.cloud_disconnect(cx),
             Action::CloudEdit(zone, old) => {
                 if !self.cloud.can_edit(zone, old.as_deref()) {
                     return Err("도메인과 레코드를 다시 선택하세요.");

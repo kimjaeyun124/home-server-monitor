@@ -46,13 +46,20 @@ stage=$(mktemp -d "$release/.preview.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 app="$stage/Home Server Preview.app"
-unset HSM_G10_HELPER_CDHASH
+unset HSM_G10_HELPER_CDHASH HSM_CF_HELPER_CDHASH
 if [ "${HSM_G10_PROFILE_SHA256+set}" = set ]; then
     sh keychain/build.sh "$stage" "$destination" "$identity" "$keychain"
     helper="$app/Contents/XPCServices/com.homeservermonitor.gpui-preview.keychain.xpc"
     helper_hash=$(/usr/bin/codesign -dvvv "$helper" 2>&1 | sed -n 's/^CDHash=//p')
     printf '%s\n' "$helper_hash" | grep -Eq '^[a-f0-9]{40}$' || exit 1
     export HSM_G10_HELPER_CDHASH="$helper_hash"
+fi
+if [ "$identity" != - ]; then
+    sh keychain/build-cloudflare.sh "$stage" "$destination" "$identity" "$keychain"
+    helper="$app/Contents/XPCServices/com.homeservermonitor.gpui-preview.cloudflare.xpc"
+    helper_hash=$(/usr/bin/codesign -dvvv "$helper" 2>&1 | sed -n 's/^CDHash=//p')
+    printf '%s\n' "$helper_hash" | grep -Eq '^[a-f0-9]{40}$' || exit 1
+    export HSM_CF_HELPER_CDHASH="$helper_hash"
 fi
 cargo build --release --locked --target-dir "$base/target"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
