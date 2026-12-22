@@ -868,6 +868,20 @@ mod tests {
     }
 
     #[test]
+    fn first_measurement_clears_the_startup_hint_for_future_outages() {
+        let mut live = Live {
+            tailscale_hint: Some("Tailscale 로그인 필요"),
+            ..Live::default()
+        };
+        live.accept(Err(Failure::Offline));
+        assert!(live.tailscale_hint.is_some());
+        live.accept(parse(snapshot(1)));
+        assert!(live.latest.is_some());
+        live.accept(Err(Failure::Offline));
+        assert!(live.tailscale_hint.is_none());
+    }
+
+    #[test]
     fn limited_live_history_is_cleared_on_errors_and_cannot_cross_sessions() {
         let mut live = Live::default();
         let previous = Arc::downgrade(&live.session);
