@@ -1,4 +1,4 @@
-//! 사용자가 입력한 대화만 전송한다. 서버, 컨테이너, 터미널 엔티티에는 접근하지 않는다.
+//! 사용자가 확인한 대화만 전송한다. 서버, 컨테이너, 터미널 엔티티에는 접근하지 않는다.
 use crate::lab::Result;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -23,6 +23,20 @@ pub struct Connection {
 pub type Exchange = (String, String);
 
 impl Connection {
+    // 일반 API 주소 입력으로는 로컬 실행 경로를 선택할 수 없다.
+    pub fn codex() -> Self {
+        Self {
+            url: Url::parse("stdio://").expect("App Server stdio URL"),
+            model: String::new(),
+            format: "Codex App Server",
+            key: String::new(),
+        }
+    }
+
+    pub fn is_codex(&self) -> bool {
+        self.url.scheme() == "stdio"
+    }
+
     pub fn new(address: &str, model: &str, format: &'static str, key: &str) -> Result<Self> {
         let url = Url::parse(address).map_err(|_| "전체 API 주소를 입력하세요.")?;
         let local = match url.host() {
@@ -69,7 +83,11 @@ impl Connection {
         self.url.as_str()
     }
     pub fn host(&self) -> &str {
-        self.url.host_str().unwrap_or_default()
+        if self.is_codex() {
+            "이 Mac의 Codex CLI"
+        } else {
+            self.url.host_str().unwrap_or_default()
+        }
     }
 
     fn payload(&self, history: &[Exchange], question: &str) -> Value {
@@ -134,6 +152,9 @@ impl Connection {
     }
 
     pub fn send(&self, history: &[Exchange], question: &str) -> Result<String> {
+        if self.is_codex() {
+            return crate::codex::send(history, question);
+        }
         // 주소가 바뀔 때 인증 헤더와 대화가 다른 호스트로 전달되지 않게 한다.
         let client: ureq::Agent = ureq::Agent::config_builder()
             .tls_config(

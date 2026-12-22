@@ -249,6 +249,29 @@ impl Pane {
         })
     }
 
+    // 분석은 이미 그려진 텍스트만 읽는다. PTY 입력과 스크롤 위치는 바꾸지 않는다.
+    pub(super) fn analysis_text(&self) -> (&'static str, String) {
+        let mut engine = self.engine.borrow_mut();
+        if let Some(text) = engine
+            .selected_text()
+            .filter(|text| !text.trim().is_empty())
+        {
+            return ("선택 영역", text);
+        }
+        let snapshot = engine.render_snapshot(RenderSnapshotRequest::default());
+        let mut text = String::new();
+        for row in snapshot.rows.iter() {
+            for run in row.runs.iter() {
+                text.push_str(&run.text);
+            }
+            if !row.wrapped {
+                text.truncate(text.trim_end_matches(' ').len());
+                text.push('\n');
+            }
+        }
+        ("화면 출력", text)
+    }
+
     pub fn active(&self) -> bool {
         self.ready || self.retry.is_some() || self.status == "연결 중"
     }

@@ -1,4 +1,5 @@
 //! 실제 SSH 세션을 데모 셸·키체인 조회와 분리하고 대시보드 창의 수명에 묶는다.
+use super::codex_panel::Prompt;
 use super::ssh_pane::Pane;
 use super::*;
 use crate::ssh::{self, Container, Target};
@@ -31,6 +32,7 @@ pub(super) struct Workspace {
 
 struct Exit;
 impl EventEmitter<Exit> for Workspace {}
+impl EventEmitter<Prompt> for Workspace {}
 
 impl Dashboard {
     pub(super) fn live_ssh(
@@ -110,6 +112,10 @@ impl Dashboard {
             };
             w.focus(&focus, cx);
             cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(&space, w, |this, _, prompt: &Prompt, w, cx| {
+            this.open_codex(Some(prompt.clone()), w, cx);
         })
         .detach();
         self.ssh = Some(space);
@@ -265,6 +271,14 @@ impl Workspace {
         self.select(next, w, cx);
     }
 
+    fn ask_shell(&self, command: bool, cx: &mut Context<Self>) {
+        if !self.tree.open
+            && let Some(tab) = self.active.and_then(|i| self.tabs.get(i))
+        {
+            cx.emit(Prompt::terminal(tab.read(cx), command));
+        }
+    }
+
     fn shortcuts(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let m = k.modifiers;
@@ -274,6 +288,7 @@ impl Workspace {
             self.select(Some(self.active.map_or(0, |i| (i + step) % n)), w, cx);
         } else if m.platform && !m.alt && !m.control {
             match k.key.as_str() {
+                "i" if !e.is_held => self.ask_shell(!m.shift, cx),
                 "t" if !m.shift && !e.is_held => self.open_tab(Target::Host, None, w, cx),
                 "d" if !e.is_held => self.split_shell(m.shift, w, cx),
                 digit if !m.shift && matches!(digit.as_bytes(), [b'1'..=b'8']) => {
@@ -546,6 +561,14 @@ impl Workspace {
                                 .flex_shrink_0(),
                             )
                             .child(label(title, 12., colors.text).truncate().min_w_0().flex_1())
+                            .child(
+                                action(colors, ("log-analysis", slot), "로그 분석", false)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(pane) = &this.logs[slot] {
+                                            cx.emit(Prompt::terminal(pane.read(cx), false));
+                                        }
+                                    })),
+                            )
                             .when(c.running() && !self.no_shell(&c, cx), |r| {
                                 r.child(
                                     action(colors, ("shell-from-log", slot), "셸 열기", true)
@@ -806,6 +829,17 @@ impl Render for Workspace {
                             ),
                     )
                     .child(tabs)
+                    .when(self.active.is_some() && !self.tree.open, |r| {
+                        r.child(
+                            action(colors, "suggest-command", "명령어 제안", false)
+                                .on_click(cx.listener(|this, _, _, cx| this.ask_shell(true, cx))),
+                        )
+                        .child(
+                            action(colors, "explain-error", "오류 설명", false)
+                                .ml(px(4.))
+                                .on_click(cx.listener(|this, _, _, cx| this.ask_shell(false, cx))),
+                        )
+                    })
                     .child(
                         action(colors, "new-host-tab", "＋  ⌘T", false)
                             .mx(px(8.))

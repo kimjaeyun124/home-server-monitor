@@ -1,6 +1,7 @@
 mod chart;
 mod chat_api;
 mod cloudflare;
+mod codex;
 mod dashboard;
 mod deploy;
 mod deploy_client;

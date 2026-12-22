@@ -95,13 +95,20 @@ impl Dashboard {
             );
         } else if self.page == Page::Chat {
             content = content
-                .child(row().gap(px(10.)).child(bold("AI", 21.)).when(
-                    self.chat.connection().is_some(),
-                    |r| {
-                        r.child(label("이 창에서만 대화가 유지됩니다.", 12., MUTED))
+                .child(
+                    row()
+                        .gap(px(10.))
+                        .child(bold("AI", 21.))
+                        .child(self.codex_button(cx))
+                        .when(self.chat.connection().is_some(), |r| {
+                            r.child(label(
+                                "추가한 봇의 대화는 이 창에서만 유지됩니다.",
+                                12.,
+                                MUTED,
+                            ))
                             .child(self.add_ai_button(cx).ml_auto())
-                    },
-                ))
+                        }),
+                )
                 .child(self.chat_panel(cx));
         } else {
             let title = match self.page {
@@ -145,6 +152,9 @@ impl Dashboard {
                             MUTED,
                         )),
                 )
+                .when(self.page == Page::Overview && live.latest.is_some(), |r| {
+                    r.child(self.analysis_button(cx))
+                })
                 .child(
                     button(
                         "live-pause",
