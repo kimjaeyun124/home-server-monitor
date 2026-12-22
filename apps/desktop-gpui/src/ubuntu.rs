@@ -628,12 +628,32 @@ pub struct Live {
     control_sample: Option<OffsetDateTime>,
     pub latest: Option<Snapshot>,
     pub tailscale_hint: Option<&'static str>,
+    pub tailscale_recovery: crate::tailscale::Recovery,
     pub error: Option<Failure>,
     pub events: VecDeque<(OffsetDateTime, String)>,
     history: VecDeque<[Option<f32>; 3]>,
 }
 
 impl Live {
+    pub fn recovery_due(&self, personal: bool, now: std::time::Instant) -> Option<Weak<()>> {
+        if personal && matches!(self.error, Some(Failure::Offline | Failure::Interrupted)) {
+            return self.tailscale_recovery.due(now);
+        }
+        None
+    }
+
+    pub fn note_tailscale(&mut self, vpn: crate::tailscale::Startup, initial: bool) {
+        use crate::tailscale::Startup;
+        if !initial || vpn != Startup::Running {
+            self.tailscale_recovery.checked(std::time::Instant::now());
+        }
+        let hint = vpn.hint();
+        if initial || vpn == Startup::Started || hint.is_some() && hint != self.tailscale_hint {
+            self.record(vpn.message().into());
+        }
+        self.tailscale_hint = hint;
+    }
+
     pub fn control_blocker(&self) -> Option<&'static str> {
         if self.control_running {
             return Some("G10에서 Docker 작업을 처리하고 있습니다.");
@@ -700,6 +720,7 @@ impl Live {
             Ok(s) => {
                 self.tailscale_hint = None;
                 if self.latest.is_none() {
+                    self.tailscale_recovery = Default::default();
                     eprintln!("G10 · Ubuntu 실측 연결됨");
                     self.record("G10 실시간 조회 연결됨".into());
                 } else if let Some(previous) = &self.latest
