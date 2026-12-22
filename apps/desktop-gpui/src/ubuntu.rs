@@ -7,6 +7,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
+    ffi::{CString, c_char},
     fs,
     sync::{Arc, Weak},
     time::Duration,
@@ -18,6 +19,16 @@ use url::Url;
 const SERVICE: &str = "com.homeservermonitor.desktop";
 pub const INTERVAL: u64 = 5;
 const PROFILE_PIN: Option<&str> = option_env!("HSM_G10_PROFILE_SHA256");
+
+unsafe extern "C" {
+    fn hsm_read_g10(
+        requirement: *const c_char,
+        account: *const c_char,
+        origin: *const c_char,
+        output: *mut u8,
+        capacity: usize,
+    ) -> usize;
+}
 
 #[derive(Clone, PartialEq)]
 pub struct Profile {
@@ -420,6 +431,9 @@ impl Failure {
     pub fn message(self) -> &'static str {
         match self {
             Self::Profile => "G10 등록 정보가 변경되었습니다. 기존 앱의 활성 서버를 확인하세요.",
+            Self::Keychain if Profile::auto_connect() => {
+                "Home Server Keychain Helper의 키체인 접근 권한과 G10 토큰을 확인한 뒤 다시 연결하세요."
+            }
             Self::Keychain => "키체인 열기 실패 · G10 토큰과 접근 허용 여부를 확인하세요.",
             Self::Auth => "인증 거부 · 기존 앱에서 G10 토큰을 확인하세요.",
             Self::Offline => "G10에 연결할 수 없습니다. Tailscale과 서버 상태를 확인하세요.",
@@ -445,21 +459,60 @@ pub struct Client {
     auth: ureq::http::HeaderValue,
 }
 
+fn authorization(profile: &Profile) -> Result<ureq::http::HeaderValue, Failure> {
+    let mut bytes = b"Bearer ".to_vec();
+    let offset = bytes.len();
+    if Profile::auto_connect() {
+        // 개인용 앱은 빌드 때 서명을 검증한 보조 프로그램의 응답만 사용한다.
+        // 오류가 나도 메인 앱에서 키체인 접근을 다시 요청하지 않는다.
+        let hash = option_env!("HSM_G10_HELPER_CDHASH").ok_or(Failure::Keychain)?;
+        if hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Failure::Keychain);
+        }
+        let requirement =
+            CString::new(format!("cdhash H\"{hash}\"")).map_err(|_| Failure::Keychain)?;
+        let id = CString::new(profile.id.as_str()).map_err(|_| Failure::Profile)?;
+        let origin = CString::new(profile.origin.as_str()).map_err(|_| Failure::Profile)?;
+        bytes.resize(offset + 8192, 0);
+        let output = &mut bytes[offset..];
+        // SAFETY: 문자열과 버퍼는 호출 동안 유효하며 응답은 용량 안에서 동기 복사된다.
+        let count = unsafe {
+            hsm_read_g10(
+                requirement.as_ptr(),
+                id.as_ptr(),
+                origin.as_ptr(),
+                output.as_mut_ptr(),
+                output.len(),
+            )
+        };
+        bytes.truncate(offset + count);
+    } else {
+        let login = SecKeychain::default_for_domain(SecPreferencesDomain::User)
+            .map_err(|_| Failure::Keychain)?;
+        let (key, _) = find_generic_password(Some(&[login]), SERVICE, &profile.id)
+            .map_err(|_| Failure::Keychain)?;
+        bytes.extend_from_slice(&key);
+    }
+    let result = if bytes.len() > offset && bytes[offset..].iter().all(u8::is_ascii_graphic) {
+        ureq::http::HeaderValue::from_bytes(&bytes).map_err(|_| Failure::Keychain)
+    } else {
+        Err(Failure::Keychain)
+    };
+    bytes.fill(0);
+    let mut auth = result?;
+    auth.set_sensitive(true);
+    Ok(auth)
+}
+
 impl Client {
     pub fn open(profile: Profile) -> Result<Self, Failure> {
         if Profile::load().as_ref() != Some(&profile) {
             return Err(Failure::Profile);
         }
-        let login = SecKeychain::default_for_domain(SecPreferencesDomain::User)
-            .map_err(|_| Failure::Keychain)?;
-        let (key, _) = find_generic_password(Some(&[login]), SERVICE, &profile.id)
-            .map_err(|_| Failure::Keychain)?;
-        if key.is_empty() || !key.iter().all(u8::is_ascii_graphic) {
-            return Err(Failure::Keychain);
+        let auth = authorization(&profile)?;
+        if Profile::load().as_ref() != Some(&profile) {
+            return Err(Failure::Profile);
         }
-        let mut auth = ureq::http::HeaderValue::from_bytes(&[b"Bearer ".as_slice(), &key].concat())
-            .map_err(|_| Failure::Keychain)?;
-        auth.set_sensitive(true);
         let agent = ureq::Agent::config_builder()
             .tls_config(
                 TlsConfig::builder()

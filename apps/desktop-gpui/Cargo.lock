@@ -2111,6 +2111,7 @@ name = "home-server-preview"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "cc",
  "gpui",
  "gpui_platform",
  "kerminal-domain",
