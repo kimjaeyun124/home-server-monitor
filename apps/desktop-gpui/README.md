@@ -7,9 +7,10 @@ macOS에서 Rust와 GPUI로 대시보드와 메뉴 막대의 동작을 시험하
 Mac에서 Rust 1.98 이상과 Xcode 도구를 준비한 뒤 저장소 루트에서 실행합니다. 첫 빌드에는 GitHub에서 Kerminal 소스를 가져올 수 있는 네트워크 연결이 필요합니다.
 
 ```sh
-./apps/desktop-gpui/build-macos.sh
-open "apps/desktop-gpui/target/release/Home Server Preview.app"
+app=$(./apps/desktop-gpui/build-macos.sh) && open "$app"
 ```
+
+빌드만 하려면 `./apps/desktop-gpui/build-macos.sh`를 실행하세요. 별도 Git worktree에서 빌드해도 기본 작업 폴더의 `apps/desktop-gpui/target/release/Home Server Preview.app` 한 개를 갱신합니다. 새 앱의 서명 검증이 끝나면 기존 앱을 교체하고 최종 경로를 출력합니다. 빌드나 서명에 실패하면 기존 앱이 유지됩니다. 실행 중인 미리보기는 자동으로 종료되지 않으므로 새 버전을 사용하려면 작업을 저장하고 앱을 종료한 뒤 다시 여세요.
 
 빌드 스크립트는 잠금 파일에 지정된 의존성을 사용하고, 미리보기 전용 아이콘을 복사한 뒤 로컬 실행용으로 서명합니다. 앱 식별자는 `com.homeservermonitor.gpui-preview`입니다. 배포용 인증서 서명 및 공증은 포함하지 않습니다. 실행할 때 GPUI가 Metal 셰이더를 컴파일하므로 첫 창이 열릴 때 시간이 걸릴 수 있습니다. `gpui_platform`의 `font-kit` 기능은 macOS에서 한글과 숫자를 표시하는 데 필요합니다.
 
