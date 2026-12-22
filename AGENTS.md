@@ -30,6 +30,9 @@ Codex가 병합한 직후 별도 요청 없이 실행한다. GitHub에서 직접
 ## Mac 미리보기 빌드
 
 - 이 Mac에서 미리보기를 빌드할 때마다 **G10 자동 연결용 개인 빌드**를 기본으로 한다. 빌드와 확인은 로컬에서 진행하며 GitHub Actions를 추가하거나 실행하지 않는다.
+- 빌드 전에 Home Server Monitor의 활성 프로필이 기존에 승인한 G10인지 `apps/desktop-gpui/src/ubuntu.rs`의 `Profile::parse` 조건과 대조한다. 프로필 ID와 HTTPS 주소가 승인된 대상과 일치하는지 확인할 수 없으면 빌드를 중단하고 기존 앱을 보존한다.
+- 매번 [개인용 빌드 안내](apps/desktop-gpui/README.md#g10-ubuntu-연결과-관리)에 따라 프로필 ID, 줄바꿈 한 개, 끝의 슬래시를 뺀 HTTPS 주소를 순서대로 이어 붙인 UTF-8 문자열의 SHA-256을 소문자 16진수로 계산한다. 이 값을 해당 빌드 명령의 환경 변수 `HSM_G10_PROFILE_SHA256`에만 지정한다. 값이 없으면 일반 빌드로 덮어쓰지 않는다.
+- 빌드 과정에서는 키체인 토큰을 읽지 않는다. 프로필 ID, 주소, 해시, 토큰은 저장소나 작업 일지, 로그에 남기지 않는다. 실행까지 요청받으면 앱이 기존 키체인으로 G10에 자동 연결되는지 대시보드의 연결 상태와 최신 측정 시각으로 확인한다.
 - `apps/desktop-gpui/build-macos.sh`로 빌드하고 기본 작업 폴더의 `apps/desktop-gpui/target/release/Home Server Preview.app` 한 개만 갱신한다. 실행을 요청받으면 스크립트가 출력한 최종 경로를 사용한다.
 - 커밋별 `releases/gpui-*` 폴더나 다른 위치에 미리보기 `.app`을 복사하지 않는다. 빌드 이력은 커밋과 로컬 일지에 남긴다. 실행 중인 앱은 빌드만으로 종료하거나 재실행하지 않는다.
 
