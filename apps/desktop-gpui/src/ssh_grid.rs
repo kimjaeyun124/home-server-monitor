@@ -14,6 +14,7 @@ fn color(c: TerminalRgb) -> u32 {
 impl Pane {
     pub(super) fn paint(&self, b: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
         let log = self.target.read_only();
+        let colors = terminal_theme::colors(w, cx);
         let (cw, ch, font) = metrics(log);
         let cols = (f32::from(b.size.width) / cw).clamp(8., 500.) as u16;
         let rows = (f32::from(b.size.height) / ch).clamp(2., 200.) as u16;
@@ -125,7 +126,7 @@ impl Pane {
                     };
                     w.paint_quad(fill(
                         rect(l, y, r.saturating_sub(l)),
-                        rgb(0x77adff).alpha(0.35),
+                        rgb(colors.selection).alpha(0.35),
                     ));
                 }
             }
@@ -135,9 +136,9 @@ impl Pane {
             let alpha = if self.focus.is_focused(w) { 0.65 } else { 0.22 };
             w.paint_quad(fill(
                 rect(cur.column, cur.row, 1),
-                rgb(0x9ccaff).alpha(alpha),
+                rgb(colors.cursor).alpha(alpha),
             ));
-            text(&self.marked, cur.column, cur.row, 0xf8fafc, true, w, cx);
+            text(&self.marked, cur.column, cur.row, colors.text, true, w, cx);
         }
     }
 }

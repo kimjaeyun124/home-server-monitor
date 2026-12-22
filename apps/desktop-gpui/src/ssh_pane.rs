@@ -7,8 +7,7 @@ use gpui::{
 };
 use kerminal_domain::{identity::SessionId, sessions::TerminalSize};
 use kerminal_terminal::{
-    RenderSnapshotRequest, TerminalEngine, TerminalLimits, TerminalPalette, TerminalRgb,
-    TerminalSelection,
+    RenderSnapshotRequest, TerminalEngine, TerminalLimits, TerminalRgb, TerminalSelection,
     input::{
         InputModifiers, KeyPhase, TerminalInputEvent as InputEvent, TerminalKey as Key,
         TerminalKeyEvent, encode_input,
@@ -32,6 +31,7 @@ pub(super) struct Pane {
     pub target: Target,
     pub focus: FocusHandle,
     engine: RefCell<TerminalEngine>,
+    dark: bool,
     pty: Option<Transport>,
     ready: bool,
     pub no_shell: bool,
@@ -59,11 +59,7 @@ pub(super) fn new_engine(log: bool) -> TerminalEngine {
         limits,
     )
     .expect("기본 터미널 크기");
-    engine.set_palette(TerminalPalette::with_defaults(
-        TerminalRgb::new(219, 226, 238),
-        TerminalRgb::new(17, 20, 26),
-        TerminalRgb::new(142, 198, 255),
-    ));
+    engine.set_palette(terminal_theme::LIGHT.terminal(log));
     engine
 }
 
@@ -72,6 +68,7 @@ impl Pane {
         cx.new(|cx: &mut Context<Self>| {
             let mut pane = Self {
                 engine: RefCell::new(new_engine(target.read_only())),
+                dark: false,
                 focus: cx.focus_handle(),
                 target: target.clone(),
                 pty: None,
@@ -313,13 +310,18 @@ impl Pane {
 }
 
 impl Render for Pane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         let log = self.target.read_only();
+        let colors = terminal_theme::colors(w, cx);
+        if self.dark != colors.dark {
+            self.engine.get_mut().set_palette(colors.terminal(log));
+            self.dark = colors.dark;
+        }
         col()
             .size_full()
             .min_w_0()
-            .bg(rgb(if log { 0x15191f } else { 0x11141a }))
+            .bg(rgb(if log { colors.panel } else { colors.surface }))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .when(self.no_shell, |r| {
@@ -330,12 +332,12 @@ impl Render for Pane {
                         .child(label(
                             "이 컨테이너에서 sh를 찾을 수 없습니다.",
                             15.,
-                            0xffc38c,
+                            colors.warning,
                         ))
                         .child(label(
                             "Docker 목록에서 위 로그 또는 아래 로그를 선택해 출력을 확인하세요.",
                             13.,
-                            0xb2c0d4,
+                            colors.muted,
                         )),
                 )
             })
@@ -406,12 +408,16 @@ impl Render for Pane {
                     .gap(px(7.))
                     .flex_shrink_0()
                     .border_t_1()
-                    .border_color(rgb(0x303640))
-                    .child(dot(if self.ready { 0x60d5a3 } else { 0x98a5b7 }))
-                    .child(label(self.warning.unwrap_or(self.status), 11., 0xb2c0d4).truncate())
+                    .border_color(rgb(colors.rule))
+                    .child(dot(if self.ready {
+                        colors.success
+                    } else {
+                        colors.muted
+                    }))
+                    .child(label(self.warning.unwrap_or(self.status), 11., colors.muted).truncate())
                     .when(!log, |r| {
                         r.child(
-                            label("Kerminal  ·  G10", 11., 0x899bb2)
+                            label("Kerminal  ·  G10", 11., colors.muted)
                                 .ml_auto()
                                 .flex_shrink_0(),
                         )

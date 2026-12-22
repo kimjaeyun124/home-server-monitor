@@ -294,7 +294,7 @@ impl Render for Input {
                         let color = if empty {
                             0x8491a5
                         } else if field.terminal {
-                            0xf2f4f8
+                            crate::terminal_theme::colors(w, cx).text
                         } else {
                             0x192338
                         };
@@ -336,8 +336,16 @@ impl Render for Input {
                                     point(x + start, bounds.center().y - px(9.)),
                                     size((cursor - start).max(caret), px(18.)),
                                 ),
-                                rgb(if field.terminal { 0xb6ceef } else { 0x4786ec })
-                                    .alpha(if start == cursor { 1. } else { 0.3 }),
+                                rgb(if field.terminal {
+                                    crate::terminal_theme::colors(w, cx).cursor
+                                } else {
+                                    0x4786ec
+                                })
+                                .alpha(if start == cursor {
+                                    1.
+                                } else {
+                                    0.3
+                                }),
                             ));
                         }
                         let _ = line.paint(
