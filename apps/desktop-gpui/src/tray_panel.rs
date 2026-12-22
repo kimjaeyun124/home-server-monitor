@@ -539,19 +539,9 @@ fn footer(colors: Palette, dashboard_open: bool) -> Div {
         .flex_shrink_0()
         .child(div().mx(px(10.)).h(px(1.)).bg(rgba(DIVIDER)).mb(px(5.)))
         .child(
-            row()
-                .child(
-                    item(open, Command::Open)
-                        .flex_1()
-                        .child(open)
-                        .child(caption("⌘1", colors.muted).ml_auto()),
-                )
-                .when(dashboard_open, |v| {
-                    v.child(div().w(px(1.)).h(px(13.)).bg(rgba(DIVIDER))).child(
-                        item("대시보드 닫기", Command::Close)
-                            .child(caption("창 닫기", colors.muted)),
-                    )
-                }),
+            item(open, Command::Open)
+                .child(open)
+                .child(caption("⌘1", colors.muted).ml_auto()),
         )
         .child(
             item("Home Server 미리보기 종료", Command::Quit)
