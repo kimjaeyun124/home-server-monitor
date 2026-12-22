@@ -28,3 +28,6 @@ accounts.sqlite3
 accounts.sqlite3-*
 metrics.sqlite3
 metrics.sqlite3-*
+
+# Local development log
+/WORKLOG.md
