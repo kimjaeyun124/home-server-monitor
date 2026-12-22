@@ -162,6 +162,14 @@ pub struct Change {
 }
 
 impl Change {
+    pub fn record_counts(&self, count: u32) -> Option<(u32, u32)> {
+        match (&self.before, &self.after) {
+            (None, Some(_)) => Some((count, count.checked_add(1)?)),
+            (Some(_), None) => Some((count, count.checked_sub(1)?)),
+            _ => None,
+        }
+    }
+
     pub fn verb(&self) -> &'static str {
         if self.before.is_none() {
             "추가"
@@ -178,6 +186,16 @@ pub struct PageInfo {
     pub page: u32,
     pub total_pages: u32,
     pub total_count: u32,
+}
+
+impl PageInfo {
+    pub fn apply_record_counts(&mut self, (before, after): (u32, u32)) {
+        // 변경 직후 첫 조회에서 행보다 집계가 늦을 수 있다. 다른 변경까지 반영된 총계는 유지한다.
+        if self.total_count == before || self.total_count == after {
+            self.total_count = after;
+            self.total_pages = after.div_ceil(PAGE_SIZE).max(1);
+        }
+    }
 }
 
 pub struct Listing<T> {
