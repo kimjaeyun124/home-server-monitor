@@ -1,0 +1,441 @@
+//! 파일 목록과 업로드 대기열은 이 창과 현재 G10 세션에만 속한다.
+use super::*;
+use crate::ssh::files::{Connection, Entry, Folder, Kind, Listing, LocalFile, Request, valid_name};
+use gpui::{ExternalPaths, PathPromptOptions};
+use std::{
+    collections::{HashSet, VecDeque},
+    path::PathBuf,
+    sync::{
+        Weak,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+#[path = "storage_list.rs"]
+mod list;
+
+enum Mode {
+    Open,
+    Browse,
+    Name(Option<Entry>),
+    Move {
+        source: Folder,
+        item: Entry,
+    },
+    Upload {
+        files: VecDeque<LocalFile>,
+        done: usize,
+    },
+}
+
+pub(super) struct State {
+    pub(super) scroll: gpui::ScrollHandle,
+    owner: Arc<()>,
+    session: Option<Weak<()>>,
+    listing: Option<Listing>,
+    mode: Mode,
+    root: Entity<Input>,
+    name: Entity<Input>,
+    search: Entity<Input>,
+    page: usize,
+    busy: Option<&'static str>,
+    progress: Arc<AtomicU64>,
+    error: String,
+    notice: String,
+}
+
+impl State {
+    pub(super) fn new(cx: &mut Context<Dashboard>) -> Self {
+        let search = Input::new(cx, "현재 폴더 검색", "", false);
+        cx.observe(&search, |this, _, cx| {
+            this.files.page = 0;
+            cx.notify();
+        })
+        .detach();
+        Self {
+            scroll: Default::default(),
+            owner: Arc::new(()),
+            session: None,
+            listing: None,
+            mode: Mode::Open,
+            root: Input::new(cx, "~/Documents 또는 /mnt/data", "", false),
+            name: Input::new(cx, "이름 입력", "", false),
+            search,
+            page: 0,
+            busy: None,
+            progress: Default::default(),
+            error: String::new(),
+            notice: String::new(),
+        }
+    }
+
+    pub(super) fn check_session(&mut self, current: &Weak<()>, cx: &mut Context<Dashboard>) {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|old| !old.ptr_eq(current))
+        {
+            *self = Self::new(cx);
+        }
+    }
+
+    fn folder(&self) -> Option<&Folder> {
+        self.listing.as_ref().map(|l| &l.folder)
+    }
+
+    fn clear_messages(&mut self) {
+        self.error.clear();
+        self.notice.clear();
+    }
+
+    fn first_page(&mut self) {
+        self.page = 0;
+        self.scroll.set_offset(Default::default());
+    }
+
+    fn conflicts(&self, name: &str) -> bool {
+        self.listing
+            .as_ref()
+            .is_some_and(|l| l.entries.iter().any(|item| item.name == name))
+    }
+
+    fn upload_conflicts(&self) -> HashSet<&str> {
+        let mut duplicates = HashSet::new();
+        if let Mode::Upload { files, .. } = &self.mode {
+            let mut seen = HashSet::new();
+            if let Some(list) = &self.listing {
+                seen.extend(list.entries.iter().map(|i| i.name.as_str()));
+            }
+            for file in files {
+                if !seen.insert(file.name.as_str()) {
+                    duplicates.insert(file.name.as_str());
+                }
+            }
+        }
+        duplicates
+    }
+}
+
+impl Dashboard {
+    fn file_connection(&self, cx: &Context<Self>) -> Option<Connection> {
+        let m = self.monitor.read(cx);
+        let live = m.live.as_ref()?;
+        if m.paused || live.error.is_some() || live.latest.as_ref()?.system.hostname != "g10-server"
+        {
+            return None;
+        }
+        Some(Connection {
+            profile: cx.global::<crate::Session>().ubuntu.clone()?,
+            session: Arc::downgrade(&live.session),
+            owner: Arc::downgrade(&self.files.owner),
+        })
+    }
+
+    fn file_request(&mut self, request: Request, cx: &mut Context<Self>) {
+        if self.files.busy.is_some() {
+            return;
+        }
+        let Some(connection) = self.file_connection(cx) else {
+            self.files.error = "G10 연결과 갱신 상태를 확인하세요.".into();
+            cx.notify();
+            return;
+        };
+        let session = connection.session.clone();
+        self.files.session = Some(session.clone());
+        self.files.error.clear();
+        let (busy, success) = match &request {
+            Request::Open { .. } | Request::Browse { .. } => ("폴더를 읽고 있습니다", ""),
+            Request::Mkdir { .. } => ("폴더 생성 중", "폴더를 만들었습니다."),
+            Request::Move { source, folder, .. } if source == folder => {
+                ("이름 변경 중", "이름을 변경했습니다.")
+            }
+            Request::Move { .. } => ("이동 중", "이동했습니다."),
+            Request::Upload { .. } => ("업로드 중", ""),
+        };
+        let upload = matches!(request, Request::Upload { .. });
+        let opening = matches!(request, Request::Open { .. });
+        self.files.busy = Some(busy);
+        self.files.progress = Default::default();
+        let progress = self.files.progress.clone();
+        if upload {
+            self.show_upload_progress(Arc::downgrade(&progress), cx);
+        }
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { connection.send(request, &progress) });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |this, cx| {
+                if session.upgrade().is_none() {
+                    return;
+                }
+                let files = &mut this.files;
+                files.busy = None;
+                cx.notify();
+                match result {
+                    Err(error) => files.error = error,
+                    Ok(Some(listing)) => {
+                        if opening {
+                            files.mode = Mode::Browse;
+                        }
+                        files.listing = Some(listing);
+                        files.first_page();
+                        files
+                            .search
+                            .update(cx, |input, cx| input.set(String::new(), cx));
+                    }
+                    Ok(None) => {
+                        if upload {
+                            let Mode::Upload { files: queue, done } = &mut files.mode else {
+                                return;
+                            };
+                            queue.pop_front();
+                            *done += 1;
+                            if !queue.is_empty() {
+                                this.upload_next(cx);
+                                return;
+                            }
+                            files.notice = format!("파일 {done}개를 업로드했습니다.");
+                        } else {
+                            files.notice = success.into();
+                        }
+                        files.mode = Mode::Browse;
+                        this.refresh_folder(cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    // 서버 지표 갱신과 독립적으로 현재 전송의 진행률만 표시한다.
+    fn show_upload_progress(&self, progress: Weak<AtomicU64>, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            let mut previous = 0;
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(150))
+                    .await;
+                let Some(current) = progress.upgrade() else {
+                    break;
+                };
+                let running = view.update(cx, |this, cx| {
+                    if this.files.busy.is_none() || !Arc::ptr_eq(&this.files.progress, &current) {
+                        return false;
+                    }
+                    let bytes = current.load(Ordering::Relaxed);
+                    if this.page == Page::Storage && bytes != previous {
+                        previous = bytes;
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(running, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn browse_folder(&mut self, path: Vec<String>, cx: &mut Context<Self>) {
+        let Some(folder) = self.files.folder().cloned() else {
+            return;
+        };
+        self.file_request(Request::Browse { folder, path }, cx);
+    }
+
+    fn refresh_folder(&mut self, cx: &mut Context<Self>) {
+        if let Some(folder) = self.files.folder() {
+            self.browse_folder(folder.path.clone(), cx);
+        }
+    }
+
+    fn edit_file(&mut self, item: Option<Entry>, w: &mut Window, cx: &mut Context<Self>) {
+        if self.files.busy.is_some() {
+            return;
+        }
+        self.files.clear_messages();
+        self.files.first_page();
+        let name = item.as_ref().map_or(String::new(), |i| i.name.clone());
+        self.files.name.update(cx, |input, cx| input.set(name, cx));
+        self.files.mode = Mode::Name(item);
+        w.focus(&self.files.name.read(cx).focus.clone(), cx);
+        cx.notify();
+    }
+
+    fn cancel_files(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.files.busy.is_some() || self.files.listing.is_none() {
+            return;
+        }
+        let mode = std::mem::replace(&mut self.files.mode, Mode::Browse);
+        self.files.clear_messages();
+        w.focus(&self.focus, cx);
+        match mode {
+            Mode::Move { source, .. } => self.browse_folder(source.path, cx),
+            Mode::Upload { done, .. } if done > 0 => {
+                self.files.notice =
+                    format!("파일 {done}개 업로드 완료 · 남은 항목을 대기열에서 제외했습니다.");
+                self.refresh_folder(cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn submit_files(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.files.busy.is_some() || self.page != Page::Storage {
+            return;
+        }
+        self.files.clear_messages();
+        cx.notify();
+        let files = &self.files;
+        let request = match &files.mode {
+            Mode::Open => {
+                let root = files.root.read(cx).text.clone();
+                if !(root == "~" || root.starts_with("~/") || root.starts_with('/')) {
+                    self.files.error =
+                        "G10의 기존 폴더를 ~/ 또는 /로 시작하는 경로로 입력하세요.".into();
+                    return;
+                }
+                Request::Open { root }
+            }
+            Mode::Name(item) => {
+                let Some(folder) = files.folder().cloned() else {
+                    return;
+                };
+                let name = files.name.read(cx).text.clone();
+                if !valid_name(&name) || name.trim().is_empty() {
+                    self.files.error = "경로 구분자(/) 없이 올바른 이름을 입력하세요.".into();
+                    return;
+                }
+                if files.conflicts(&name) {
+                    self.files.error = "같은 이름이 있습니다. 다른 이름을 입력하세요.".into();
+                    return;
+                }
+                match item {
+                    Some(item) => Request::Move {
+                        source: folder.clone(),
+                        folder,
+                        item: item.clone(),
+                        name,
+                    },
+                    None => Request::Mkdir { folder, name },
+                }
+            }
+            Mode::Move { source, item } => {
+                let Some(folder) = files.folder().cloned() else {
+                    return;
+                };
+                if &folder == source || files.conflicts(&item.name) {
+                    self.files.error = "원본과 다른 폴더에 같은 이름이 없는지 확인하세요.".into();
+                    return;
+                }
+                Request::Move {
+                    folder,
+                    source: source.clone(),
+                    item: item.clone(),
+                    name: item.name.clone(),
+                }
+            }
+            Mode::Browse | Mode::Upload { .. } => return,
+        };
+        w.focus(&self.focus, cx);
+        self.file_request(request, cx);
+    }
+
+    fn pick_files(&mut self, cx: &mut Context<Self>) {
+        if self.files.busy.is_some() || !matches!(self.files.mode, Mode::Browse) {
+            return;
+        }
+        let Some(session) = self.files.session.clone() else {
+            return;
+        };
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("선택".into()),
+        });
+        self.files.clear_messages();
+        self.files.busy = Some("파일 선택 중");
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = paths.await;
+            let _ = view.update(cx, |this, cx| {
+                if session.upgrade().is_none() {
+                    return;
+                }
+                this.files.busy = None;
+                match result {
+                    Ok(Ok(Some(paths))) => this.prepare_files(&paths, cx),
+                    Ok(Ok(None)) => {}
+                    _ => this.files.error = "파일 선택 창을 열지 못했습니다.".into(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn prepare_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if paths.is_empty()
+            || self.page != Page::Storage
+            || self.files.busy.is_some()
+            || !matches!(self.files.mode, Mode::Browse)
+        {
+            return;
+        }
+        let Some(session) = self.files.session.clone() else {
+            return;
+        };
+        self.files.clear_messages();
+        self.files.first_page();
+        self.files.busy = Some("파일 정보 확인 중");
+        cx.notify();
+        let paths = paths.to_vec();
+        let task = cx.background_executor().spawn(async move {
+            paths
+                .into_iter()
+                .map(LocalFile::prepare)
+                .collect::<Result<VecDeque<_>, _>>()
+        });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |this, cx| {
+                if session.upgrade().is_none() {
+                    return;
+                }
+                this.files.busy = None;
+                match result {
+                    Ok(files) => this.files.mode = Mode::Upload { files, done: 0 },
+                    Err(reason) => this.files.error = reason,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn upload_next(&mut self, cx: &mut Context<Self>) {
+        if self.files.busy.is_some() {
+            return;
+        }
+        let Some(folder) = self.files.folder().cloned() else {
+            return;
+        };
+        let Mode::Upload { files, .. } = &self.files.mode else {
+            return;
+        };
+        if let Some(file) = files.front() {
+            self.file_request(
+                Request::Upload {
+                    folder,
+                    file: file.clone(),
+                },
+                cx,
+            );
+        }
+    }
+}

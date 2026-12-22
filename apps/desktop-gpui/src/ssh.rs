@@ -1,4 +1,7 @@
-//! G10 전용 OpenSSH 전송 계층. 원격 명령에는 검증된 전체 컨테이너 ID만 넣는다.
+//! G10 전용 OpenSSH 전송 계층. 파일 경로와 배포 설정은 표준 입력으로만 보낸다.
+#[path = "ssh_files.rs"]
+pub mod files;
+
 use async_channel::{Receiver, Sender};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::{

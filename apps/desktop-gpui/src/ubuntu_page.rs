@@ -172,6 +172,9 @@ impl Dashboard {
                 .when(self.page == Page::Deployments, |v| {
                     v.track_scroll(&self.projects.scroll)
                 })
+                .when(self.page == Page::Storage, |v| {
+                    v.track_scroll(&self.files.scroll)
+                })
                 .min_h_0()
                 .flex_1()
                 .gap(px(14.))
@@ -213,7 +216,9 @@ impl Dashboard {
                 body = match self.page {
                     Page::Docker => body.child(self.live_docker(s, narrow, cx)),
                     Page::Deployments => body.child(self.live_projects(s, cx)),
-                    Page::Storage => body.child(live_storage(s, m.disk_alert)),
+                    Page::Storage => body
+                        .child(live_storage(s, m.disk_alert))
+                        .child(self.storage_files(cx)),
                     Page::Hosts => body,
                     _ => body
                         .child(live_metrics(live, s, narrow))
