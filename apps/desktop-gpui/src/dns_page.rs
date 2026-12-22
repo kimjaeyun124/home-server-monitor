@@ -1,7 +1,16 @@
 //! 대시보드마다 DNS 세션을 만들며 서버 측정 주기나 SSH 세션을 공유하지 않는다.
 use super::*;
-use crate::cloudflare::{Change, Client, Listing, PageInfo, Record, Zone, keychain};
+use crate::cloudflare::{Change, Client, Listing, PageInfo, Record, RequestError, Zone, keychain};
 use crate::lab::Result;
+use std::time::Duration;
+
+const CHECK_INTERVAL: u64 = 60;
+const FIRST_RETRY: u64 = 5;
+
+enum DnsList {
+    Zones(Listing<Zone>),
+    Records(Listing<Record>),
+}
 
 const CLOUD: &str = "M5 18a4 4 0 1 1 .3-8 6.5 6.5 0 0 1 12.5-1 4.6 4.6 0 1 1 .6 9H5 M8 21h8";
 const CF_CONSOLE: &str = "https://dash.cloudflare.com/?to=/:account/:zone/dns/records";
@@ -14,11 +23,24 @@ pub(super) struct State {
     records: Option<Listing<Record>>,
     pub busy: Option<&'static str>,
     restore_failed: bool,
+    check: Option<gpui::Task<()>>,
+    retry: Option<(u32, u64)>,
+    last_check: Option<String>,
     error: Option<&'static str>,
-    notice: Option<String>,
+    notice: Option<(String, u32)>,
 }
 
 impl State {
+    fn checked(&mut self) {
+        let time = crate::ubuntu::clock(time::OffsetDateTime::now_utc());
+        let storage = if keychain::available() {
+            "키체인에 저장됨  ·  "
+        } else {
+            ""
+        };
+        self.last_check = Some(format!("{storage}마지막 조회 {time}"));
+    }
+
     fn writable(&self) -> bool {
         self.client.as_ref().is_some_and(|c| c.writable)
     }
@@ -41,8 +63,8 @@ impl Dashboard {
     fn dns_request<T: Send + 'static>(
         &mut self,
         label: &'static str,
-        fetch: impl FnOnce(&Client) -> Result<T> + Send + 'static,
-        done: impl FnOnce(&mut Self, Result<T>, &mut Context<Self>) + 'static,
+        fetch: impl FnOnce(&Client) -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         let Some(client) = self.cloud.client.clone() else {
@@ -55,13 +77,16 @@ impl Dashboard {
     fn cloud_task<T: Send + 'static>(
         &mut self,
         label: &'static str,
-        fetch: impl FnOnce() -> Result<T> + Send + 'static,
-        done: impl FnOnce(&mut Self, Result<T>, &mut Context<Self>) + 'static,
+        fetch: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         if self.cloud.busy.is_some() {
             return;
         }
+        // 새 요청이 예약된 정기 조회나 재시도보다 우선한다. Task를 버리면 대기도 취소된다.
+        self.cloud.check = None;
+        self.cloud.retry = None;
         let session = self.cloud.client.clone();
         self.cloud.busy = Some(label);
         self.cloud.error = None;
@@ -91,7 +116,14 @@ impl Dashboard {
             keychain::load,
             |this, result, cx| match result {
                 Ok(None) => this.cloud = State::default(),
-                Ok(Some(client)) => this.cloud_connect(client, false, cx),
+                Ok(Some(client)) => {
+                    // 저장한 세션은 한 번만 복원한다. 재시도는 같은 권한으로 목록만 요청한다.
+                    this.cloud = State {
+                        client: Some(Arc::new(client)),
+                        ..Default::default()
+                    };
+                    this.cloud_zones(1, cx);
+                }
                 Err(msg) => {
                     this.cloud.restore_failed = true;
                     this.cloud.error = Some(msg);
@@ -101,7 +133,7 @@ impl Dashboard {
         );
     }
 
-    pub(super) fn cloud_connect(&mut self, client: Client, save: bool, cx: &mut Context<Self>) {
+    pub(super) fn cloud_connect(&mut self, client: Client, cx: &mut Context<Self>) {
         self.cloud.notice = None;
         self.cloud_task(
             "도메인 조회 중",
@@ -110,27 +142,22 @@ impl Dashboard {
                 let (client, zones) = match result {
                     Ok(pair) => pair,
                     Err(msg) => {
-                        this.cloud.restore_failed |= !save;
-                        this.cloud.error = Some(msg);
+                        this.cloud.error = Some(msg.message());
                         return;
                     }
                 };
                 let client = Arc::new(client);
-                let connected = State {
-                    client: Some(client.clone()),
-                    zones: Some(zones),
-                    ..Default::default()
-                };
-                if !save || !keychain::available() {
-                    this.cloud = connected;
+                let connected = client.clone();
+                if !keychain::available() {
+                    this.cloud_connected(connected, zones, cx);
                     return;
                 }
                 // 유효한 새 토큰이고 요청한 창이 아직 열려 있을 때만 이전 항목을 교체한다.
                 this.cloud_task(
                     "키체인에 저장 중",
                     move || keychain::save(&client),
-                    move |this, result, _| match result {
-                        Ok(()) => this.cloud = connected,
+                    move |this, result, cx| match result {
+                        Ok(()) => this.cloud_connected(connected, zones, cx),
                         Err(msg) => this.cloud.error = Some(msg),
                     },
                     cx,
@@ -138,6 +165,21 @@ impl Dashboard {
             },
             cx,
         );
+    }
+
+    fn cloud_connected(
+        &mut self,
+        client: Arc<Client>,
+        zones: Listing<Zone>,
+        cx: &mut Context<Self>,
+    ) {
+        self.cloud = State {
+            client: Some(client),
+            zones: Some(zones),
+            ..Default::default()
+        };
+        self.cloud.checked();
+        self.schedule_cloud_read(1, None, cx);
     }
 
     pub(super) fn cloud_disconnect(&mut self, cx: &mut Context<Self>) {
@@ -164,32 +206,90 @@ impl Dashboard {
         self.cloud.notice = None;
         self.cloud.zone = None;
         self.cloud.records = None;
-        self.dns_request(
-            "도메인 조회 중",
-            move |c| c.zones(page),
-            |this, result, _| match result {
-                Ok(zones) => this.cloud.zones = Some(zones),
-                Err(msg) => this.cloud.error = Some(msg),
-            },
-            cx,
-        );
+        self.cloud_read(page, None, cx);
     }
 
     fn cloud_records(&mut self, zone: Zone, page: u32, cx: &mut Context<Self>) {
         if self.cloud.busy.is_some() {
             return;
         }
-        self.cloud.zone = Some(zone.clone());
+        self.cloud.zone = Some(zone);
         self.cloud.records = None;
+        self.cloud_read(page, None, cx);
+    }
+
+    fn cloud_read(&mut self, page: u32, previous_delay: Option<u64>, cx: &mut Context<Self>) {
+        let zone = self.cloud.zone.clone();
+        let label = if previous_delay.is_some() {
+            "다시 연결 중"
+        } else if zone.is_some() {
+            "레코드 조회 중"
+        } else {
+            "도메인 조회 중"
+        };
         self.dns_request(
-            "레코드 조회 중",
-            move |c| c.records(&zone, page),
-            |this, result, _| match result {
-                Ok(records) => this.cloud.records = Some(records),
-                Err(msg) => this.cloud.error = Some(msg),
+            label,
+            move |client| match zone {
+                Some(zone) => client.records(&zone, page).map(DnsList::Records),
+                None => client.zones(page).map(DnsList::Zones),
+            },
+            move |this, result, cx| {
+                match result {
+                    Ok(DnsList::Zones(list)) => this.cloud.zones = Some(list),
+                    Ok(DnsList::Records(list)) => this.cloud.records = Some(list),
+                    Err(error) => {
+                        // 실패한 조회의 이전 값으로 레코드를 편집하지 못하게 한다.
+                        this.cloud.records = None;
+                        match error {
+                            RequestError::Temporary(_) => {
+                                let delay = previous_delay
+                                    .map_or(FIRST_RETRY, |d| (d * 2).min(CHECK_INTERVAL));
+                                this.schedule_cloud_read(page, Some(delay), cx);
+                            }
+                            RequestError::Stopped(message) => {
+                                if this.cloud.zones.is_none() {
+                                    this.cloud.client = None;
+                                    this.cloud.restore_failed = true;
+                                }
+                                this.cloud.error = Some(message);
+                            }
+                        }
+                        return;
+                    }
+                }
+                this.cloud.checked();
+                this.schedule_cloud_read(page, None, cx);
             },
             cx,
         );
+    }
+
+    fn schedule_cloud_read(&mut self, page: u32, retry: Option<u64>, cx: &mut Context<Self>) {
+        self.cloud.retry = retry.map(|seconds| (page, seconds));
+        self.cloud.check = Some(cx.spawn(async move |view, cx| {
+            let mut delay = retry.unwrap_or(CHECK_INTERVAL);
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(delay))
+                    .await;
+                let wait = view.update_in(cx, |this, window, cx| {
+                    // 정상 연결의 정기 조회는 화면이 보일 때만 한다. 최초 연결 실패도 복구한다.
+                    if retry.is_none() && (this.page != Page::Dns || !window.is_visible()) {
+                        return true;
+                    }
+                    if this.page == Page::Dns && this.form.is_some() {
+                        return true;
+                    }
+                    this.cloud_read(page, retry, cx);
+                    false
+                });
+                if !matches!(wait, Ok(true)) {
+                    break;
+                }
+                // 조회 시각을 넘겼을 때는 네트워크 요청 없이 창 상태만 다시 확인한다.
+                delay = FIRST_RETRY;
+            }
+        }));
     }
 
     pub(super) fn cloud_apply(&mut self, change: Change, cx: &mut Context<Self>) -> Result<()> {
@@ -218,13 +318,19 @@ impl Dashboard {
             move |this, result, cx| {
                 match result {
                     Ok(()) => {
-                        this.cloud.notice = Some(message);
+                        this.cloud.notice = Some((message, GREEN));
                         this.cloud_records(zone, page, cx);
                     }
-                    Err(msg) => {
-                        // 결과가 불분명한 상태에서 같은 변경을 반복하지 않도록 재조회를 요구한다.
+                    Err(error) => {
+                        // 응답이 끊겨도 이미 반영됐을 수 있다. 변경은 반복하지 않고 목록만 확인한다.
                         this.cloud.records = None;
-                        this.cloud.error = Some(msg);
+                        match error {
+                            RequestError::Temporary(message) => {
+                                this.cloud.notice = Some((message.to_owned(), ORANGE));
+                                this.schedule_cloud_read(page, Some(FIRST_RETRY), cx);
+                            }
+                            RequestError::Stopped(message) => this.cloud.error = Some(message),
+                        }
                     }
                 }
             },
@@ -236,16 +342,28 @@ impl Dashboard {
     pub(super) fn dns_page(&self, m: &Monitor, cx: &Context<Self>) -> Div {
         let state = &self.cloud;
         let connected = state.zones.is_some();
+        let saved_session = state.client.is_some() || state.restore_failed;
         let status = if let Some(busy) = state.busy {
             busy
+        } else if state.retry.is_some() {
+            "연결 끊김"
         } else if state.restore_failed {
             "자동 연결 실패"
+        } else if state.error.is_some() {
+            "요청 실패"
         } else if !connected {
             "API 토큰으로 도메인과 레코드를 관리합니다."
         } else if state.writable() {
             "실제 계정  ·  편집 허용"
         } else {
             "실제 계정  ·  조회 전용"
+        };
+        let color = if state.retry.is_some() || state.error.is_some() {
+            ORANGE
+        } else if connected {
+            GREEN
+        } else {
+            MUTED
         };
         let provider = card()
             .p(px(16.))
@@ -267,9 +385,9 @@ impl Dashboard {
                             .min_w_0()
                             .gap(px(3.))
                             .child(bold("Cloudflare", 15.))
-                            .child(label(status, 12., if connected { GREEN } else { MUTED }))
-                            .when(connected && keychain::available(), |v| {
-                                v.child(label("키체인에 저장됨", 11., MUTED))
+                            .child(label(status, 12., color))
+                            .when_some(state.last_check.as_ref(), |v, detail| {
+                                v.child(label(detail.clone(), 11., MUTED))
                             }),
                     )
                     .child(
@@ -277,26 +395,32 @@ impl Dashboard {
                             .on_click(|_, _, cx| cx.open_url(CF_CONSOLE)),
                     )
                     .when(state.busy.is_none(), |r| {
-                        let title = if connected {
+                        let title = if state.client.is_some() {
                             "연결 설정"
                         } else if state.restore_failed {
                             "토큰 변경"
                         } else {
                             "Cloudflare 연결"
                         };
-                        r.when(state.restore_failed, |r| {
-                            r.child(
-                                button("cf-retry", "다시 연결", true)
-                                    .on_click(cx.listener(|this, _, _, cx| this.cloud_restore(cx))),
-                            )
-                        })
-                        .child(
-                            button("cf-connect", title, !connected && !state.restore_failed)
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.prompt(Action::CloudConnect, w, cx)
-                                })),
+                        r.when(
+                            state.retry.is_some() || (!connected && saved_session),
+                            |r| {
+                                r.child(button("cf-retry", "다시 연결", true).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        if this.cloud.client.is_none() {
+                                            this.cloud_restore(cx);
+                                        } else {
+                                            let page = this.cloud.retry.map_or(1, |(page, _)| page);
+                                            this.cloud_read(page, None, cx);
+                                        }
+                                    }),
+                                ))
+                            },
                         )
-                        .when(connected || state.restore_failed, |r| {
+                        .child(button("cf-connect", title, !saved_session).on_click(
+                            cx.listener(|this, _, w, cx| this.prompt(Action::CloudConnect, w, cx)),
+                        ))
+                        .when(saved_session, |r| {
                             r.child(self.act(
                                 "cf-disconnect",
                                 "연결 해제",
@@ -306,8 +430,15 @@ impl Dashboard {
                         })
                     }),
             )
-            .when_some(state.notice.as_ref(), |v, msg| {
-                v.child(label(msg.clone(), 13., GREEN))
+            .when_some(state.retry, |v, (_, seconds)| {
+                v.child(label(
+                    format!("자동 재연결 대기 중  ·  재시도 간격 {seconds}초"),
+                    13.,
+                    ORANGE,
+                ))
+            })
+            .when_some(state.notice.as_ref(), |v, (msg, color)| {
+                v.child(label(msg.clone(), 13., *color))
             })
             .when_some(state.error, |v, msg| v.child(label(msg, 13., 0xb22e36)));
         let mut page = col().flex_shrink_0().gap(px(14.)).child(provider);
@@ -328,7 +459,9 @@ impl Dashboard {
         let idle = state.busy.is_none();
         if let Some(zone) = &state.zone {
             let list = state.records.as_ref();
-            let current = list.map_or(1, |l| l.info.page);
+            let current = state
+                .retry
+                .map_or_else(|| list.map_or(1, |l| l.info.page), |(page, _)| page);
             let zone_page = zones.info.page;
             let target = zone.clone();
             let target_zone = Arc::new(zone.clone());
@@ -427,7 +560,7 @@ impl Dashboard {
             }
             page = page.child(box_view);
         } else {
-            let current = zones.info.page;
+            let current = state.retry.map_or(zones.info.page, |(page, _)| page);
             let zone_list = card().p(px(16.)).gap(px(12.))
                 .child(row().child(bold("도메인", 15.)).when(idle, |r| r.child(
                     button("cf-refresh-zones", "새로고침", false).ml_auto()

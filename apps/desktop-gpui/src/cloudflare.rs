@@ -12,7 +12,7 @@ pub mod keychain;
 
 const API: &str = "https://api.cloudflare.com/client/v4";
 const INVALID: &str = "Cloudflare 응답을 확인할 수 없습니다. 목록을 새로고침하세요.";
-const UNCERTAIN: &str = "변경 결과가 불확실합니다. 다시 제출하기 전에 목록을 새로고침하세요.";
+const UNCERTAIN: &str = "변경 결과가 불확실합니다. 다시 제출하기 전에 레코드 목록을 확인하세요.";
 pub const TYPES: [&str; 5] = ["A", "AAAA", "CNAME", "TXT", "MX"];
 
 #[derive(Clone, Deserialize)]
@@ -200,6 +200,49 @@ fn valid_id(value: &str) -> bool {
     value.len() == 32 && value.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
+// 일시 오류가 발생해도 재시도 대상은 목록 조회뿐이다. 변경 요청은 재전송하지 않는다.
+#[derive(Clone, Copy)]
+pub enum RequestError {
+    Temporary(&'static str),
+    Stopped(&'static str),
+}
+
+impl RequestError {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Temporary(message) | Self::Stopped(message) => message,
+        }
+    }
+
+    fn temporary(write: bool) -> Self {
+        Self::Temporary(if write {
+            UNCERTAIN
+        } else {
+            "Cloudflare에 연결할 수 없습니다. 잠시 후 다시 시도하세요."
+        })
+    }
+
+    fn transport(error: ureq::Error, write: bool) -> Self {
+        match error {
+            ureq::Error::Timeout(_)
+            | ureq::Error::Io(_)
+            | ureq::Error::HostNotFound
+            | ureq::Error::ConnectionFailed => Self::temporary(write),
+            _ if write => Self::Stopped(UNCERTAIN),
+            ureq::Error::BodyExceedsLimit(_) => Self::Stopped(INVALID),
+            _ => Self::Stopped("Cloudflare에 연결할 수 없습니다. 네트워크와 인증서를 확인하세요."),
+        }
+    }
+}
+
+impl From<&'static str> for RequestError {
+    fn from(message: &'static str) -> Self {
+        Self::Stopped(message)
+    }
+}
+
+type ApiResult<T> = std::result::Result<T, RequestError>;
+
 enum Method<'a> {
     Get,
     Create(&'a Fields),
@@ -246,12 +289,16 @@ impl Client {
         })
     }
 
-    fn request<T: DeserializeOwned>(&self, path: &str, method: Method<'_>) -> Result<Response<T>> {
+    fn request<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        method: Method<'_>,
+    ) -> ApiResult<Response<T>> {
         let url = format!("{API}{path}");
         let auth = self.authorization.clone();
         let write = !matches!(method, Method::Get);
         if write && !self.writable {
-            return Err("조회 전용 연결입니다.");
+            return Err("조회 전용 연결입니다.".into());
         }
         let mut response = match method {
             Method::Get => self.agent.get(url).header("Authorization", auth).call(),
@@ -267,25 +314,28 @@ impl Client {
                     .send(serde_json::to_vec(fields).map_err(|_| INVALID)?.as_slice())
             }
         }
-        .map_err(|_| {
-            if write {
-                UNCERTAIN
-            } else {
-                "Cloudflare에 연결할 수 없습니다. 네트워크를 확인하세요."
-            }
-        })?;
+        .map_err(|error| RequestError::transport(error, write))?;
         match response.status().as_u16() {
             200..=299 => {}
+            408 | 500..=599 => return Err(RequestError::temporary(write)),
             401 | 403 => {
-                return Err("API 토큰의 만료 여부와 도메인별 Zone 읽기 및 DNS 권한을 확인하세요.");
+                return Err(
+                    "API 토큰의 만료 여부와 도메인별 Zone 읽기 및 DNS 권한을 확인하세요.".into(),
+                );
             }
-            404 => return Err("도메인 또는 레코드를 찾지 못했습니다. 목록을 새로고침하세요."),
-            429 => return Err("Cloudflare 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요."),
+            404 => {
+                return Err("도메인 또는 레코드를 찾지 못했습니다. 목록을 새로고침하세요.".into());
+            }
+            429 => {
+                return Err("Cloudflare 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요.".into());
+            }
             400 | 409 | 422 if write => {
-                return Err("요청이 거절됐습니다. 레코드 중복, 유형, 값과 TTL을 확인하세요.");
+                return Err(
+                    "요청이 거절됐습니다. 레코드 중복, 유형, 값과 TTL을 확인하세요.".into(),
+                );
             }
-            _ if write => return Err(UNCERTAIN),
-            _ => return Err("Cloudflare 조회에 실패했습니다. 토큰과 권한을 확인하세요."),
+            _ if write => return Err(UNCERTAIN.into()),
+            _ => return Err("Cloudflare 조회에 실패했습니다. 토큰과 권한을 확인하세요.".into()),
         }
         let invalid = if write { UNCERTAIN } else { INVALID };
         let body = response
@@ -293,22 +343,22 @@ impl Client {
             .with_config()
             .limit(2 * 1024 * 1024)
             .read_to_vec()
-            .map_err(|_| invalid)?;
+            .map_err(|error| RequestError::transport(error, write))?;
         let answer: Response<T> = serde_json::from_slice(&body).map_err(|_| invalid)?;
         if !answer.success || answer.result.is_none() {
-            return Err(invalid);
+            return Err(invalid.into());
         }
         Ok(answer)
     }
 
-    fn list<T: DeserializeOwned>(&self, path: &str, page: u32) -> Result<Listing<T>> {
+    fn list<T: DeserializeOwned>(&self, path: &str, page: u32) -> ApiResult<Listing<T>> {
         let answer = self.request::<Vec<T>>(
             &format!("{path}?page={page}&per_page=20&order=name&direction=asc"),
             Method::Get,
         )?;
         let info = answer.result_info.ok_or(INVALID)?;
         if info.page != page {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         Ok(Listing {
             items: answer.result.ok_or(INVALID)?,
@@ -316,30 +366,30 @@ impl Client {
         })
     }
 
-    pub fn zones(&self, page: u32) -> Result<Listing<Zone>> {
+    pub fn zones(&self, page: u32) -> ApiResult<Listing<Zone>> {
         let zones = self.list::<Zone>("/zones", page)?;
         if zones
             .items
             .iter()
             .any(|z| !valid_id(&z.id) || !domain(&z.name))
         {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         Ok(zones)
     }
 
-    pub fn records(&self, zone: &Zone, page: u32) -> Result<Listing<Record>> {
+    pub fn records(&self, zone: &Zone, page: u32) -> ApiResult<Listing<Record>> {
         if !valid_id(&zone.id) {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         let records = self.list::<Record>(&format!("/zones/{}/dns_records", zone.id), page)?;
         if records.items.iter().any(|r| !valid_id(&r.id)) {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         Ok(records)
     }
 
-    pub fn apply(&self, change: &Change) -> Result<()> {
+    pub fn apply(&self, change: &Change) -> ApiResult<()> {
         if !self.writable
             || !valid_id(&change.zone.id)
             || change
@@ -347,26 +397,26 @@ impl Client {
                 .as_ref()
                 .is_some_and(|f| !change.zone.contains(&f.name))
         {
-            return Err("편집 가능한 연결과 도메인을 확인하세요.");
+            return Err("편집 가능한 연결과 도메인을 확인하세요.".into());
         }
         let mut path = format!("/zones/{}/dns_records", change.zone.id);
         if let Some(old) = &change.before {
             if !valid_id(&old.id) || !old.editable() || !change.zone.contains(&old.fields.name) {
-                return Err(INVALID);
+                return Err(INVALID.into());
             }
             path.push('/');
             path.push_str(&old.id);
             // 확인 창을 연 뒤 다른 관리자가 변경했다면 덮어쓰거나 삭제하지 않는다.
             let current = self.request::<Record>(&path, Method::Get)?;
             if current.result.as_ref() != Some(old) {
-                return Err("확인 중 레코드가 변경됐습니다. 새로고침한 뒤 다시 선택하세요.");
+                return Err("확인 중 레코드가 변경됐습니다. 새로고침한 뒤 다시 선택하세요.".into());
             }
         }
         let method = match (&change.before, &change.after) {
             (None, Some(body)) => Method::Create(body),
             (Some(_), Some(body)) => Method::Update(body),
             (Some(_), None) => Method::Delete,
-            _ => return Err(INVALID),
+            _ => return Err(INVALID.into()),
         };
         let id = self
             .request::<Id>(&path, method)?
@@ -374,7 +424,7 @@ impl Client {
             .ok_or(UNCERTAIN)?
             .id;
         if !valid_id(&id) || change.before.as_ref().is_some_and(|r| r.id != id) {
-            return Err(UNCERTAIN);
+            return Err(UNCERTAIN.into());
         }
         Ok(())
     }
