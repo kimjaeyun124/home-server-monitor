@@ -1,4 +1,4 @@
-//! 로컬 전용 예시 영역. 주소를 해석하거나 Cloudflare로 전송하지 않는다.
+//! 예시 영역과 DNS 레이블 검증. 운영 계정 및 토큰은 이곳에 보관하지 않는다.
 use crate::lab::Result;
 
 #[derive(Clone)]
@@ -42,7 +42,7 @@ impl Default for Zone {
     }
 }
 
-fn domain(s: &str) -> bool {
+pub(crate) fn domain(s: &str) -> bool {
     s.len() <= 253
         && s.split('.').all(|p| {
             (1..=63).contains(&p.len())

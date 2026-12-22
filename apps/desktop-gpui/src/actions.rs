@@ -1,8 +1,11 @@
 use super::*;
+use crate::cloudflare as cf;
 use crate::lab::{Operation, Result, SYSTEMS};
 use gpui::App;
 #[path = "deployment_form.rs"]
 mod deployment_form;
+#[path = "dns_form.rs"]
+mod dns_form;
 pub(super) use deployment_form::Request;
 
 #[derive(Clone, Copy)]
@@ -30,6 +33,11 @@ pub(super) enum Action {
     Container(String, Operation),
     Deployment(Request),
     Clean,
+    CloudConnect,
+    CloudDisconnect,
+    CloudEdit(Arc<cf::Zone>, Option<Arc<cf::Record>>),
+    CloudDetails(Arc<cf::Record>),
+    CloudConfirm(Box<cf::Change>),
     Zone,
     Record(Option<usize>),
     RemoveRecord(usize),
@@ -77,6 +85,10 @@ impl Dialog {
             .iter()
             .position(|(_, f)| f.read(cx).focus.is_focused(w))
             .map_or(0, |i| (i + 1) % self.fields.len());
+        let i = (0..self.fields.len())
+            .map(|n| (n + i) % self.fields.len())
+            .find(|index| self.show_dns_field(*index))
+            .unwrap_or(0);
         w.focus(&self.fields[i].1.read(cx).focus.clone(), cx);
     }
     pub(super) fn composing(&self, cx: &App) -> bool {
@@ -133,6 +145,11 @@ impl Dashboard {
         let h = model.read(cx).lab.current();
         d.note = format!("{} · 데모에만 반영됩니다.", h.name);
         match action {
+            CloudConnect | CloudDisconnect | CloudEdit(..) | CloudDetails(_) | CloudConfirm(_) => {
+                if self.page != Page::Dns || !self.prepare_cloud_form(&mut d, action, cx) {
+                    return;
+                }
+            }
             Open(_, _) | Console(_) => {
                 let id = if let Open(id, _) = action { id } else { h.id };
                 let lab = &model.read(cx).lab;
@@ -438,6 +455,9 @@ impl Dashboard {
         let mut detail = d.title.clone();
         let mut changed = None;
         match d.action.clone() {
+            CloudConnect | CloudDisconnect | CloudEdit(..) | CloudDetails(_) | CloudConfirm(_) => {
+                return Err("Cloudflare에서 다시 선택하세요.");
+            }
             Host(id) => {
                 let address = &v[1];
                 if !address.is_empty()
@@ -669,6 +689,24 @@ impl Dashboard {
         }
         if matches!(
             d.action,
+            Action::CloudConnect
+                | Action::CloudDisconnect
+                | Action::CloudEdit(..)
+                | Action::CloudConfirm(_)
+        ) {
+            match self.submit_cloud_form(&d, cx) {
+                Ok(Some(change)) => self.prompt(Action::CloudConfirm(Box::new(change)), w, cx),
+                Ok(None) => w.focus(&self.focus, cx),
+                Err(message) => {
+                    d.error = message;
+                    self.form = Some(d);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if matches!(
+            d.action,
             Action::ClearChat | Action::ConfigureBot(_) | Action::DisconnectBot
         ) {
             match d.action {
@@ -839,44 +877,67 @@ impl Dashboard {
 
     pub(super) fn dialog(&self, d: &Dialog, cx: &Context<Self>) -> Div {
         let deploying = matches!(d.action, Action::Deployment(Request::Configure { .. }));
-        let inline = deploying || matches!(d.action, Action::ConfigureBot(_));
+        let inline =
+            deploying || matches!(d.action, Action::ConfigureBot(_) | Action::CloudEdit(..));
         let dismiss = |id| {
             div()
                 .id(id)
                 .size_full()
                 .on_click(cx.listener(|this, _, w, cx| this.cancel_dialog(w, cx)))
         };
-        let pane =
-            card()
-                .w(px(if inline { 580. } else { 490. }))
-                .max_h(relative(0.92))
-                .overflow_hidden()
-                .child(
-                    col()
-                        .id("form-body")
-                        .overflow_y_scroll()
-                        .p(px(if deploying { 16. } else { 22. }))
-                        .gap(px(if deploying { 8. } else { 14. }))
-                        .child(bold(d.title.clone(), 17.))
-                        .child(label(d.note.clone(), 13., MUTED))
-                        .when(matches!(d.action, Action::PickBot), |r| {
-                            r.child(self.ai_choices(cx))
-                        })
-                        .children(d.fields.iter().map(|(name, field)| {
-                            if inline {
-                                return row()
+        let pane = card()
+            .w(px(if inline { 580. } else { 490. }))
+            .max_h(relative(0.92))
+            .overflow_hidden()
+            .child(
+                col()
+                    .id("form-body")
+                    .overflow_y_scroll()
+                    .p(px(if deploying { 16. } else { 22. }))
+                    .gap(px(if deploying { 8. } else { 14. }))
+                    .child(bold(d.title.clone(), 17.))
+                    .child(label(d.note.clone(), 13., MUTED))
+                    .when(matches!(d.action, Action::CloudConnect), |v| {
+                        v.child(
+                            button("cf-token", "Cloudflare에서 API 토큰 만들기 ↗", true).on_click(
+                                |_, _, cx| {
+                                    cx.open_url("https://dash.cloudflare.com/profile/api-tokens")
+                                },
+                            ),
+                        )
+                    })
+                    .when(matches!(d.action, Action::PickBot), |r| {
+                        r.child(self.ai_choices(cx))
+                    })
+                    .children(
+                        d.fields
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| d.show_dns_field(*i))
+                            .map(|(_, (name, field))| {
+                                if inline {
+                                    return row()
+                                        .flex_shrink_0()
+                                        .child(label(*name, 13., MUTED).w(px(84.)))
+                                        .child(div().flex_1().min_w_0().child(field.clone()));
+                                }
+                                col()
+                                    .gap(px(5.))
                                     .flex_shrink_0()
-                                    .child(label(*name, 13., MUTED).w(px(84.)))
-                                    .child(div().flex_1().min_w_0().child(field.clone()));
-                            }
-                            col()
-                                .gap(px(5.))
-                                .flex_shrink_0()
-                                .child(label(*name, 12., MUTED))
-                                .child(field.clone())
-                        }))
-                        .children(d.choices.iter().enumerate().map(
-                            |(i, (name, choices, selected))| {
+                                    .child(label(*name, 12., MUTED))
+                                    .child(field.clone())
+                            }),
+                    )
+                    .children(
+                        d.choices
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| {
+                                *i != 1
+                                    || !matches!(d.action, Action::CloudEdit(..))
+                                    || d.dns_proxy_available()
+                            })
+                            .map(|(i, (name, choices, selected))| {
                                 col()
                                     .when(inline, |s| s.flex_row().items_center())
                                     .gap(px(5.))
@@ -907,34 +968,47 @@ impl Dashboard {
                                                 },
                                             )),
                                     )
-                            },
-                        ))
-                        .min_h_0(),
-                )
-                .child(
-                    col()
-                        .flex_shrink_0()
-                        .px(px(22.))
-                        .py(px(12.))
-                        .border_t_1()
-                        .border_color(rgb(LINE))
-                        .when(!d.error.is_empty(), |el| {
-                            el.child(label(d.error, 13., 0xb22e36).mb(px(5.)))
-                        })
-                        .child(
-                            row()
-                                .justify_end()
-                                .gap(px(9.))
-                                .pt(px(3.))
-                                .flex_shrink_0()
-                                .child(button("cancel", "취소", false).on_click(
-                                    cx.listener(|this, _, w, cx| this.cancel_dialog(w, cx)),
-                                ))
-                                .when(!matches!(d.action, Action::PickBot), |r| {
+                            }),
+                    )
+                    .min_h_0(),
+            )
+            .child(
+                col()
+                    .flex_shrink_0()
+                    .px(px(22.))
+                    .py(px(12.))
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .when(!d.error.is_empty(), |el| {
+                        el.child(label(d.error, 13., 0xb22e36).mb(px(5.)))
+                    })
+                    .child(
+                        row()
+                            .justify_end()
+                            .gap(px(9.))
+                            .pt(px(3.))
+                            .flex_shrink_0()
+                            .child(
+                                button(
+                                    "cancel",
+                                    if matches!(d.action, Action::CloudDetails(_)) {
+                                        "닫기"
+                                    } else {
+                                        "취소"
+                                    },
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, w, cx| this.cancel_dialog(w, cx))),
+                            )
+                            .when(
+                                !matches!(d.action, Action::PickBot | Action::CloudDetails(_)),
+                                |r| {
                                     r.child(
                                         button(
                                             "confirm",
-                                            if matches!(
+                                            if let Some(text) = d.cloud_button() {
+                                                text
+                                            } else if matches!(
                                                 d.action,
                                                 Action::Deployment(Request::Configure { .. })
                                             ) {
@@ -958,9 +1032,10 @@ impl Dashboard {
                                         )
                                         .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
                                     )
-                                }),
-                        ),
-                );
+                                },
+                            ),
+                    ),
+            );
         div()
             .absolute()
             .inset_0()

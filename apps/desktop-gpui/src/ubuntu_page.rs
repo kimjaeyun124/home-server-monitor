@@ -55,9 +55,6 @@ impl Dashboard {
         } else {
             w.focus(&self.focus, cx);
         }
-        if page == Page::Dns && cx.global::<crate::Session>().ubuntu.is_some() {
-            self.resolver = Some(ssh_pane::Pane::open(crate::ssh::Target::Resolver, cx));
-        }
     }
 
     pub(super) fn live_dashboard(
@@ -86,6 +83,16 @@ impl Dashboard {
             if let Some(space) = &self.ssh {
                 content = content.child(div().flex_1().min_h_0().child(space.clone()));
             }
+        } else if self.page == Page::Dns {
+            content = content.child(bold("도메인 · DNS", 21.)).child(
+                col()
+                    .id("live-dns")
+                    .overflow_y_scroll()
+                    .flex_1()
+                    .min_h_0()
+                    .pb(px(8.))
+                    .child(self.dns_page(m, cx)),
+            );
         } else if self.page == Page::Chat {
             content = content
                 .child(row().gap(px(10.)).child(bold("AI", 21.)).when(
@@ -104,7 +111,6 @@ impl Dashboard {
                 Page::Settings => "설정",
                 Page::Activity => "활동",
                 Page::Deployments => "배포 관리",
-                Page::Dns => "DNS",
                 _ => "개요",
             };
             let state = live.status(m.paused);
@@ -200,37 +206,6 @@ impl Dashboard {
                                 .child(label(text.clone(), 13., INK).flex_1().min_w_0().truncate())
                         })),
                 );
-            } else if self.page == Page::Dns && self.resolver.is_some() {
-                body = body
-                    .child(
-                        card()
-                            .p(px(16.))
-                            .gap(px(6.))
-                            .child(
-                                row().child(bold("G10 DNS 서버", 15.)).child(
-                                    button("resolver-refresh", "새로고침", true)
-                                        .ml_auto()
-                                        .on_click(cx.listener(|this, _, w, cx| {
-                                            this.live_navigate(Page::Dns, w, cx)
-                                        })),
-                                ),
-                            )
-                            .child(label(
-                                "Ubuntu의 네트워크 인터페이스별 DNS 서버를 SSH로 조회합니다.",
-                                12.,
-                                MUTED,
-                            )),
-                    )
-                    .when_some(self.resolver.as_ref(), |r, p| {
-                        r.child(
-                            div()
-                                .h(px(320.))
-                                .flex_shrink_0()
-                                .rounded(px(10.))
-                                .overflow_hidden()
-                                .child(p.clone()),
-                        )
-                    });
             } else if let Some(s) = &live.latest {
                 body = match self.page {
                     Page::Docker => body.child(self.live_docker(s, narrow, cx)),

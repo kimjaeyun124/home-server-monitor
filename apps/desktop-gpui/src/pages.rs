@@ -328,9 +328,9 @@ impl Dashboard {
         page
     }
 
-    pub(super) fn dns_page(&self, m: &Monitor, cx: &Context<Self>) -> Div {
+    pub(super) fn demo_dns_page(&self, m: &Monitor, cx: &Context<Self>) -> Div {
         let z = &m.dns;
-        group("Cloudflare  /  DNS")
+        group("로컬 데모 · Cloudflare")
             .child(
                 row()
                     .gap(px(8.))

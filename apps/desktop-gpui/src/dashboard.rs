@@ -13,6 +13,8 @@ mod chat;
 mod console;
 #[path = "deployment_page.rs"]
 mod deployment_page;
+#[path = "dns_page.rs"]
+mod dns_page;
 #[path = "live_docker.rs"]
 mod live_docker;
 #[path = "pages.rs"]
@@ -148,11 +150,11 @@ pub struct Dashboard {
     quick_menu: Option<usize>,
     terminal_logs: console::LogPanels,
     ssh: Option<Entity<ssh_workspace::Workspace>>,
-    resolver: Option<Entity<ssh_pane::Pane>>,
     tab: usize,
     fullscreen: bool,
     notice: String,
     chat: chat::Chat,
+    cloud: dns_page::State,
     deployment: deployment_page::Selection,
 }
 
@@ -226,17 +228,16 @@ impl Dashboard {
             quick_menu: None,
             terminal_logs: Default::default(),
             ssh: None,
-            resolver: None,
             tab: 0,
             fullscreen: false,
             notice: String::new(),
             chat: chat::Chat::default(),
+            cloud: Default::default(),
             deployment: Default::default(),
         }
     }
 
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
-        self.resolver = None;
         self.page = page;
         self.deployment.targets = false;
         self.form = None;
@@ -1171,6 +1172,8 @@ impl Render for Dashboard {
                                 .child(self.add_ai_button(cx).ml_auto())
                         }),
                 );
+            } else if self.page == Page::Dns {
+                body = body.child(bold(title, 21.));
             } else if self.page != Page::Terminal {
                 body = body.child(header);
             }
