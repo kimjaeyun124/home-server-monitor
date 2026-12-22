@@ -319,6 +319,9 @@ fn main() {
             KeyBinding::new("cmd-,", Settings, None),
             KeyBinding::new("cmd-1", Show, None),
             KeyBinding::new("cmd-2", ShowPanel, None),
+            // SSH 작업 공간에 포커스가 있을 때는 숫자 키를 셸 탭 전환에 사용한다.
+            KeyBinding::new("cmd-1", gpui::NoAction {}, Some("SshWorkspace")),
+            KeyBinding::new("cmd-2", gpui::NoAction {}, Some("SshWorkspace")),
         ]);
         // 단축키 전달 중에는 GPUI가 현재 창을 빌리고 있어 같은 창을 다시 갱신할 수 없다.
         cx.on_action(|_: &Show, cx| cx.defer(open_dashboard));
