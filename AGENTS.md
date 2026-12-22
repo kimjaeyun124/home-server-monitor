@@ -29,6 +29,7 @@ Codex가 병합한 직후 별도 요청 없이 실행한다. GitHub에서 직접
 
 ## Mac 미리보기 빌드
 
+- 이 Mac에서 미리보기를 빌드할 때마다 **G10 자동 연결용 개인 빌드**를 기본으로 한다. 빌드와 확인은 로컬에서 진행하며 GitHub Actions를 추가하거나 실행하지 않는다.
 - `apps/desktop-gpui/build-macos.sh`로 빌드하고 기본 작업 폴더의 `apps/desktop-gpui/target/release/Home Server Preview.app` 한 개만 갱신한다. 실행을 요청받으면 스크립트가 출력한 최종 경로를 사용한다.
 - 커밋별 `releases/gpui-*` 폴더나 다른 위치에 미리보기 `.app`을 복사하지 않는다. 빌드 이력은 커밋과 로컬 일지에 남긴다. 실행 중인 앱은 빌드만으로 종료하거나 재실행하지 않는다.
 
