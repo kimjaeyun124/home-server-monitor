@@ -39,6 +39,7 @@ Codex가 병합한 직후 별도 요청 없이 실행한다. GitHub에서 직접
 - 빌드 전에 Home Server Monitor의 활성 프로필이 기존에 승인한 G10인지 `apps/desktop-gpui/src/ubuntu.rs`의 `Profile::parse` 조건과 대조한다. 프로필 ID와 HTTPS 주소가 승인된 대상과 일치하는지 확인할 수 없으면 빌드를 중단하고 기존 앱을 보존한다.
 - 매번 [개인용 빌드 안내](apps/desktop-gpui/README.md#g10-ubuntu-연결과-관리)에 따라 프로필 ID, 줄바꿈 한 개, 끝의 슬래시를 뺀 HTTPS 주소를 순서대로 이어 붙인 UTF-8 문자열의 SHA-256을 소문자 16진수로 계산한다. 이 값을 해당 빌드 명령의 환경 변수 `HSM_G10_PROFILE_SHA256`에만 지정한다. 값이 없으면 일반 빌드로 덮어쓰지 않는다.
 - 빌드 과정에서는 키체인 토큰을 읽지 않는다. 프로필 ID, 주소, 해시, 토큰은 저장소나 작업 일지, 로그에 남기지 않는다.
+- 이 Mac의 모든 미리보기 빌드는 최초 등록한 `Home Server Preview Local Signing` 전용 인증서와 기존 번들 ID를 유지한다. 인증서가 없거나 서명 검증에 실패하면 기존 앱을 보존하고 중단한다. 임시 서명으로 대체하거나 인증서를 자동으로 재발급하지 않는다.
 - `apps/desktop-gpui/build-macos.sh`로 빌드하고 기본 작업 폴더의 `apps/desktop-gpui/target/release/Home Server Preview.app` 한 개만 갱신한다.
 - 커밋별 `releases/gpui-*` 폴더나 다른 위치에 미리보기 `.app`을 복사하지 않는다. 빌드 이력은 커밋과 로컬 일지에 남긴다.
 
