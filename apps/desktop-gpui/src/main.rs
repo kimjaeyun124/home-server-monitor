@@ -23,7 +23,7 @@ use gpui::{
     WindowBounds, WindowOptions, actions, prelude::*, px, size,
 };
 use monitor::Monitor;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tray::{Command, StatusBar};
 
 actions!(home_server, [Show, ShowPanel, Settings, Close, Quit]);
@@ -112,6 +112,11 @@ fn run_command(command: Command, cx: &mut App) {
             let monitor = cx.global::<Session>().monitor.clone();
             monitor.update(cx, |model, cx| {
                 model.paused = !model.paused;
+                if model.paused
+                    && let Some(live) = &mut model.live
+                {
+                    live.tailscale_recovery = Default::default();
+                }
                 cx.notify();
             });
         }
@@ -131,6 +136,13 @@ fn notify_resources(cx: &App, model: &Monitor, body: String, test: bool) {
         body: body.into(),
         actions: Vec::new(),
     });
+}
+
+fn start_tailscale(owner: std::sync::Weak<()>) -> Option<tailscale::Startup> {
+    // 상태 확인 도중 일시 정지하거나 활성 프로필이 바뀌면 시작 명령을 보내지 않는다.
+    let result =
+        tailscale::start(|| ubuntu::Profile::load().is_some() && owner.upgrade().is_some());
+    owner.upgrade().map(|_| result)
 }
 
 // 한 세션의 주기 조회는 직렬로 수행한다. 세션을 교체하면 이전 조회 결과를 폐기한다.
@@ -155,9 +167,13 @@ fn connect_ubuntu(cx: &mut App) {
         });
         return;
     };
-    // 앱 시작 이후의 수동 재연결과 주기 조회는 사용자가 끈 VPN을 다시 켜지 않는다.
-    let startup = ubuntu::Profile::auto_connect() && monitor.read(cx).live.is_none();
+    let personal = ubuntu::Profile::auto_connect();
     let live = ubuntu::Live::default();
+    let startup = if personal && monitor.read(cx).live.is_none() {
+        live.tailscale_recovery.due(Instant::now())
+    } else {
+        None
+    };
     let active = std::sync::Arc::downgrade(&live.session);
     monitor.update(cx, |m, cx| {
         m.paused = false;
@@ -168,7 +184,8 @@ fn connect_ubuntu(cx: &mut App) {
         let opened = cx
             .background_executor()
             .spawn(async move {
-                ubuntu::Client::open(profile).map(|client| (client, startup.then(tailscale::start)))
+                ubuntu::Client::open(profile)
+                    .map(|client| (client, startup.and_then(start_tailscale)))
             })
             .await;
         if active.upgrade().is_none() {
@@ -191,8 +208,7 @@ fn connect_ubuntu(cx: &mut App) {
             if let Some(live) = &mut m.live {
                 live.client = std::sync::Arc::downgrade(&client);
                 if let Some(vpn) = vpn {
-                    live.record(vpn.message().into());
-                    live.tailscale_hint = vpn.hint();
+                    live.note_tailscale(vpn, true);
                     cx.notify();
                 }
             }
@@ -214,22 +230,44 @@ fn connect_ubuntu(cx: &mut App) {
                 if active.upgrade().is_none() {
                     break;
                 }
+                if cx.update(|cx| monitor.read(cx).paused) {
+                    continue;
+                }
                 let fatal = matches!(&result, Err(err) if !err.retry());
-                let accepted = monitor.update(cx, |m, cx| {
-                    if m.paused {
-                        return false;
-                    }
-                    let Some(live) = &mut m.live else {
-                        return false;
-                    };
+                let recovery = monitor.update(cx, |m, cx| {
+                    let live = m.live.as_mut()?;
                     live.accept(result);
                     cx.notify();
-                    true
+                    live.recovery_due(personal, Instant::now())
                 });
-                if accepted && fatal {
+                if fatal {
                     break;
                 }
                 wait = ubuntu::INTERVAL;
+                // 같은 조회 루프에서 복구가 끝날 때까지 기다려 중복 시작과 요청 경합을 막는다.
+                if let Some(owner) = recovery {
+                    let vpn = cx
+                        .background_executor()
+                        .spawn(async move { start_tailscale(owner) })
+                        .await;
+                    if let Some(vpn) = vpn
+                        && active.upgrade().is_some()
+                        && !cx.update(|cx| monitor.read(cx).paused)
+                    {
+                        if matches!(
+                            vpn,
+                            tailscale::Startup::Started | tailscale::Startup::Starting
+                        ) {
+                            wait = 1;
+                        }
+                        monitor.update(cx, |m, cx| {
+                            if let Some(live) = &mut m.live {
+                                live.note_tailscale(vpn, false);
+                                cx.notify();
+                            }
+                        });
+                    }
+                }
             }
             cx.background_executor().timer(Duration::from_secs(1)).await;
             wait = wait.saturating_sub(1);

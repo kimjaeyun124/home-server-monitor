@@ -1,7 +1,8 @@
-//! 개인용 앱의 첫 G10 연결에서만 기존 Tailscale 세션을 시작한다.
+//! 개인용 앱이 G10에 연결할 때 중지된 Tailscale 세션만 다시 시작한다.
 use serde::Deserialize;
 use std::{
     process::{Command, Stdio},
+    sync::{Arc, Weak},
     thread,
     time::{Duration, Instant},
 };
@@ -55,8 +56,35 @@ impl Startup {
     }
 }
 
-pub fn start() -> Startup {
-    check_and_start(run)
+// G10의 일반 조회 주기와 별개로 CLI 호출만 늦춘다. 세션 교체나 일시 정지로
+// Recovery가 사라지면 상태 확인 중이던 작업도 다음 명령을 실행할 수 없다.
+#[derive(Default)]
+pub struct Recovery {
+    owner: Arc<()>,
+    next: Option<Instant>,
+    delay_secs: u64,
+}
+
+impl Recovery {
+    pub fn due(&self, now: Instant) -> Option<Weak<()>> {
+        self.next
+            .is_none_or(|next| now >= next)
+            .then(|| Arc::downgrade(&self.owner))
+    }
+
+    pub fn checked(&mut self, now: Instant) {
+        self.delay_secs = (self.delay_secs * 2).clamp(10, 60);
+        self.next = Some(now + Duration::from_secs(self.delay_secs));
+    }
+}
+
+pub fn start(allowed: impl Fn() -> bool) -> Startup {
+    check_and_start(|args| {
+        if !allowed() {
+            return None;
+        }
+        run(args)
+    })
 }
 
 fn check_and_start(mut invoke: impl FnMut(&[&str]) -> Option<Vec<u8>>) -> Startup {
@@ -128,6 +156,23 @@ mod tests {
         serde_json::json!({"BackendState": state, "Self": {"Online": online}})
             .to_string()
             .into_bytes()
+    }
+
+    #[test]
+    fn recovery_limits_repeated_checks_and_cancels_pending_work_on_reset() {
+        let mut recovery = Recovery::default();
+        let mut now = Instant::now();
+        let pending = recovery.due(now).unwrap();
+        for seconds in [10, 20, 40, 60, 60] {
+            recovery.checked(now);
+            now += Duration::from_secs(seconds);
+            assert!(recovery.due(now - Duration::from_millis(1)).is_none());
+            assert!(recovery.due(now).is_some());
+        }
+        recovery.checked(now);
+        recovery = Recovery::default();
+        assert!(pending.upgrade().is_none());
+        assert!(recovery.due(now).is_some());
     }
 
     #[test]

@@ -628,12 +628,32 @@ pub struct Live {
     control_sample: Option<OffsetDateTime>,
     pub latest: Option<Snapshot>,
     pub tailscale_hint: Option<&'static str>,
+    pub tailscale_recovery: crate::tailscale::Recovery,
     pub error: Option<Failure>,
     pub events: VecDeque<(OffsetDateTime, String)>,
     history: VecDeque<[Option<f32>; 3]>,
 }
 
 impl Live {
+    pub fn recovery_due(&self, personal: bool, now: std::time::Instant) -> Option<Weak<()>> {
+        if personal && matches!(self.error, Some(Failure::Offline | Failure::Interrupted)) {
+            return self.tailscale_recovery.due(now);
+        }
+        None
+    }
+
+    pub fn note_tailscale(&mut self, vpn: crate::tailscale::Startup, initial: bool) {
+        use crate::tailscale::Startup;
+        if !initial || vpn != Startup::Running {
+            self.tailscale_recovery.checked(std::time::Instant::now());
+        }
+        let hint = vpn.hint();
+        if initial || vpn == Startup::Started || hint.is_some() && hint != self.tailscale_hint {
+            self.record(vpn.message().into());
+        }
+        self.tailscale_hint = hint;
+    }
+
     pub fn control_blocker(&self) -> Option<&'static str> {
         if self.control_running {
             return Some("G10에서 Docker 작업을 처리하고 있습니다.");
@@ -700,6 +720,7 @@ impl Live {
             Ok(s) => {
                 self.tailscale_hint = None;
                 if self.latest.is_none() {
+                    self.tailscale_recovery = Default::default();
                     eprintln!("G10 · Ubuntu 실측 연결됨");
                     self.record("G10 실시간 조회 연결됨".into());
                 } else if let Some(previous) = &self.latest
@@ -865,6 +886,54 @@ mod tests {
         assert!(matches!(parse(json!({})), Err(Failure::Invalid)));
         assert!(Failure::Offline.retry() && Failure::Stale.retry());
         assert!(!Failure::Keychain.retry() && !Failure::Profile.retry() && !Failure::Auth.retry());
+    }
+
+    #[test]
+    fn only_personal_transport_failures_schedule_tailscale_recovery() {
+        let mut live = Live::default();
+        let now = std::time::Instant::now();
+        assert!(live.recovery_due(true, now).is_none());
+        for error in [
+            Failure::Profile,
+            Failure::Keychain,
+            Failure::Auth,
+            Failure::NotReady,
+            Failure::UnexpectedStatus(404),
+            Failure::Oversize,
+            Failure::Invalid,
+            Failure::Stale,
+        ] {
+            live.accept(Err(error));
+            assert!(live.recovery_due(true, now).is_none());
+        }
+        for error in [Failure::Offline, Failure::Interrupted] {
+            live.accept(Err(error));
+            assert!(live.recovery_due(false, now).is_none());
+            assert!(live.recovery_due(true, now).is_some());
+        }
+    }
+
+    #[test]
+    fn new_measurement_rearms_recovery_without_replacing_the_session() {
+        use crate::tailscale::Startup;
+        let mut live = Live::default();
+        let session = Arc::downgrade(&live.session);
+        live.accept(parse(snapshot(1)));
+        live.accept(Err(Failure::Offline));
+        let now = std::time::Instant::now();
+        let owner = live.recovery_due(true, now).unwrap();
+        live.note_tailscale(Startup::Starting, false);
+        let events = live.events.len();
+        live.note_tailscale(Startup::Starting, false);
+        assert_eq!(live.events.len(), events);
+        assert!(live.recovery_due(true, now).is_none());
+        assert!(live.latest.is_none());
+        live.accept(parse(snapshot(2)));
+        assert_eq!(live.status(false), "연결됨");
+        assert!(live.tailscale_hint.is_none() && owner.upgrade().is_none());
+        assert!(session.upgrade().is_some());
+        live.accept(Err(Failure::Offline));
+        assert!(live.recovery_due(true, now).is_some());
     }
 
     #[test]
