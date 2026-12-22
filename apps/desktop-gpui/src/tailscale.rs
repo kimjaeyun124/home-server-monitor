@@ -159,6 +159,23 @@ mod tests {
     }
 
     #[test]
+    fn recovery_limits_repeated_checks_and_cancels_pending_work_on_reset() {
+        let mut recovery = Recovery::default();
+        let mut now = Instant::now();
+        let pending = recovery.due(now).unwrap();
+        for seconds in [10, 20, 40, 60, 60] {
+            recovery.checked(now);
+            now += Duration::from_secs(seconds);
+            assert!(recovery.due(now - Duration::from_millis(1)).is_none());
+            assert!(recovery.due(now).is_some());
+        }
+        recovery.checked(now);
+        recovery = Recovery::default();
+        assert!(pending.upgrade().is_none());
+        assert!(recovery.due(now).is_some());
+    }
+
+    #[test]
     fn only_stopped_may_request_up() {
         for (reply, expected) in [
             (Some(status("Running", true)), Startup::Running),

@@ -889,6 +889,54 @@ mod tests {
     }
 
     #[test]
+    fn only_personal_transport_failures_schedule_tailscale_recovery() {
+        let mut live = Live::default();
+        let now = std::time::Instant::now();
+        assert!(live.recovery_due(true, now).is_none());
+        for error in [
+            Failure::Profile,
+            Failure::Keychain,
+            Failure::Auth,
+            Failure::NotReady,
+            Failure::UnexpectedStatus(404),
+            Failure::Oversize,
+            Failure::Invalid,
+            Failure::Stale,
+        ] {
+            live.accept(Err(error));
+            assert!(live.recovery_due(true, now).is_none());
+        }
+        for error in [Failure::Offline, Failure::Interrupted] {
+            live.accept(Err(error));
+            assert!(live.recovery_due(false, now).is_none());
+            assert!(live.recovery_due(true, now).is_some());
+        }
+    }
+
+    #[test]
+    fn new_measurement_rearms_recovery_without_replacing_the_session() {
+        use crate::tailscale::Startup;
+        let mut live = Live::default();
+        let session = Arc::downgrade(&live.session);
+        live.accept(parse(snapshot(1)));
+        live.accept(Err(Failure::Offline));
+        let now = std::time::Instant::now();
+        let owner = live.recovery_due(true, now).unwrap();
+        live.note_tailscale(Startup::Starting, false);
+        let events = live.events.len();
+        live.note_tailscale(Startup::Starting, false);
+        assert_eq!(live.events.len(), events);
+        assert!(live.recovery_due(true, now).is_none());
+        assert!(live.latest.is_none());
+        live.accept(parse(snapshot(2)));
+        assert_eq!(live.status(false), "연결됨");
+        assert!(live.tailscale_hint.is_none() && owner.upgrade().is_none());
+        assert!(session.upgrade().is_some());
+        live.accept(Err(Failure::Offline));
+        assert!(live.recovery_due(true, now).is_some());
+    }
+
+    #[test]
     fn first_measurement_clears_the_startup_hint_for_future_outages() {
         let mut live = Live {
             tailscale_hint: Some("Tailscale 로그인 필요"),
