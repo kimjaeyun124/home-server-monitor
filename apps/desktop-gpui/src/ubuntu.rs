@@ -627,6 +627,7 @@ pub struct Live {
     pub control_notice: Option<String>,
     control_sample: Option<OffsetDateTime>,
     pub latest: Option<Snapshot>,
+    pub tailscale_hint: Option<&'static str>,
     pub error: Option<Failure>,
     pub events: VecDeque<(OffsetDateTime, String)>,
     history: VecDeque<[Option<f32>; 3]>,
@@ -697,6 +698,7 @@ impl Live {
     pub fn accept(&mut self, result: Result<Snapshot, Failure>) {
         match result {
             Ok(s) => {
+                self.tailscale_hint = None;
                 if self.latest.is_none() {
                     eprintln!("G10 · Ubuntu 실측 연결됨");
                     self.record("G10 실시간 조회 연결됨".into());
@@ -863,6 +865,20 @@ mod tests {
         assert!(matches!(parse(json!({})), Err(Failure::Invalid)));
         assert!(Failure::Offline.retry() && Failure::Stale.retry());
         assert!(!Failure::Keychain.retry() && !Failure::Profile.retry() && !Failure::Auth.retry());
+    }
+
+    #[test]
+    fn first_measurement_clears_the_startup_hint_for_future_outages() {
+        let mut live = Live {
+            tailscale_hint: Some("Tailscale 로그인 필요"),
+            ..Live::default()
+        };
+        live.accept(Err(Failure::Offline));
+        assert!(live.tailscale_hint.is_some());
+        live.accept(parse(snapshot(1)));
+        assert!(live.latest.is_some());
+        live.accept(Err(Failure::Offline));
+        assert!(live.tailscale_hint.is_none());
     }
 
     #[test]
