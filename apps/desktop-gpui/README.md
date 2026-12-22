@@ -14,6 +14,19 @@ app=$(./apps/desktop-gpui/build-macos.sh) && open "$app"
 
 빌드 스크립트는 잠금 파일에 지정된 의존성을 사용하고, 미리보기 전용 아이콘을 복사한 뒤 로컬 실행용으로 서명합니다. 앱 식별자는 `com.homeservermonitor.gpui-preview`입니다. 배포용 인증서 서명 및 공증은 포함하지 않습니다. 실행할 때 GPUI가 Metal 셰이더를 컴파일하므로 첫 창이 열릴 때 시간이 걸릴 수 있습니다. `gpui_platform`의 `font-kit` 기능은 macOS에서 한글과 숫자를 표시하는 데 필요합니다.
 
+## Mac 미리보기 서명
+
+G10 개인용 빌드는 **Home Server Preview Local Signing** 인증서로 서명합니다. 키체인이 업데이트된 앱도 식별할 수 있도록 인증서와 번들 ID를 함께 서명 요건으로 사용합니다. 다음 설정은 이 Mac에서 한 번만 진행합니다.
+
+1. 로그인 키체인에 해당 이름의 코드 서명 인증서와 개인 키가 있는지 확인하세요. 처음 설정하는 Mac에서는 키체인 접근의 인증서 지원으로 로컬 코드 서명용 자체 서명 인증서를 만드세요. 개인 키는 이 Mac에만 보관하세요.
+2. `security find-identity -p codesigning "$HOME/Library/Keychains/login.keychain-db"`에서 해당 인증서의 40자리 지문을 확인하세요. 같은 이름이 여러 개면 키체인에서 사용할 인증서 지문을 먼저 대조하세요.
+3. `~/Library/Application Support/com.homeservermonitor.gpui-preview/signing-identity`에 공백과 구분 기호 없이 인증서 지문만 한 줄로 저장하세요. 폴더 권한은 `700`, 파일 권한은 `600`을 권장합니다. 이 파일에는 G10 프로필 해시나 토큰을 넣지 않습니다.
+4. 빌드할 때 `codesign`이 전용 개인 키 사용을 요청하거나 실행할 때 `home-server-preview`가 G10 키체인 항목을 요청할 수 있습니다. 요청자와 항목을 확인한 뒤 해당 앱의 접근을 계속 허용하려면 **항상 허용**을 선택하세요. 모든 앱에 접근을 허용할 필요는 없습니다.
+
+전용 인증서를 등록한 Mac에서는 일반 빌드도 같은 서명을 사용합니다. 인증서, 개인 키 또는 설정 파일이 사라지면 기존 설정을 복구하세요. 빌드 스크립트는 G10 개인용 빌드와 기존 인증서 서명 앱을 임시 서명으로 대체하지 않습니다.
+
+macOS의 파일 기반 키체인은 [앱 허용 목록과 접근 파티션을 따로 확인합니다](https://developer.apple.com/forums/thread/845980). 로컬 인증서로 서명한 미리보기는 [실행 파일의 코드 해시(CDHash)로 구분될 수 있습니다](https://github.com/apple-oss-distributions/Security/blob/main/securityd/src/clientid.cpp). 이 해시가 달라지면 이전에 **항상 허용**을 선택해도 승인을 다시 요청할 수 있습니다.
+
 ## G10 Ubuntu 연결과 관리
 
 기존 Home Server Monitor에서 G10을 활성 서버로 선택하고 Tailscale HTTPS 주소와 키체인에 저장된 토큰을 확인합니다. 이 Mac에서 Tailscale로 G10에 접근할 수 있어야 합니다. macOS가 키체인 접근을 요청할 수 있습니다. 미리보기는 기존 설정과 키체인 항목을 수정하지 않습니다.
