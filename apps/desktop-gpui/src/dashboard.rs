@@ -9,6 +9,8 @@ use crate::{
 mod actions;
 #[path = "chat.rs"]
 mod chat;
+#[path = "codex_panel.rs"]
+mod codex_panel;
 #[path = "console.rs"]
 mod console;
 #[path = "deployment_page.rs"]
@@ -167,6 +169,9 @@ pub struct Dashboard {
     fullscreen: bool,
     notice: String,
     chat: chat::Chat,
+    codex: Entity<codex_panel::Panel>,
+    codex_open: bool,
+    codex_return: Option<FocusHandle>,
     cloud: dns_page::State,
     deployment: deployment_page::Selection,
     projects: live_projects::State,
@@ -250,6 +255,9 @@ impl Dashboard {
             fullscreen: false,
             notice: String::new(),
             chat: chat::Chat::default(),
+            codex: Self::codex_panel(window, cx),
+            codex_open: false,
+            codex_return: None,
             cloud: Default::default(),
             deployment: Default::default(),
             projects: Default::default(),
@@ -259,6 +267,8 @@ impl Dashboard {
 
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
         self.projects.cancel_confirmation();
+        self.codex_open = false;
+        self.codex_return = None;
         self.page = page;
         self.deployment.targets = false;
         self.form = None;
@@ -1136,6 +1146,29 @@ fn usage(c: &crate::monitor::Container, sample: Sample) -> (String, String) {
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = self.dashboard_body(window, cx);
+        let width = window.viewport_size().width;
+        let dock = width >= px(1440.);
+        row()
+            .size_full()
+            .relative()
+            .child(div().flex_1().h_full().min_w_0().child(body))
+            .when(self.codex_open, |r| {
+                r.child(
+                    div()
+                        .h_full()
+                        .w(px(388.).min(width))
+                        .flex_shrink_0()
+                        .when(!dock, |d| d.absolute().right_0().top_0().shadow_lg())
+                        .occlude()
+                        .child(self.codex.clone()),
+                )
+            })
+    }
+}
+
+impl Dashboard {
+    fn dashboard_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let m = self.monitor.read(cx);
         if let Some(live) = &m.live {
             return self.live_dashboard(m, live, window, cx);
@@ -1198,6 +1231,9 @@ impl Render for Dashboard {
                         MUTED,
                     )),
             )
+            .when(self.page == Page::Overview, |r| {
+                r.child(self.analysis_button(cx))
+            })
             .when(self.page == Page::Overview && h.id == 1, |r| {
                 r.child(
                     button("g10-ssh", "G10 SSH", true)
@@ -1243,9 +1279,14 @@ impl Render for Dashboard {
                         .gap(px(10.))
                         .flex_shrink_0()
                         .child(bold(title, 21.))
+                        .child(self.codex_button(cx))
                         .when(self.chat.connection().is_some(), |r| {
-                            r.child(label("이 창에서만 대화가 유지됩니다.", 12., MUTED))
-                                .child(self.add_ai_button(cx).ml_auto())
+                            r.child(label(
+                                "추가한 봇의 대화는 이 창에서만 유지됩니다.",
+                                12.,
+                                MUTED,
+                            ))
+                            .child(self.add_ai_button(cx).ml_auto())
                         }),
                 );
             } else if self.page == Page::Dns {

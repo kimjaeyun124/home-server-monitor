@@ -4,13 +4,13 @@ use crate::lab::Result;
 use gpui::{App, ScrollHandle};
 use std::rc::Rc;
 
-struct Conversation {
+pub(super) struct Conversation {
     name: String,
     api: Arc<Connection>,
     input: Entity<Input>,
-    history: Vec<Exchange>,
-    pending: Option<(Rc<()>, String)>,
-    error: Option<(&'static str, String)>,
+    pub(super) history: Vec<Exchange>,
+    pub(super) pending: Option<(Rc<()>, String)>,
+    pub(super) error: Option<(&'static str, String)>,
     scroll: ScrollHandle,
 }
 
@@ -63,6 +63,17 @@ pub(super) struct Chat {
 }
 
 impl Chat {
+    pub(super) fn codex(&self) -> Option<&Conversation> {
+        self.bots.iter().find(|b| b.api.is_codex())
+    }
+
+    pub(super) fn clear_codex(&mut self) {
+        if let Some(bot) = self.bots.iter_mut().find(|b| b.api.is_codex()) {
+            bot.history.clear();
+            bot.error = None;
+        }
+    }
+
     fn current(&self) -> Option<&Conversation> {
         self.bots.get(self.selected)
     }
@@ -92,7 +103,7 @@ impl Chat {
             {
                 return Err("중복되지 않는 이름을 1~24자로 입력하세요.");
             }
-            if self.bots.len() >= 16 {
+            if self.bots.iter().filter(|b| !b.api.is_codex()).count() >= 16 {
                 return Err("최대 16개입니다. 사용하지 않는 연결을 해제하세요.");
             }
             self.selected = self.bots.len();
@@ -134,13 +145,63 @@ impl Dashboard {
         }
     }
 
+    pub(super) fn send_codex(
+        &mut self,
+        question: &str,
+        include_history: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let index = self
+            .chat
+            .bots
+            .iter()
+            .position(|b| b.api.is_codex())
+            .unwrap_or_else(|| {
+                let mut name = "Codex".to_owned();
+                let mut suffix = 1;
+                while self
+                    .chat
+                    .bots
+                    .iter()
+                    .any(|b| b.name.eq_ignore_ascii_case(&name))
+                {
+                    suffix += 1;
+                    name = format!("Codex · CLI {suffix}");
+                }
+                self.chat
+                    .bots
+                    .push(Conversation::new(&name, Connection::codex(), cx));
+                self.chat.bots.len() - 1
+            });
+        let bot = &self.chat.bots[index];
+        if bot.pending.is_some() || bot.input.read(cx).composing() {
+            return false;
+        }
+        // 기존 AI 화면에서 작성 중이던 초안과 선택한 봇은 그대로 둔다.
+        self.send_question(index, Some((question.to_owned(), include_history)), w, cx);
+        true
+    }
+
     pub(super) fn send_message(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(bot) = self.chat.bots.get_mut(self.chat.selected) else {
+        self.send_question(self.chat.selected, None, w, cx);
+    }
+
+    fn send_question(
+        &mut self,
+        index: usize,
+        prepared: Option<(String, bool)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bot) = self.chat.bots.get_mut(index) else {
             return;
         };
         let api = bot.api.clone();
         let field = bot.input.read(cx);
-        let question = field.text.trim().to_owned();
+        let from_panel = prepared.is_some();
+        let (question, include_history) =
+            prepared.unwrap_or_else(|| (field.text.trim().to_owned(), true));
         if field.composing() || question.is_empty() || bot.pending.is_some() {
             return;
         }
@@ -150,12 +211,18 @@ impl Dashboard {
         let history = bot
             .history
             .iter()
-            .skip(bot.history.len().saturating_sub(6))
+            .skip(
+                bot.history
+                    .len()
+                    .saturating_sub(if include_history { 6 } else { 0 }),
+            )
             .cloned()
             .collect::<Vec<_>>();
-        bot.input.update(cx, |f, c| f.set(String::new(), c));
         bot.scroll.scroll_to_bottom();
-        self.focus_chat(w, cx);
+        if !from_panel {
+            bot.input.update(cx, |f, c| f.set(String::new(), c));
+            self.focus_chat(w, cx);
+        }
         cx.notify();
         let task = cx
             .background_executor()
@@ -305,7 +372,9 @@ impl Dashboard {
                             || !bot.input.read(cx).text.is_empty(),
                         |r| r.child(self.act("reset-chat", "대화 지우기", Action::ClearChat, cx)),
                     )
-                    .child(self.act("edit-bot", "연결 설정", Action::ConfigureBot(None), cx))
+                    .when(!api.is_codex(), |r| {
+                        r.child(self.act("edit-bot", "연결 설정", Action::ConfigureBot(None), cx))
+                    })
                     .child(self.act("disconnect", "연결 해제", Action::DisconnectBot, cx)),
             );
         let bubble = |user: bool, text: &str| {
