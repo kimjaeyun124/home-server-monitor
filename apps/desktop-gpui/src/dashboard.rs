@@ -109,6 +109,14 @@ fn button(id: impl Into<gpui::ElementId>, text: &'static str, active: bool) -> S
         .child(label(text, 12., if active { CPU } else { MUTED }).font_weight(FontWeight::MEDIUM))
 }
 
+const DOCKER_OVERVIEW_LIMIT: usize = 3;
+
+#[derive(Clone, Copy, PartialEq)]
+enum DockerMetric {
+    Cpu,
+    Memory,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Overview,
@@ -141,6 +149,7 @@ pub struct Dashboard {
     selected: Option<usize>,
     live_selected: Option<String>,
     pending_action: Option<crate::ubuntu::ControlRequest>,
+    overview_metric: DockerMetric,
     filter: usize,
     sort: usize,
     search: Entity<Input>,
@@ -223,6 +232,7 @@ impl Dashboard {
             selected: None,
             live_selected: None,
             pending_action: None,
+            overview_metric: DockerMetric::Cpu,
             filter: 0,
             sort: 0,
             search,
@@ -756,6 +766,48 @@ impl Dashboard {
             })))
     }
 
+    fn docker_ranking(&self, cx: &Context<Self>) -> Div {
+        let choices = [(DockerMetric::Cpu, "CPU"), (DockerMetric::Memory, "메모리")];
+        row()
+            .ml_auto()
+            .gap(px(8.))
+            .child(label(format!("상위 {DOCKER_OVERVIEW_LIMIT}개"), 12., MUTED))
+            .child(
+                row()
+                    .p(px(2.))
+                    .rounded(px(8.))
+                    .bg(rgb(0xf1f4f9))
+                    .children(choices.map(|(metric, title)| {
+                        let selected = self.overview_metric == metric;
+                        row()
+                            .id(title)
+                            .role(gpui::Role::Button)
+                            .aria_label(format!("{title} 사용량 순으로 보기"))
+                            .cursor_pointer()
+                            .h(px(26.))
+                            .px(px(11.))
+                            .rounded(px(6.))
+                            .when(selected, |r| r.bg(rgb(0xffffff)).shadow_sm())
+                            .when(!selected, |r| r.hover(|s| s.bg(rgb(BLUE_BG))))
+                            .child(
+                                label(title, 12., if selected { CPU } else { MUTED })
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.overview_metric = metric;
+                                cx.notify();
+                            }))
+                    })),
+            )
+    }
+
+    fn docker_value(&self, text: String, metric: DockerMetric) -> Div {
+        label(text, 13., INK).text_right().when(
+            self.page == Page::Overview && self.overview_metric == metric,
+            |v| v.text_color(rgb(CPU)).font_weight(FontWeight::SEMIBOLD),
+        )
+    }
+
     fn docker(&self, sample: Sample, cx: &Context<Self>) -> Div {
         let host = self.monitor.read(cx).lab.current();
         let overview = self.page == Page::Overview;
@@ -769,20 +821,30 @@ impl Dashboard {
             .iter()
             .enumerate()
             .filter(|(_, c)| {
-                overview
-                    || ((match self.filter {
-                        1 => c.status == Status::Running,
-                        2 => c.status == Status::Stopped,
-                        3 => c.status == Status::Restarting,
-                        _ => true,
-                    }) && (query.is_empty()
-                        || c.name.contains(&query)
-                        || c.image.to_lowercase().contains(&query)))
+                if overview {
+                    return c.status == Status::Running;
+                }
+                (match self.filter {
+                    1 => c.status == Status::Running,
+                    2 => c.status == Status::Stopped,
+                    3 => c.status == Status::Restarting,
+                    _ => true,
+                }) && (query.is_empty()
+                    || c.name.contains(&query)
+                    || c.image.to_lowercase().contains(&query))
             })
             .collect();
         if overview {
-            rows.sort_by_key(|(_, c)| c.status == Status::Running);
-            rows.truncate(3);
+            rows.sort_by(|(_, a), (_, b)| {
+                let cpu = b.cpu(sample).total_cmp(&a.cpu(sample));
+                let memory = b.memory_mib.cmp(&a.memory_mib);
+                match self.overview_metric {
+                    DockerMetric::Cpu => cpu.then(memory),
+                    DockerMetric::Memory => memory.then(cpu),
+                }
+                .then_with(|| a.name.cmp(&b.name))
+            });
+            rows.truncate(DOCKER_OVERVIEW_LIMIT);
         } else {
             match self.sort {
                 1 => rows.sort_by(|a, b| b.1.cpu(sample).total_cmp(&a.1.cpu(sample))),
@@ -813,12 +875,10 @@ impl Dashboard {
                         MUTED,
                     ))
                     .when(overview, |el| {
-                        el.child(
-                            button("docker-filter", "전체 보기", true)
-                                .ml_auto()
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.navigate(Page::Docker, cx)),
-                                ),
+                        el.child(self.docker_ranking(cx)).child(
+                            button("docker-filter", "전체 보기", true).on_click(
+                                cx.listener(|this, _, _, cx| this.navigate(Page::Docker, cx)),
+                            ),
                         )
                     })
                     .when(!overview, |el| {
@@ -913,8 +973,8 @@ impl Dashboard {
                         color,
                     )))
                     .child(label(c.port.to_string(), 12., MUTED).w(px(85.)).truncate())
-                    .child(label(cpu, 13., INK).text_right().w(px(80.)))
-                    .child(label(ram, 13., INK).text_right().w(px(110.)))
+                    .child(self.docker_value(cpu, DockerMetric::Cpu).w(px(80.)))
+                    .child(self.docker_value(ram, DockerMetric::Memory).w(px(110.)))
                     .child(icon("m9 5 7 7-7 7", MUTED, 14.).ml(px(12.)))
             }))
     }

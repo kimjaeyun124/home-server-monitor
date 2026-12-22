@@ -30,6 +30,10 @@ fn memory(c: &Container) -> String {
         .map_or_else(|| "—".into(), |n| format!("{:.1} MiB", n as f64 / 1048576.))
 }
 
+fn measured_cpu(c: &Container) -> Option<f32> {
+    c.cpu_percent.filter(|n| n.is_finite() && *n >= 0.)
+}
+
 fn state(c: &Container) -> Div {
     let color = match c.state.as_str() {
         "running" if c.health.as_deref() != Some("unhealthy") => GREEN,
@@ -147,22 +151,38 @@ impl Dashboard {
             .containers()
             .iter()
             .filter(|c| {
+                if overview {
+                    return c.state == "running"
+                        && match self.overview_metric {
+                            DockerMetric::Cpu => measured_cpu(c).is_some(),
+                            DockerMetric::Memory => c.memory_bytes.is_some(),
+                        };
+                }
                 let group = match c.state.as_str() {
                     "running" => 1,
                     "stopped" | "exited" => 2,
                     "restarting" => 3,
                     _ => 4,
                 };
-                overview
-                    || ((self.filter == 0 || self.filter == group)
-                        && (query.is_empty()
-                            || c.name.to_lowercase().contains(&query)
-                            || c.image.to_lowercase().contains(&query)))
+                (self.filter == 0 || self.filter == group)
+                    && (query.is_empty()
+                        || c.name.to_lowercase().contains(&query)
+                        || c.image.to_lowercase().contains(&query))
             })
             .collect();
         if overview {
-            rows.sort_by_key(|c| c.state == "running" && c.health.as_deref() != Some("unhealthy"));
-            rows.truncate(3);
+            rows.sort_by(|a, b| {
+                let cpu = measured_cpu(b)
+                    .unwrap_or(-1.)
+                    .total_cmp(&measured_cpu(a).unwrap_or(-1.));
+                let memory = b.memory_bytes.cmp(&a.memory_bytes);
+                match self.overview_metric {
+                    DockerMetric::Cpu => cpu.then(memory),
+                    DockerMetric::Memory => memory.then(cpu),
+                }
+                .then_with(|| a.name.cmp(&b.name))
+            });
+            rows.truncate(DOCKER_OVERVIEW_LIMIT);
         } else {
             match self.sort {
                 1 => rows.sort_by(|a, b| {
@@ -181,9 +201,14 @@ impl Dashboard {
                 .child(bold("Docker 컨테이너", 15.))
                 .child(label(s.docker_label(), 12., MUTED))
                 .when(overview, |r| {
-                    r.child(button("docker-all", "전체 보기", true).ml_auto().on_click(
-                        cx.listener(|this, _, w, cx| this.live_navigate(Page::Docker, w, cx)),
-                    ))
+                    r.when(s.docker().is_some(), |r| r.child(self.docker_ranking(cx)))
+                        .child(
+                            button("docker-all", "전체 보기", true)
+                                .when(s.docker().is_none(), |button| button.ml_auto())
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.live_navigate(Page::Docker, w, cx)
+                                })),
+                        )
                 })
                 .when(!overview, |r| {
                     r.child(div().w(px(218.)).ml_auto().child(self.search.clone()))
@@ -238,7 +263,17 @@ impl Dashboard {
                     ),
             )
             .when(rows.is_empty(), |r| {
-                r.child(label("표시할 컨테이너가 없습니다.", 13., MUTED).my(px(14.)))
+                let message = if !overview {
+                    "표시할 컨테이너가 없습니다."
+                } else if s.docker().is_some_and(|d| d.running_containers == 0) {
+                    "실행 중인 컨테이너가 없습니다."
+                } else {
+                    match self.overview_metric {
+                        DockerMetric::Cpu => "실행 중인 컨테이너의 CPU 측정값이 없습니다.",
+                        DockerMetric::Memory => "실행 중인 컨테이너의 메모리 측정값이 없습니다.",
+                    }
+                };
+                r.child(label(message, 13., MUTED).my(px(14.)))
             })
             .children(rows.into_iter().enumerate().map(|(index, c)| {
                 row()
@@ -286,14 +321,12 @@ impl Dashboard {
                                 )
                             })
                             .child(
-                                label(value(c.cpu_percent, "%"), 13., INK)
-                                    .text_right()
+                                self.docker_value(value(c.cpu_percent, "%"), DockerMetric::Cpu)
                                     .flex_shrink_0()
                                     .w(px(CPU_WIDTH)),
                             )
                             .child(
-                                label(memory(c), 13., INK)
-                                    .text_right()
+                                self.docker_value(memory(c), DockerMetric::Memory)
                                     .flex_shrink_0()
                                     .w(px(MEMORY_WIDTH)),
                             ),
