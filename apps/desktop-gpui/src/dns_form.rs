@@ -163,7 +163,7 @@ impl Dashboard {
                     _ => cf::Client::new(token, writable)?,
                 };
                 d.fields[0].1.update(cx, |f, c| f.set(String::new(), c));
-                self.cloud_connect(client, true, cx);
+                self.cloud_connect(client, cx);
             }
             Action::CloudDisconnect => self.cloud_disconnect(cx),
             Action::CloudEdit(zone, old) => {
