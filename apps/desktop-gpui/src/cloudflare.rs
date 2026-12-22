@@ -448,3 +448,66 @@ impl Client {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_create_and_delete_change_the_record_count() {
+        let record: Record = serde_json::from_str(
+            r#"{"id":"test","type":"TXT","name":"demo.example.org","content":"v1","ttl":60}"#,
+        )
+        .unwrap();
+        let mut change = Change {
+            zone: Zone {
+                id: "zone".into(),
+                name: "example.org".into(),
+                status: "active".into(),
+                account: None,
+            },
+            before: None,
+            after: Some(record.fields.clone()),
+        };
+        assert_eq!(change.record_counts(10), Some((10, 11)));
+        change.before = Some(record);
+        assert_eq!(change.record_counts(11), None);
+        change.after = None;
+        assert_eq!(change.record_counts(11), Some((11, 10)));
+        assert_eq!(change.record_counts(0), None);
+    }
+
+    #[test]
+    fn first_reload_accepts_stale_or_current_totals_without_double_counting() {
+        for (before, after, pages) in [
+            (0, 1, 1),
+            (1, 0, 1),
+            (10, 11, 1),
+            (11, 10, 1),
+            (20, 21, 2),
+            (21, 20, 1),
+            (40, 41, 3),
+        ] {
+            for returned in [before, after] {
+                let mut info = PageInfo {
+                    page: 1,
+                    total_count: returned,
+                    total_pages: before.div_ceil(PAGE_SIZE).max(1),
+                };
+                info.apply_record_counts((before, after));
+                assert_eq!((info.total_count, info.total_pages), (after, pages));
+            }
+        }
+    }
+
+    #[test]
+    fn first_reload_preserves_a_different_server_total() {
+        let mut info = PageInfo {
+            page: 2,
+            total_count: 42,
+            total_pages: 3,
+        };
+        info.apply_record_counts((21, 20));
+        assert_eq!((info.page, info.total_count, info.total_pages), (2, 42, 3));
+    }
+}
