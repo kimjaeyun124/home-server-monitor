@@ -21,11 +21,19 @@ G10 개인용 빌드는 **Home Server Preview Local Signing** 인증서로 서�
 1. 로그인 키체인에 해당 이름의 코드 서명 인증서와 개인 키가 있는지 확인하세요. 처음 설정하는 Mac에서는 키체인 접근의 인증서 지원으로 로컬 코드 서명용 자체 서명 인증서를 만드세요. 개인 키는 이 Mac에만 보관하세요.
 2. `security find-identity -p codesigning "$HOME/Library/Keychains/login.keychain-db"`에서 해당 인증서의 40자리 지문을 확인하세요. 같은 이름이 여러 개면 키체인에서 사용할 인증서 지문을 먼저 대조하세요.
 3. `~/Library/Application Support/com.homeservermonitor.gpui-preview/signing-identity`에 공백과 구분 기호 없이 인증서 지문만 한 줄로 저장하세요. 폴더 권한은 `700`, 파일 권한은 `600`을 권장합니다. 이 파일에는 G10 프로필 해시나 토큰을 넣지 않습니다.
-4. 빌드할 때 `codesign`이 전용 개인 키 사용을 요청하거나 실행할 때 `home-server-preview`가 G10 키체인 항목을 요청할 수 있습니다. 요청자와 항목을 확인한 뒤 해당 앱의 접근을 계속 허용하려면 **항상 허용**을 선택하세요. 모든 앱에 접근을 허용할 필요는 없습니다.
+4. 빌드할 때 `codesign`이 전용 개인 키 사용을 요청할 수 있습니다. G10 개인용 빌드의 첫 실행 때는 **Home Server Keychain Helper**가 기존 `com.homeservermonitor.desktop`의 G10 항목을 요청합니다. 요청자와 항목을 확인하고 해당 프로그램의 접근을 계속 허용하려면 **항상 허용**을 선택하세요. 모든 앱에 접근을 허용할 필요는 없습니다.
 
 전용 인증서를 등록한 Mac에서는 일반 빌드도 같은 서명을 사용합니다. 인증서, 개인 키 또는 설정 파일이 사라지면 기존 설정을 복구하세요. 빌드 스크립트는 G10 개인용 빌드와 기존 인증서 서명 앱을 임시 서명으로 대체하지 않습니다.
 
 macOS의 파일 기반 키체인은 [앱 허용 목록과 접근 파티션을 따로 확인합니다](https://developer.apple.com/forums/thread/845980). 로컬 인증서로 서명한 미리보기는 [실행 파일의 코드 해시(CDHash)로 구분될 수 있습니다](https://github.com/apple-oss-distributions/Security/blob/main/securityd/src/clientid.cpp). 이 해시가 달라지면 이전에 **항상 허용**을 선택해도 승인을 다시 요청할 수 있습니다.
+
+### G10 키체인 보조 프로그램
+
+개인용 빌드에서는 macOS 12 이상의 [XPC 서명 검증](https://developer.apple.com/documentation/xpc/xpc_connection_set_peer_code_signing_requirement(_:_:))을 사용합니다. 보조 프로그램은 앱 번들의 `Contents/XPCServices`에 포함되며, [앱의 로그인 세션](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingXPCServices.html)에서 필요할 때 실행됩니다. 별도 앱이나 로그인 항목을 설치하지 않습니다.
+
+- **빌드** 시 기존 보조 프로그램의 서명과 입력을 확인합니다. 보조 프로그램 소스와 빌드 스크립트, 전용 인증서, G10 프로필, CPU 아키텍처가 같으면 서명된 실행 파일을 그대로 재사용합니다. 미리보기를 삭제하거나 일반 빌드로 교체한 뒤 개인용 빌드로 돌아오면 보조 프로그램이 새로 만들어져 승인이 다시 필요할 수 있습니다.
+- **실행** 시 보조 프로그램이 앱의 서명 인증서·번들 ID와 G10 프로필을 검증합니다. 앱은 응답을 보낸 보조 프로그램의 코드 해시가 빌드 때 확인한 값과 일치해야 해당 응답을 HTTPS 인증에 사용합니다. 토큰은 별도 파일이나 빌드 설정에 저장하지 않습니다.
+- **연결 실패** 시 앱은 키체인에 직접 재요청하지 않습니다. 로그인 키체인이 열려 있는지, 기존 앱에 G10 토큰이 있는지 확인하고 **다시 연결**을 누르세요. 승인 대기 시간은 최대 2분입니다. 일반 데모 빌드에서 수동으로 G10을 선택하면 기존의 직접 조회 방식을 사용합니다.
 
 ## G10 Ubuntu 연결과 관리
 
