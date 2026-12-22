@@ -2,7 +2,7 @@ use crate::{
     Close, Command, Session, dashboard_window,
     monitor::{Monitor, Sample, Status},
     run_command,
-    ubuntu::{Live, value},
+    ubuntu::{Failure, INTERVAL, Live, clock, value},
 };
 use gpui::{
     App, Bounds, DisplayId, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, PathBuilder,
@@ -15,6 +15,7 @@ use tray_icon::Rect;
 const WIDTH: f32 = 344.;
 const SAMPLES: usize = 60;
 const HEADER: f32 = 42.;
+const CONNECTION_ROW: f32 = 76.;
 const METRICS: f32 = 86.;
 const LABEL: f32 = 90.;
 const VALUE: f32 = 48.;
@@ -50,16 +51,43 @@ unsafe extern "C" {
     fn CGDisplayBounds(display: u32) -> DisplayFrame;
 }
 
-fn panel_bounds(center: f32, bar: f32, visible: Bounds<Pixels>) -> Bounds<Pixels> {
-    let height = HEADER
+fn metrics_height(disks: usize, issues: usize) -> f32 {
+    HEADER
         + METRICS
         + 2. * RESOURCE_PAD
-        + 2. * DISK_ROW
+        + disks as f32 * DISK_ROW
         + NETWORK
         + DOCKER
-        + ISSUE * MAX_ISSUES as f32
-        + DOCKER_PAD
-        + FOOTER;
+        + ISSUE * issues as f32
+        + if issues > 0 { DOCKER_PAD } else { 0. }
+        + FOOTER
+}
+
+fn panel_height(m: &Monitor) -> Pixels {
+    if let Some(live) = &m.live {
+        let Some(snapshot) = &live.latest else {
+            return px(HEADER + CONNECTION_ROW + FOOTER);
+        };
+        let issues = snapshot
+            .containers()
+            .iter()
+            .filter(|c| c.state != "running")
+            .take(MAX_ISSUES)
+            .count();
+        return px(metrics_height(snapshot.disks().len().min(2), issues));
+    }
+    let host = m.lab.current();
+    let issues = if host.docker {
+        (host.containers.len() - host.running_count()).min(MAX_ISSUES)
+    } else {
+        0
+    };
+    px(metrics_height(m.disks().len(), issues))
+}
+
+fn panel_bounds(center: f32, bar: f32, visible: Bounds<Pixels>) -> Bounds<Pixels> {
+    // 연결이 복구되어 패널이 커져도 같은 위치에서 아래로 펼칠 공간을 확보한다.
+    let height = metrics_height(2, MAX_ISSUES);
     let x = (px(center - WIDTH * 0.5))
         .min(visible.right() - px(WIDTH + 6.))
         .max(visible.left() + px(6.));
@@ -120,16 +148,7 @@ pub fn toggle(rect: Rect, cx: &mut App) {
     }
     session.panel_opening = true;
     let monitor = session.monitor.clone();
-    let host = monitor.read(cx).lab.current();
-    let issues = if host.docker {
-        (host.containers.len() - host.running_count()).min(MAX_ISSUES)
-    } else {
-        0
-    };
-    bounds.size.height -= px(ISSUE * (MAX_ISSUES - issues) as f32);
-    if issues == 0 {
-        bounds.size.height -= px(DOCKER_PAD);
-    }
+    bounds.size.height = panel_height(monitor.read(cx));
     let dashboard_open = dashboard_window(cx).is_some();
     let options = WindowOptions {
         kind: WindowKind::PopUp,
@@ -146,7 +165,15 @@ pub fn toggle(rect: Rect, cx: &mut App) {
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            cx.observe(&monitor, |_, _, cx| cx.notify()).detach();
+            cx.observe_in(&monitor, window, |_, monitor, window, cx| {
+                let height = panel_height(monitor.read(cx));
+                if window.viewport_size().height != height {
+                    window.resize(size(px(WIDTH), height));
+                }
+                window.refresh();
+                cx.notify();
+            })
+            .detach();
             cx.observe_window_appearance(window, |_, _, cx| cx.notify())
                 .detach();
             cx.observe_window_activation(window, |_, window, _| {
@@ -533,23 +560,87 @@ fn footer(colors: Palette, dashboard_open: bool) -> Div {
         )
 }
 
+fn connection_row(error: Option<Failure>, paused: bool, colors: Palette) -> Div {
+    const RETRY: &str = "M3 11a9 9 0 0 1 15-6l3 3m0-6v6h-6 M21 13a9 9 0 0 1-15 6l-3-3m0 6v-6h6";
+    const LOCK: &str = "M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3";
+    const CLOCK: &str = "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0 M12 7v5l3 2";
+    let (path, title, hint): (&str, gpui::SharedString, &str) = match error {
+        _ if paused => (
+            "M8 5v14M16 5v14",
+            "갱신을 멈췄습니다".into(),
+            "상단의 재생 버튼으로 다시 시작하세요.",
+        ),
+        None => (
+            CLOCK,
+            "첫 측정값을 기다리고 있습니다".into(),
+            "응답이 도착하면 사용량이 표시됩니다.",
+        ),
+        Some(Failure::Offline) => (
+            RETRY,
+            format!("{INTERVAL}초마다 다시 연결을 시도합니다").into(),
+            "Tailscale과 G10 상태를 확인하세요.",
+        ),
+        Some(Failure::Stale) => (
+            CLOCK,
+            "측정 시각이 맞지 않습니다".into(),
+            "G10의 시계와 수집 상태를 확인하세요.",
+        ),
+        Some(Failure::Profile) => (
+            LOCK,
+            "G10 등록 정보가 변경됐습니다".into(),
+            "기존 앱에서 활성 서버를 확인하세요.",
+        ),
+        Some(Failure::Keychain) => (
+            LOCK,
+            "키체인을 열 수 없습니다".into(),
+            "G10 토큰과 키체인 접근 권한을 확인하세요.",
+        ),
+        Some(Failure::Auth) => (
+            LOCK,
+            "인증이 거부됐습니다".into(),
+            "기존 앱에서 G10 토큰을 확인하세요.",
+        ),
+        Some(Failure::Invalid) => (
+            CLOCK,
+            "측정값을 읽을 수 없습니다".into(),
+            "G10의 모니터링 에이전트를 확인하세요.",
+        ),
+    };
+    let accent = if paused || error.is_some() {
+        colors.orange
+    } else {
+        colors.blue
+    };
+    row()
+        .h(px(CONNECTION_ROW))
+        .gap(px(11.))
+        .child(
+            row()
+                .size(px(34.))
+                .flex_shrink_0()
+                .justify_center()
+                .rounded(px(10.))
+                .bg(rgb(accent).alpha(0.12))
+                .child(icon(path, accent).size(px(18.))),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(caption(hint, colors.muted)),
+        )
+}
+
 fn live_panel(live: &Live, m: &Monitor, colors: Palette) -> Div {
-    let column = div().flex().flex_col().w_full();
     let Some(s) = &live.latest else {
-        return column
-            .h(px(240.))
-            .justify_center()
-            .gap(px(12.))
-            .child(caption(
-                live.error.map_or("첫 측정값을 기다리고 있습니다.", |e| {
-                    e.message()
-                }),
-                colors.muted,
-            ))
-            .child(caption(
-                "대시보드에서 연결 상태를 확인하세요.",
-                colors.muted,
-            ));
+        return connection_row(live.error, m.paused, colors);
     };
     let metrics = s.metrics();
     let tiles = [
@@ -585,7 +676,10 @@ fn live_panel(live: &Live, m: &Monitor, colors: Palette) -> Div {
                 }),
         );
     let [rx, tx] = s.traffic();
-    column
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
         .child(graphs)
         .child(div().h(px(RESOURCE_PAD)))
         .children(s.disks().iter().take(2).map(|d| {
@@ -641,6 +735,9 @@ fn live_panel(live: &Live, m: &Monitor, colors: Palette) -> Div {
                 .child("Docker")
                 .child(caption(s.docker_label(), colors.muted).ml_auto()),
         )
+        .when(s.containers().iter().any(|c| c.state != "running"), |r| {
+            r.pb(px(DOCKER_PAD))
+        })
         .children(
             s.containers()
                 .iter()
@@ -731,6 +828,7 @@ impl Render for TrayPanel {
             "M9 4l1-2h4l1 2 2 1 2-.3 2 3.5-1.5 1.7v4.2l1.5 1.7-2 3.5-2-.3-2 1-1 2h-4l-1-2-2-1-2 .3",
             "-2-3.5 1.5-1.7V9.9L3 8.2l2-3.5L7 5z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"
         );
+        let measurement = live.filter(|_| !paused).and_then(|l| l.latest.as_ref());
         let header = row()
             .h(px(HEADER))
             .gap(px(4.))
@@ -747,11 +845,25 @@ impl Render for TrayPanel {
                     } else {
                         "최근 1분"
                     },
-                    if paused { colors.orange } else { colors.muted },
+                    if paused || live.is_some_and(|l| l.error.is_some()) {
+                        colors.orange
+                    } else {
+                        colors.muted
+                    },
                 )
                 .mr(px(4.))
                 .flex_shrink_0(),
             )
+            .when_some(measurement, |row, s| {
+                row.child(
+                    caption(clock(s.collected_at), colors.muted)
+                        .font_features(gpui::FontFeatures(vec![("tnum".into(), 1)].into()))
+                        .flex_shrink_0()
+                        .mr(px(4.))
+                        .id("last-measurement")
+                        .tooltip(|_, cx| cx.new(|_| Hint("마지막 측정 시각 (KST)".into())).into()),
+                )
+            })
             .child(pause)
             .child(tool("설정 열기  ⌘,", Command::Settings, gear, false).mr(px(-6.)));
         div()
