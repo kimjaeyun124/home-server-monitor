@@ -627,6 +627,7 @@ pub struct Live {
     pub control_notice: Option<String>,
     control_sample: Option<OffsetDateTime>,
     pub latest: Option<Snapshot>,
+    pub tailscale_hint: Option<&'static str>,
     pub error: Option<Failure>,
     pub events: VecDeque<(OffsetDateTime, String)>,
     history: VecDeque<[Option<f32>; 3]>,
@@ -697,6 +698,7 @@ impl Live {
     pub fn accept(&mut self, result: Result<Snapshot, Failure>) {
         match result {
             Ok(s) => {
+                self.tailscale_hint = None;
                 if self.latest.is_none() {
                     eprintln!("G10 · Ubuntu 실측 연결됨");
                     self.record("G10 실시간 조회 연결됨".into());

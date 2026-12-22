@@ -11,6 +11,7 @@ mod lab;
 mod monitor;
 mod shell;
 mod ssh;
+mod tailscale;
 mod terminal_theme;
 mod tray;
 mod tray_panel;
@@ -154,6 +155,8 @@ fn connect_ubuntu(cx: &mut App) {
         });
         return;
     };
+    // 앱 시작 이후의 수동 재연결과 주기 조회는 사용자가 끈 VPN을 다시 켜지 않는다.
+    let startup = ubuntu::Profile::auto_connect() && monitor.read(cx).live.is_none();
     let live = ubuntu::Live::default();
     let active = std::sync::Arc::downgrade(&live.session);
     monitor.update(cx, |m, cx| {
@@ -164,13 +167,15 @@ fn connect_ubuntu(cx: &mut App) {
     cx.spawn(async move |cx| {
         let opened = cx
             .background_executor()
-            .spawn(async move { ubuntu::Client::open(profile) })
+            .spawn(async move {
+                ubuntu::Client::open(profile).map(|client| (client, startup.then(tailscale::start)))
+            })
             .await;
         if active.upgrade().is_none() {
             return;
         }
-        let mut client = match opened {
-            Ok(client) => std::sync::Arc::new(client),
+        let (client, vpn) = match opened {
+            Ok(opened) => opened,
             Err(err) => {
                 monitor.update(cx, |m, cx| {
                     if let Some(live) = &mut m.live {
@@ -181,9 +186,15 @@ fn connect_ubuntu(cx: &mut App) {
                 return;
             }
         };
-        monitor.update(cx, |m, _| {
+        let mut client = std::sync::Arc::new(client);
+        monitor.update(cx, |m, cx| {
             if let Some(live) = &mut m.live {
                 live.client = std::sync::Arc::downgrade(&client);
+                if let Some(vpn) = vpn {
+                    live.record(vpn.message().into());
+                    live.tailscale_hint = vpn.hint();
+                    cx.notify();
+                }
             }
         });
         let mut wait = 0;

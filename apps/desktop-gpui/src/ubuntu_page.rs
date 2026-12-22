@@ -244,14 +244,16 @@ impl Dashboard {
                         .child(icon(PULSE, color, 24.))
                         .child(bold(state, 17.))
                         .child(label(
-                            live.error.map_or(
-                                if m.paused {
-                                    "갱신을 재개하면 다시 조회합니다."
-                                } else {
-                                    "G10에서 첫 측정값을 기다리고 있습니다."
-                                },
-                                |e| e.message(),
-                            ),
+                            match live.error {
+                                None if m.paused => "갱신을 재개하면 다시 조회합니다.",
+                                None => live
+                                    .tailscale_hint
+                                    .unwrap_or("G10에서 첫 측정값을 기다리고 있습니다."),
+                                Some(e @ crate::ubuntu::Failure::Offline) => {
+                                    live.tailscale_hint.unwrap_or(e.message())
+                                }
+                                Some(e) => e.message(),
+                            },
                             13.,
                             MUTED,
                         ))

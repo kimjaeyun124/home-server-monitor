@@ -1,0 +1,121 @@
+//! 개인용 앱의 첫 G10 연결에서만 기존 Tailscale 세션을 시작한다.
+use serde::Deserialize;
+use std::{
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const CLI: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+const STATUS: &[&str] = &["status", "--json", "--peers=false"];
+
+#[derive(Deserialize)]
+struct Status {
+    #[serde(rename = "BackendState")]
+    state: String,
+    #[serde(rename = "Self")]
+    device: Option<Device>,
+}
+
+#[derive(Deserialize)]
+struct Device {
+    #[serde(rename = "Online")]
+    online: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Startup {
+    Running,
+    Starting,
+    Started,
+    Login,
+    Approval,
+    Unavailable,
+    Failed,
+}
+
+impl Startup {
+    pub fn hint(&self) -> Option<&'static str> {
+        match self {
+            Self::Running | Self::Started => None,
+            _ => Some(self.message()),
+        }
+    }
+
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::Running => "Tailscale이 이미 실행 중입니다.",
+            Self::Starting => "Tailscale 연결을 기다리고 있습니다.",
+            Self::Started => "앱에서 Tailscale을 자동으로 켰습니다.",
+            Self::Login => "Tailscale 앱에서 로그인하세요.",
+            Self::Approval => "Tailscale 기기 승인을 확인하세요.",
+            Self::Unavailable => "Tailscale 앱의 설치 및 연결 상태를 확인하세요.",
+            Self::Failed => "Tailscale 자동 연결에 실패했습니다. Tailscale 앱을 확인하세요.",
+        }
+    }
+}
+
+pub fn start() -> Startup {
+    check_and_start(run)
+}
+
+fn check_and_start(mut invoke: impl FnMut(&[&str]) -> Option<Vec<u8>>) -> Startup {
+    let mut requested = false;
+    loop {
+        let Some(status) =
+            invoke(STATUS).and_then(|data| serde_json::from_slice::<Status>(&data).ok())
+        else {
+            return Startup::Unavailable;
+        };
+        match status.state.as_str() {
+            "Running" if !status.device.is_some_and(|device| device.online) => {
+                return Startup::Starting;
+            }
+            "Running" if requested => return Startup::Started,
+            "Running" => return Startup::Running,
+            "Starting" => return Startup::Starting,
+            "NeedsLogin" => return Startup::Login,
+            "NeedsMachineAuth" => return Startup::Approval,
+            "Stopped" if !requested => {
+                requested = true;
+                // 종료 코드만으로 연결 성공을 판정하지 않는다. 실패해도 상태만 한 번 더 읽는다.
+                invoke(&["up"]);
+            }
+            "Stopped" => return Startup::Failed,
+            _ => return Startup::Unavailable,
+        }
+    }
+}
+
+// Finder에서 실행해도 셸 환경 없이 CLI로 동작해야 한다. 상태 원문과 로그인 URL은 기록하지 않는다.
+fn run(args: &[&str]) -> Option<Vec<u8>> {
+    let status = args == STATUS;
+    let mut child = Command::new(CLI)
+        .env("TAILSCALE_BE_CLI", "1")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(if status {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let limit = Duration::from_secs(if status { 3 } else { 12 });
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(code)) if code.success() => {
+                return child.wait_with_output().ok().map(|o| o.stdout);
+            }
+            Ok(Some(_)) => return None,
+            Ok(None) if started.elapsed() < limit => thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
