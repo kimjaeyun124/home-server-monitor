@@ -206,7 +206,7 @@ impl Dashboard {
         self.cloud.notice = None;
         self.cloud.zone = None;
         self.cloud.records = None;
-        self.cloud_read(page, None, cx);
+        self.cloud_read(page, None, None, cx);
     }
 
     fn cloud_records(&mut self, zone: Zone, page: u32, cx: &mut Context<Self>) {
@@ -215,10 +215,16 @@ impl Dashboard {
         }
         self.cloud.zone = Some(zone);
         self.cloud.records = None;
-        self.cloud_read(page, None, cx);
+        self.cloud_read(page, None, None, cx);
     }
 
-    fn cloud_read(&mut self, page: u32, previous_delay: Option<u64>, cx: &mut Context<Self>) {
+    fn cloud_read(
+        &mut self,
+        page: u32,
+        previous_delay: Option<u64>,
+        record_counts: Option<(u32, u32)>,
+        cx: &mut Context<Self>,
+    ) {
         let zone = self.cloud.zone.clone();
         let label = if previous_delay.is_some() {
             "다시 연결 중"
@@ -236,7 +242,12 @@ impl Dashboard {
             move |this, result, cx| {
                 match result {
                     Ok(DnsList::Zones(list)) => this.cloud.zones = Some(list),
-                    Ok(DnsList::Records(list)) => this.cloud.records = Some(list),
+                    Ok(DnsList::Records(mut list)) => {
+                        if let Some(counts) = record_counts {
+                            list.info.apply_record_counts(counts);
+                        }
+                        this.cloud.records = Some(list);
+                    }
                     Err(error) => {
                         // 실패한 조회의 이전 값으로 레코드를 편집하지 못하게 한다.
                         this.cloud.records = None;
@@ -280,7 +291,7 @@ impl Dashboard {
                     if this.page == Page::Dns && this.form.is_some() {
                         return true;
                     }
-                    this.cloud_read(page, retry, cx);
+                    this.cloud_read(page, retry, None, cx);
                     false
                 });
                 if !matches!(wait, Ok(true)) {
@@ -296,7 +307,12 @@ impl Dashboard {
         if !self.cloud.can_edit(&change.zone, change.before.as_ref()) {
             return Err("대상이 바뀌었습니다. 도메인과 레코드를 다시 선택하세요.");
         }
-        let zone = change.zone.clone();
+        let list = self
+            .cloud
+            .records
+            .as_ref()
+            .ok_or("레코드를 다시 선택하세요.")?;
+        let record_counts = change.record_counts(list.info.total_count);
         let name = change
             .after
             .as_ref()
@@ -304,13 +320,11 @@ impl Dashboard {
             .or_else(|| change.before.as_ref().map(|old| &old.fields.name))
             .ok_or("레코드를 다시 선택하세요.")?;
         let message = format!("{} · 레코드 {} 완료", name, change.verb());
-        let page = self.cloud.records.as_ref().map_or(1, |list| {
-            if change.after.is_none() && list.items.len() == 1 && list.info.page > 1 {
-                list.info.page - 1
-            } else {
-                list.info.page
-            }
-        });
+        let page = if change.after.is_none() && list.items.len() == 1 && list.info.page > 1 {
+            list.info.page - 1
+        } else {
+            list.info.page
+        };
         self.cloud.notice = None;
         self.dns_request(
             "Cloudflare에 반영 중",
@@ -319,7 +333,15 @@ impl Dashboard {
                 match result {
                     Ok(()) => {
                         this.cloud.notice = Some((message, GREEN));
-                        this.cloud_records(zone, page, cx);
+                        if let (Some(counts), Some(list)) = (record_counts, &mut this.cloud.records)
+                        {
+                            list.items.clear();
+                            list.info.page = page;
+                            list.info.apply_record_counts(counts);
+                        } else {
+                            this.cloud.records = None;
+                        }
+                        this.cloud_read(page, None, record_counts, cx);
                     }
                     Err(error) => {
                         // 응답이 끊겨도 이미 반영됐을 수 있다. 변경은 반복하지 않고 목록만 확인한다.
@@ -411,7 +433,7 @@ impl Dashboard {
                                             this.cloud_restore(cx);
                                         } else {
                                             let page = this.cloud.retry.map_or(1, |(page, _)| page);
-                                            this.cloud_read(page, None, cx);
+                                            this.cloud_read(page, None, None, cx);
                                         }
                                     }),
                                 ))
@@ -499,7 +521,7 @@ impl Dashboard {
             if let Some(list) = list {
                 box_view = box_view
                     .child(self.dns_pager(&list.info, Some(zone), cx))
-                    .when(list.items.is_empty(), |r| {
+                    .when(idle && list.items.is_empty(), |r| {
                         r.child(label("등록된 레코드가 없습니다.", 13., MUTED))
                     })
                     .children(list.items.iter().enumerate().map(|(index, record)| {

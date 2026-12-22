@@ -11,6 +11,7 @@ use ureq::{
 pub mod keychain;
 
 const API: &str = "https://api.cloudflare.com/client/v4";
+const PAGE_SIZE: u32 = 20;
 const INVALID: &str = "Cloudflare 응답을 확인할 수 없습니다. 목록을 새로고침하세요.";
 const UNCERTAIN: &str = "변경 결과가 불확실합니다. 다시 제출하기 전에 레코드 목록을 확인하세요.";
 pub const TYPES: [&str; 5] = ["A", "AAAA", "CNAME", "TXT", "MX"];
@@ -161,6 +162,14 @@ pub struct Change {
 }
 
 impl Change {
+    pub fn record_counts(&self, count: u32) -> Option<(u32, u32)> {
+        match (&self.before, &self.after) {
+            (None, Some(_)) => Some((count, count.checked_add(1)?)),
+            (Some(_), None) => Some((count, count.checked_sub(1)?)),
+            _ => None,
+        }
+    }
+
     pub fn verb(&self) -> &'static str {
         if self.before.is_none() {
             "추가"
@@ -177,6 +186,16 @@ pub struct PageInfo {
     pub page: u32,
     pub total_pages: u32,
     pub total_count: u32,
+}
+
+impl PageInfo {
+    pub fn apply_record_counts(&mut self, (before, after): (u32, u32)) {
+        // 변경 직후 첫 조회에서 행보다 집계가 늦을 수 있다. 다른 변경까지 반영된 총계는 유지한다.
+        if self.total_count == before || self.total_count == after {
+            self.total_count = after;
+            self.total_pages = after.div_ceil(PAGE_SIZE).max(1);
+        }
+    }
 }
 
 pub struct Listing<T> {
@@ -353,7 +372,7 @@ impl Client {
 
     fn list<T: DeserializeOwned>(&self, path: &str, page: u32) -> ApiResult<Listing<T>> {
         let answer = self.request::<Vec<T>>(
-            &format!("{path}?page={page}&per_page=20&order=name&direction=asc"),
+            &format!("{path}?page={page}&per_page={PAGE_SIZE}&order=name&direction=asc"),
             Method::Get,
         )?;
         let info = answer.result_info.ok_or(INVALID)?;
@@ -427,5 +446,68 @@ impl Client {
             return Err(UNCERTAIN.into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_create_and_delete_change_the_record_count() {
+        let record: Record = serde_json::from_str(
+            r#"{"id":"test","type":"TXT","name":"demo.example.org","content":"v1","ttl":60}"#,
+        )
+        .unwrap();
+        let mut change = Change {
+            zone: Zone {
+                id: "zone".into(),
+                name: "example.org".into(),
+                status: "active".into(),
+                account: None,
+            },
+            before: None,
+            after: Some(record.fields.clone()),
+        };
+        assert_eq!(change.record_counts(10), Some((10, 11)));
+        change.before = Some(record);
+        assert_eq!(change.record_counts(11), None);
+        change.after = None;
+        assert_eq!(change.record_counts(11), Some((11, 10)));
+        assert_eq!(change.record_counts(0), None);
+    }
+
+    #[test]
+    fn first_reload_accepts_stale_or_current_totals_without_double_counting() {
+        for (before, after, pages) in [
+            (0, 1, 1),
+            (1, 0, 1),
+            (10, 11, 1),
+            (11, 10, 1),
+            (20, 21, 2),
+            (21, 20, 1),
+            (40, 41, 3),
+        ] {
+            for returned in [before, after] {
+                let mut info = PageInfo {
+                    page: 1,
+                    total_count: returned,
+                    total_pages: before.div_ceil(PAGE_SIZE).max(1),
+                };
+                info.apply_record_counts((before, after));
+                assert_eq!((info.total_count, info.total_pages), (after, pages));
+            }
+        }
+    }
+
+    #[test]
+    fn first_reload_preserves_a_different_server_total() {
+        let mut info = PageInfo {
+            page: 2,
+            total_count: 42,
+            total_pages: 3,
+        };
+        info.apply_record_counts((21, 20));
+        assert_eq!((info.page, info.total_count, info.total_pages), (2, 42, 3));
     }
 }
