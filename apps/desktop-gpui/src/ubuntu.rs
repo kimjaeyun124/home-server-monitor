@@ -104,7 +104,9 @@ pub struct Snapshot {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct System {
+    #[serde(deserialize_with = "host_field")]
     pub hostname: String,
+    #[serde(deserialize_with = "host_field")]
     pub operating_system: String,
     pub uptime_seconds: Option<u64>,
     pub cpu: Cpu,
@@ -311,15 +313,29 @@ fn measurement_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<OffsetDate
     OffsetDateTime::parse(&String::deserialize(d)?, &Rfc3339).map_err(serde::de::Error::custom)
 }
 
+// 에이전트가 첫 수집 전 보내는 null도 아래의 호스트 확인을 통과할 수 없다.
+fn host_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
 impl Snapshot {
     fn parse(bytes: &[u8], now: OffsetDateTime) -> Result<Self, Failure> {
-        let snap: Self = serde_json::from_slice(bytes).map_err(|_| Failure::Invalid)?;
+        let snap: Self = serde_json::from_slice(bytes).map_err(|err| {
+            if err.is_eof() {
+                Failure::Interrupted
+            } else {
+                Failure::Invalid
+            }
+        })?;
+        if snap.system.operating_system.trim().is_empty() || snap.system.hostname.trim().is_empty()
+        {
+            return Err(Failure::NotReady);
+        }
         if !snap
             .system
             .operating_system
             .to_ascii_lowercase()
             .contains("ubuntu")
-            || snap.system.hostname.is_empty()
         {
             return Err(Failure::Invalid);
         }
@@ -392,6 +408,10 @@ pub enum Failure {
     Keychain,
     Auth,
     Offline,
+    Interrupted,
+    NotReady,
+    UnexpectedStatus(u16),
+    Oversize,
     Invalid,
     Stale,
 }
@@ -403,12 +423,19 @@ impl Failure {
             Self::Keychain => "키체인 열기 실패 · G10 토큰과 접근 허용 여부를 확인하세요.",
             Self::Auth => "인증 거부 · 기존 앱에서 G10 토큰을 확인하세요.",
             Self::Offline => "G10에 연결할 수 없습니다. Tailscale과 서버 상태를 확인하세요.",
-            Self::Invalid => "Ubuntu 에이전트의 측정값을 확인할 수 없습니다.",
+            Self::Interrupted => "G10에서 측정값을 끝까지 받지 못했습니다.",
+            Self::NotReady => "G10 에이전트에서 서버 정보를 기다리고 있습니다.",
+            Self::UnexpectedStatus(_) => "G10 측정 API의 응답 상태를 확인하세요.",
+            Self::Oversize => "G10 측정값이 앱의 수신 한도(2 MiB)를 초과했습니다.",
+            Self::Invalid => "G10 응답이 Ubuntu 에이전트의 측정값 형식과 일치하지 않습니다.",
             Self::Stale => "측정 시각이 현재와 다릅니다. 서버의 시계와 수집 상태를 확인하세요.",
         }
     }
     pub fn retry(self) -> bool {
-        matches!(self, Self::Offline | Self::Stale)
+        matches!(
+            self,
+            Self::Offline | Self::Stale | Self::Interrupted | Self::NotReady
+        )
     }
 }
 
@@ -467,16 +494,20 @@ impl Client {
             .map_err(|_| Failure::Offline)?;
         match response.status().as_u16() {
             200 => {}
+            204 => return Err(Failure::NotReady),
             401 | 403 => return Err(Failure::Auth),
-            429 | 500..=599 => return Err(Failure::Offline),
-            _ => return Err(Failure::Invalid),
+            408 | 429 | 500..=599 => return Err(Failure::Offline),
+            code => return Err(Failure::UnexpectedStatus(code)),
         }
         let bytes = response
             .body_mut()
             .with_config()
             .limit(2 * 1024 * 1024)
             .read_to_vec()
-            .map_err(|_| Failure::Invalid)?;
+            .map_err(|err| match err {
+                ureq::Error::BodyExceedsLimit(_) => Failure::Oversize,
+                _ => Failure::Interrupted,
+            })?;
         Snapshot::parse(&bytes, OffsetDateTime::now_utc())
     }
 
@@ -590,15 +621,23 @@ impl Live {
         self.events.truncate(100);
     }
 
+    pub fn can_reconnect(&self) -> bool {
+        !self.control_running && self.error.is_some_and(|err| !err.retry())
+    }
+
     pub fn status(&self, paused: bool) -> &'static str {
         if paused {
-            "일시 정지"
-        } else if self.error.is_some() {
-            "연결 끊김"
-        } else if self.latest.is_some() {
-            "연결됨"
-        } else {
-            "연결 중"
+            return "일시 정지";
+        }
+        match self.error {
+            Some(Failure::NotReady) => "수집 대기",
+            Some(Failure::Interrupted) => "재시도 중",
+            Some(Failure::UnexpectedStatus(_) | Failure::Oversize | Failure::Invalid) => {
+                "응답 오류"
+            }
+            Some(_) => "연결 끊김",
+            None if self.latest.is_some() => "연결됨",
+            None => "연결 중",
         }
     }
 
