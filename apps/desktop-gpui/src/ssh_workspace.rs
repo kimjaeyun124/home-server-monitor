@@ -3,6 +3,8 @@ use super::ssh_pane::Pane;
 use super::*;
 use crate::ssh::{self, Container, Target};
 use gpui::{EventEmitter, ScrollHandle};
+#[path = "log_tree.rs"]
+mod log_tree;
 
 const TERM: &str = "M3 4h18v16H3z M7 9l3 3-3 3 M13 15h4";
 
@@ -17,6 +19,7 @@ pub(super) struct Workspace {
     scroll: ScrollHandle,
     logs: [Option<Entity<Pane>>; 2],
     collapsed: bool,
+    tree: log_tree::Tree,
 }
 
 struct Exit;
@@ -48,7 +51,7 @@ impl Dashboard {
                             matches!(&pane.read(cx).target,Target::Logs(current) if current.identifier()==container.identifier())))
                             .or_else(|| workspace.logs.iter().position(Option::is_none)).unwrap_or(0);
                         workspace.watch(container,slot,cx);
-                        workspace.select(workspace.active,w,cx);
+                        workspace.show_tree(slot,w,cx);
                     }
                     Some(target) => workspace.shell(target,w,cx),
                     None if workspace.tabs.is_empty() && workspace.logs.iter().all(Option::is_none) =>
@@ -79,6 +82,7 @@ impl Dashboard {
                 scroll: ScrollHandle::new(),
                 logs: [None, None],
                 collapsed: false,
+                tree: Default::default(),
             };
             space.refresh(cx);
             space
@@ -156,6 +160,7 @@ impl Workspace {
     fn select(&mut self, tab: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
         self.active = tab;
         if let Some(i) = tab {
+            self.tree.open = false;
             self.scroll.scroll_to_item(i);
             w.focus(&self.tabs[i].read(cx).focus.clone(), cx);
         } else {
@@ -360,11 +365,14 @@ impl Workspace {
     fn logs(&self, colors: &'static Palette, cx: &Context<Self>) -> Div {
         let mut area = col()
             .h_full()
-            .w(relative(0.42))
-            .flex_shrink_0()
+            .when(self.tree.open, |r| r.flex_1().min_w_0())
+            .when(!self.tree.open, |r| r.w(relative(0.42)).flex_shrink_0())
             .border_l_1()
             .border_color(rgb(colors.rule));
         for (slot, pane) in self.logs.iter().enumerate() {
+            if self.tree.open && pane.is_none() && slot != self.tree.slot {
+                continue;
+            }
             let mut panel = col()
                 .flex_1()
                 .min_h_0()
@@ -386,7 +394,18 @@ impl Workspace {
                             .h(px(42.))
                             .flex_shrink_0()
                             .bg(rgb(colors.bar))
-                            .child(icon(BOX, colors.muted, 15.).flex_shrink_0())
+                            .child(
+                                icon(
+                                    BOX,
+                                    if self.tree.open && self.tree.slot == slot {
+                                        colors.accent
+                                    } else {
+                                        colors.muted
+                                    },
+                                    15.,
+                                )
+                                .flex_shrink_0(),
+                            )
                             .child(label(title, 12., colors.text).truncate().min_w_0().flex_1())
                             .when(c.running() && !self.no_shell(&c, cx), |r| {
                                 r.child(
@@ -408,11 +427,27 @@ impl Workspace {
                             .child(action(colors, ("log-end", slot), "×", false).on_click(
                                 cx.listener(move |this, _, w, cx| {
                                     this.logs[slot] = None;
+                                    this.tree.slot = if this.logs[1 - slot].is_some() {
+                                        1 - slot
+                                    } else {
+                                        0
+                                    };
                                     this.select(this.active, w, cx);
                                 }),
                             )),
                     )
                     .child(div().flex_1().min_h_0().child(p.clone()));
+            } else if self.tree.open {
+                panel = panel
+                    .items_center()
+                    .justify_center()
+                    .gap(px(12.))
+                    .child(icon(BOX, colors.muted, 26.))
+                    .child(label(
+                        "왼쪽에서 로그를 볼 컨테이너를 선택하세요.",
+                        13.,
+                        colors.muted,
+                    ));
             } else {
                 panel = panel
                     .items_center()
@@ -446,7 +481,7 @@ impl Render for Workspace {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = terminal_theme::colors(w, cx);
         let logs = self.logs.iter().any(Option::is_some);
-        let split = logs && !self.collapsed;
+        let split = logs && !self.collapsed && !self.tree.open;
         let compact = split && w.viewport_size().width < px(1190.);
         let mut tabs = row()
             .id("remote-tabs")
@@ -516,7 +551,7 @@ impl Render for Workspace {
                     .ml_auto()
                     .on_click(cx.listener(|this, _, w, cx| this.shell(Target::Host, w, cx))),
             )
-            .when(logs, |r| {
+            .when(logs && !self.tree.open, |r| {
                 r.child(
                     action(
                         colors,
@@ -545,7 +580,19 @@ impl Render for Workspace {
             .text_color(rgb(colors.text))
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &crate::Close, w, cx| {
-                if let Some(i) = this.active {
+                if this.tree.open {
+                    let slot = this.tree.slot;
+                    if this.logs[slot].take().is_some() {
+                        this.tree.slot = if this.logs[1 - slot].is_some() {
+                            1 - slot
+                        } else {
+                            0
+                        };
+                    } else {
+                        this.tree.open = false;
+                    }
+                    this.select(None, w, cx);
+                } else if let Some(i) = this.active {
                     this.close(i, w, cx);
                 } else {
                     cx.emit(Exit);
@@ -568,12 +615,26 @@ impl Render for Workspace {
                     .border_b_1()
                     .border_color(rgb(colors.rule))
                     .child(
-                        action(colors, "show-docker", "Docker", self.active.is_none())
-                            .mx(px(10.))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.filter = None;
-                                this.select(None, w, cx);
-                            })),
+                        action(
+                            colors,
+                            "show-docker",
+                            "Docker",
+                            self.active.is_none() && !self.tree.open,
+                        )
+                        .ml(px(10.))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.tree.open = false;
+                            this.filter = None;
+                            this.select(None, w, cx);
+                        })),
+                    )
+                    .child(
+                        action(colors, "show-logs", "로그", self.tree.open)
+                            .ml(px(4.))
+                            .mr(px(10.))
+                            .on_click(
+                                cx.listener(|this, _, w, cx| this.show_tree(this.tree.slot, w, cx)),
+                            ),
                     )
                     .child(tabs),
             )
@@ -581,17 +642,23 @@ impl Render for Workspace {
                 row()
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .h_full()
-                            .map(|r| match self.active {
-                                Some(i) => r.child(self.tabs[i].clone()),
-                                None => r.child(self.table(compact, colors, cx)),
-                            }),
-                    )
-                    .when(split, |r| r.child(self.logs(colors, cx))),
+                    .when(self.tree.open, |r| {
+                        r.child(self.log_tree(colors, cx))
+                            .child(self.logs(colors, cx))
+                    })
+                    .when(!self.tree.open, |r| {
+                        r.child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .h_full()
+                                .map(|r| match self.active {
+                                    Some(i) => r.child(self.tabs[i].clone()),
+                                    None => r.child(self.table(compact, colors, cx)),
+                                }),
+                        )
+                        .when(split, |r| r.child(self.logs(colors, cx)))
+                    }),
             )
     }
 }

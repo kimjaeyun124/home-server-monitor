@@ -28,11 +28,20 @@ const HOST: &str = "g10-server";
 const CHECK: &str = r#"test "$(hostname)" = g10-server || exit 79; "#;
 const READY: &[u8] = b"\x1eG10\x1f";
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Eq)]
 pub struct Container {
     id: String,
     pub name: String,
     pub state: String,
+    pub project: Option<String>,
+    pub image: String,
+}
+
+// 같은 컨테이너를 에이전트와 SSH에서 열 때 표시용 라벨 유무로 세션이 중복되지 않게 한다.
+impl PartialEq for Container {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.name == other.name && self.state == other.state
+    }
 }
 
 impl Container {
@@ -45,6 +54,8 @@ impl Container {
             id: c.id.clone(),
             name: c.name.clone(),
             state: c.state.clone(),
+            project: None,
+            image: c.image.clone(),
         })
     }
     pub fn running(&self) -> bool {
@@ -108,10 +119,23 @@ pub fn deployment(input: Vec<u8>) -> Result<Vec<u8>> {
 fn parse_list(bytes: &[u8]) -> Result<Vec<Container>> {
     let mut items = Vec::new();
     for line in std::str::from_utf8(bytes).map_err(|_| INVALID)?.lines() {
-        let mut fields = line.split('|');
+        let mut fields = line.splitn(5, '|');
         let id = fields.next().ok_or(INVALID)?;
         let name = fields.next().ok_or(INVALID)?;
         let state = fields.next().ok_or(INVALID)?;
+        let (image, label) = match (fields.next(), fields.next()) {
+            (Some(image), Some(label)) => (image, Some(label)),
+            (None, None) => ("", None),
+            _ => return Err(INVALID),
+        };
+        let project = label
+            .and_then(|raw| serde_json::from_str::<String>(raw).ok())
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 160
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+            });
         if !valid_id(id)
             || name.is_empty()
             || name.len() > 255
@@ -120,7 +144,8 @@ fn parse_list(bytes: &[u8]) -> Result<Vec<Container>> {
                 .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
             || state.is_empty()
             || !state.bytes().all(|b| b.is_ascii_lowercase())
-            || fields.next().is_some()
+            || image.len() > 512
+            || image.chars().any(char::is_control)
             || items.len() >= 2048
         {
             return Err(INVALID);
@@ -129,6 +154,8 @@ fn parse_list(bytes: &[u8]) -> Result<Vec<Container>> {
             id: id.into(),
             name: name.into(),
             state: state.into(),
+            project,
+            image: image.to_owned(),
         });
     }
     items.sort_by(|a, b| b.running().cmp(&a.running()).then(a.name.cmp(&b.name)));
@@ -138,7 +165,7 @@ fn parse_list(bytes: &[u8]) -> Result<Vec<Container>> {
 // 에이전트나 키체인 연결과 독립적으로 SSH에서 대상 ID와 실행 상태를 함께 확인한다.
 pub fn inventory() -> Result<Vec<Container>> {
     const LIMIT: u64 = 1024 * 1024;
-    let list = "exec timeout 12 docker ps -a --no-trunc --format '{{.ID}}|{{.Names}}|{{.State}}'";
+    let list = r#"exec timeout 12 docker ps -a --no-trunc --format '{{.ID}}|{{.Names}}|{{.State}}|{{.Image}}|{{json (.Label "com.docker.compose.project")}}'"#;
     let mut child = Command::new(SSH)
         .args(OPTIONS)
         .args(["-T", "--", HOST])
