@@ -16,7 +16,7 @@ if [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$(cd ../.. && pwd -P)" ];
 fi
 destination="$release/Home Server Preview.app"
 
-# 개인용 빌드에서 처음 승인한 인증서와 앱 ID를 계속 사용해야 키체인 승인이 유지된다.
+# 재빌드해도 앱 서명 요건을 유지한다. 키체인은 실행 파일 해시도 별도로 확인할 수 있다.
 signing_file="$HOME/Library/Application Support/com.homeservermonitor.gpui-preview/signing-identity"
 keychain="$HOME/Library/Keychains/login.keychain-db"
 identity=-
