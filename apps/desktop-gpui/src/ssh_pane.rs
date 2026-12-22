@@ -35,6 +35,12 @@ const OUTPUT_INTERVAL: Duration = Duration::from_millis(16);
 const MAX_BATCH_EVENTS: usize = 8;
 const BULK_OUTPUT_BYTES: usize = 4096;
 
+#[derive(Clone, Copy)]
+enum Retry {
+    Waiting(u64),
+    Connecting,
+}
+
 pub(super) struct Pane {
     pub target: Target,
     pub focus: FocusHandle,
@@ -42,6 +48,7 @@ pub(super) struct Pane {
     dark: bool,
     pty: Option<Transport>,
     ready: bool,
+    retry: Option<Retry>,
     pub no_shell: bool,
     status: &'static str,
     warning: Option<&'static str>,
@@ -84,6 +91,7 @@ impl Pane {
                 target: target.clone(),
                 pty: None,
                 ready: false,
+                retry: None,
                 no_shell: false,
                 status: "연결 중",
                 warning: None,
@@ -97,94 +105,139 @@ impl Pane {
                 wheel: 0.,
                 pump: None,
             };
-            let task = cx.background_executor().spawn(async move {
-                Transport::open(
-                    &target,
-                    PtySize {
-                        cols: 80,
-                        rows: 24,
-                        ..Default::default()
-                    },
-                )
-            });
             pane.pump = Some(cx.spawn(async move |view, cx| {
-                let (pty, events) = match task.await {
-                    Ok(pair) => pair,
-                    Err(err) => {
-                        let _ = view.update(cx, |this, cx| {
-                            this.status = err;
-                            cx.notify()
-                        });
-                        return;
+                let mut delay = 0u64;
+                // 같은 탭에서 이전 PTY가 완전히 끝난 뒤에만 다음 연결을 연다.
+                loop {
+                    if delay != 0 {
+                        cx.background_executor()
+                            .timer(Duration::from_secs(delay))
+                            .await;
                     }
-                };
-                if view
-                    .update(cx, |this, cx| {
+                    let Ok(size) = view.update(cx, |this, cx| {
+                        if delay != 0 {
+                            this.retry = Some(Retry::Connecting);
+                            cx.notify();
+                        }
                         let sz = this.engine.borrow().size();
-                        pty.resize(PtySize {
+                        PtySize {
                             cols: sz.columns(),
                             rows: sz.rows(),
                             ..Default::default()
-                        });
-                        this.pty = Some(pty);
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-                let mut burst_start = Instant::now();
-                let mut event_count = 0;
-                let mut byte_count = 0;
-                while let Ok(first) = events.recv().await {
-                    // 짧은 셸 응답은 즉시 처리하되 잘게 나뉜 연속 출력도 같은 구간에 합산한다.
-                    if burst_start.elapsed() >= OUTPUT_INTERVAL {
-                        burst_start = Instant::now();
-                        event_count = 0;
-                        byte_count = 0;
-                    }
-                    let Ok(log) = view.update(cx, |this, cx| {
-                        for event in std::iter::once(first)
-                            .chain(std::iter::from_fn(|| events.try_recv().ok()))
-                            .take(MAX_BATCH_EVENTS)
-                        {
-                            event_count += 1;
-                            if let Event::Data(data) = &event {
-                                byte_count += data.len();
-                            }
-                            this.consume(event);
                         }
-                        cx.notify();
-                        this.target.read_only()
                     }) else {
                         return;
                     };
-                    if log || event_count >= MAX_BATCH_EVENTS || byte_count >= BULK_OUTPUT_BYTES {
-                        cx.background_executor().timer(OUTPUT_INTERVAL).await;
-                    }
-                }
-                let Ok(Some(pty)) = view.update(cx, |this, _| this.pty.take()) else {
-                    return;
-                };
-                let code = cx
-                    .background_executor()
-                    .spawn(async move { pty.finish() })
-                    .await;
-                let _ = view.update(cx, |this, cx| {
-                    this.no_shell = this.target.missing_shell(this.ready, code);
-                    this.ready = false;
-                    this.status = match code {
-                        _ if this.no_shell => "셸 미지원",
-                        0 if this.target.read_only() => "기록 끝",
-                        0 => "셸 종료",
-                        79 => "G10 호스트 불일치",
-                        255 => "SSH 연결 실패 · 키와 네트워크 확인",
-                        _ if this.target.read_only() => "로그 조회 실패",
-                        _ => "셸 종료 · 상태와 sh 설치 여부 확인",
+                    let destination = target.clone();
+                    let task = cx
+                        .background_executor()
+                        .spawn(async move { Transport::open(&destination, size) });
+                    let (pty, events) = match task.await {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            let _ = view.update(cx, |this, cx| {
+                                this.stop(err, cx);
+                            });
+                            return;
+                        }
                     };
-                    cx.emit(Closed);
-                    cx.notify();
-                });
+                    if view
+                        .update(cx, |this, cx| {
+                            let sz = this.engine.borrow().size();
+                            pty.resize(PtySize {
+                                cols: sz.columns(),
+                                rows: sz.rows(),
+                                ..Default::default()
+                            });
+                            this.pty = Some(pty);
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let mut network_lost = false;
+                    let mut burst_start = Instant::now();
+                    let mut event_count = 0;
+                    let mut byte_count = 0;
+                    while let Ok(first) = events.recv().await {
+                        // 짧은 셸 응답은 즉시 처리하되 잘게 나뉜 연속 출력도 같은 구간에 합산한다.
+                        if burst_start.elapsed() >= OUTPUT_INTERVAL {
+                            burst_start = Instant::now();
+                            event_count = 0;
+                            byte_count = 0;
+                        }
+                        let Ok(log) = view.update(cx, |this, cx| {
+                            for event in std::iter::once(first)
+                                .chain(std::iter::from_fn(|| events.try_recv().ok()))
+                                .take(MAX_BATCH_EVENTS)
+                            {
+                                event_count += 1;
+                                match event {
+                                    Event::Ready => this.connected(),
+                                    Event::Data(data) => {
+                                        byte_count += data.len();
+                                        this.consume(&data);
+                                    }
+                                    Event::NetworkLost => network_lost = true,
+                                }
+                            }
+                            cx.notify();
+                            this.target.read_only()
+                        }) else {
+                            return;
+                        };
+                        if log || event_count >= MAX_BATCH_EVENTS || byte_count >= BULK_OUTPUT_BYTES
+                        {
+                            cx.background_executor().timer(OUTPUT_INTERVAL).await;
+                        }
+                    }
+                    let Ok(Some((pty, was_ready))) = view.update(cx, |this, cx| {
+                        let pty = this.pty.take()?;
+                        let was_ready = std::mem::take(&mut this.ready);
+                        this.marked.clear();
+                        this.warning = None;
+                        cx.notify();
+                        Some((pty, was_ready))
+                    }) else {
+                        return;
+                    };
+                    let code = cx
+                        .background_executor()
+                        .spawn(async move { pty.finish() })
+                        .await;
+                    if code == 255 && network_lost && matches!(target, Target::Host) {
+                        delay = if was_ready || delay == 0 {
+                            2
+                        } else {
+                            (delay * 2).min(30)
+                        };
+                        if view
+                            .update(cx, |this, cx| {
+                                this.retry = Some(Retry::Waiting(delay));
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                        continue;
+                    }
+                    let _ = view.update(cx, |this, cx| {
+                        this.no_shell = this.target.missing_shell(was_ready, code);
+                        let status = match code {
+                            _ if this.no_shell => "셸 미지원",
+                            0 if this.target.read_only() => "기록 끝",
+                            0 => "셸 종료",
+                            79 => "G10 호스트 불일치",
+                            255 => "SSH 연결 실패 · 키와 네트워크 확인",
+                            _ if this.target.read_only() => "로그 조회 실패",
+                            _ => "셸 종료 · 상태와 sh 설치 여부 확인",
+                        };
+                        this.stop(status, cx);
+                    });
+                    break;
+                }
             }));
             cx.on_app_quit(|pane, _| {
                 pane.pump.take();
@@ -197,26 +250,48 @@ impl Pane {
     }
 
     pub fn active(&self) -> bool {
-        self.ready || self.status == "연결 중"
+        self.ready || self.retry.is_some() || self.status == "연결 중"
     }
-    fn consume(&mut self, event: Event) {
-        match event {
-            Event::Ready => {
-                self.ready = true;
-                self.status = match &self.target {
-                    Target::Logs(c) if !c.running() => "이전 기록",
-                    Target::Logs(_) => "실시간 로그",
-                    _ => "SSH 연결됨",
-                };
+
+    fn stop(&mut self, status: &'static str, cx: &mut Context<Self>) {
+        self.retry = None;
+        self.status = status;
+        cx.emit(Closed);
+        cx.notify();
+    }
+
+    fn connected(&mut self) {
+        let reconnected = self.retry.take().is_some();
+        if reconnected {
+            // 새 셸에 이전 화면의 편집 모드나 조합 중이던 키를 넘기지 않는다.
+            self.marked.clear();
+            self.warning = None;
+            self.clear_selection();
+            self.offset.set(0);
+            self.wheel = 0.;
+            if self.engine.get_mut().reset_for_reconnect().is_err() {
+                *self.engine.get_mut() = new_engine(false);
+                self.dark = false;
             }
-            Event::Data(data) => {
-                let output = self.engine.get_mut().process_output(&data);
-                // OSC 클립보드, 알림, 제목은 호스트로 전달하지 않는다.
-                if !self.target.read_only() {
-                    for reply in output.pty_writes {
-                        self.send(reply);
-                    }
-                }
+            if let Some(find) = &mut self.find {
+                find.reset_results();
+            }
+        }
+        self.ready = true;
+        self.status = match &self.target {
+            Target::Logs(c) if !c.running() => "이전 기록",
+            Target::Logs(_) => "실시간 로그",
+            Target::Host if reconnected => "SSH 재연결됨 · 새 셸",
+            _ => "SSH 연결됨",
+        };
+    }
+
+    fn consume(&mut self, data: &[u8]) {
+        let output = self.engine.get_mut().process_output(data);
+        // OSC 클립보드, 알림, 제목은 호스트로 전달하지 않는다.
+        if !self.target.read_only() {
+            for reply in output.pty_writes {
+                self.send(reply);
             }
         }
     }

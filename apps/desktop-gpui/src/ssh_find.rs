@@ -9,6 +9,14 @@ pub(super) struct Find {
     count: String,
 }
 
+impl Find {
+    pub(super) fn reset_results(&mut self) {
+        self.query.clear();
+        self.index = 0;
+        self.count.clear();
+    }
+}
+
 impl Pane {
     pub fn input_focus(&self, cx: &App) -> FocusHandle {
         self.find.as_ref().map_or_else(
@@ -152,13 +160,20 @@ impl Pane {
                         .on_click(cx.listener(|p, _, w, cx| p.close_find(w, cx))),
                 );
         }
-        bar.child(dot(if self.ready {
+        let status = match self.retry {
+            Some(Retry::Waiting(delay)) => format!("SSH 연결 끊김 · {delay}초 후 자동 재연결"),
+            Some(Retry::Connecting) => "G10 SSH 재연결 중…".into(),
+            None => self.warning.unwrap_or(self.status).to_owned(),
+        };
+        bar.child(dot(if self.retry.is_some() {
+            colors.warning
+        } else if self.ready {
             colors.success
         } else {
             colors.muted
         }))
         .child(
-            label(self.warning.unwrap_or(self.status), 11., colors.muted)
+            label(status, 11., colors.muted)
                 .truncate()
                 .min_w_0()
                 .flex_1(),
