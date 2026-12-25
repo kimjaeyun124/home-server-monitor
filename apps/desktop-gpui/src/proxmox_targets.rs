@@ -172,3 +172,86 @@ fn addresses(rows: &Value) -> Result<Vec<IpAddr>> {
     list.sort();
     Ok(list)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+    const SECRET: &str = "acde070d-8c4c-4f0d-9c18-90ce0f12ff11";
+    #[test]
+    fn pve_cannot_send_credentials_to_plaintext_or_userinfo() {
+        for address in [
+            "http://node:8006",
+            "https://name@node:8006",
+            "https://node:8006/path",
+            "https://node:8006/?x=y",
+        ] {
+            assert!(ReadOnly::new(address, "test@pve!read", SECRET).is_err());
+        }
+        assert!(ReadOnly::new("https://node:8006", "test@pve!bad\nid", SECRET).is_err());
+    }
+    #[test]
+    fn read_only_inventory_rechecks_nodes_and_filters_link_local_addresses() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut api = ReadOnly::new("https://example.test:8006", "test@pve!read", SECRET).unwrap();
+        api.origin = format!("http://{}", listener.local_addr().unwrap());
+        let inventory = json!([
+            {"type":"qemu","node":"pve","vmid":101,"name":"web","status":"running"},
+            {"type":"lxc","node":"pve","vmid":102,"status":"running"},
+            {"type":"qemu","node":"pve","vmid":103,"template":1,"status":"stopped"}
+        ]);
+        let worker = thread::spawn(move || {
+            let cluster = "/cluster/resources?type=vm";
+            for (path, data) in [
+                (cluster, inventory.clone()),
+                (cluster, inventory.clone()),
+                (
+                    "/nodes/pve/qemu/101/agent/network-get-interfaces",
+                    json!({"result":[{"ip-addresses":[{"ip-address":"127.0.0.1"},{"ip-address":"10.0.0.3"}]}]}),
+                ),
+                (cluster, inventory),
+                (
+                    "/nodes/pve/lxc/102/interfaces",
+                    json!([{"inet":"192.168.10.2/24","inet6":"fe80::1/64"}]),
+                ),
+                (cluster, json!([])),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut req = Vec::new();
+                while !req.ends_with(b"\r\n\r\n") {
+                    let mut buf = [0; 2048];
+                    let count = socket.read(&mut buf).unwrap();
+                    assert!(count > 0);
+                    req.extend_from_slice(&buf[..count]);
+                }
+                let request = String::from_utf8(req).unwrap();
+                assert!(request.starts_with(&format!("GET /api2/json{path} ")));
+                assert!(request.contains("PVEAPIToken=test@pve!read="));
+                let body = json!({"data":data}).to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let rows = api.guests().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(api.addresses(&rows[0]).unwrap()[0].to_string(), "10.0.0.3");
+        assert_eq!(
+            api.addresses(&rows[1]).unwrap()[0].to_string(),
+            "192.168.10.2"
+        );
+        assert!(api.addresses(&rows[0]).is_err());
+        worker.join().unwrap();
+    }
+}

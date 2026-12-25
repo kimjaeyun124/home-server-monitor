@@ -1,5 +1,10 @@
 //! 계정 ID는 선택한 Zone에서만 가져온다. 사용자 입력을 API 경로에 넣지 않는다.
-use super::{API, Client, Zone, valid_id};
+#[cfg(not(test))]
+use super::API;
+use super::{Client, Zone, valid_id};
+#[cfg(test)]
+#[path = "tunnel_tests.rs"]
+mod tests;
 use crate::lab::Result;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -81,7 +86,11 @@ pub enum Verb<'a> {
 impl Client {
     // Tunnel과 Access의 응답은 result_info 생략, null result 등 DNS와 형식이 다르다.
     fn cf_json(&self, path: &str, method: Verb<'_>) -> Result<Value> {
-        let url = format!("{API}{path}");
+        #[cfg(not(test))]
+        let base = API;
+        #[cfg(test)]
+        let base = &tests::endpoint();
+        let url = format!("{base}{path}");
         let write = !matches!(method, Verb::Get);
         if write && !self.writable {
             return Err("조회 전용 연결입니다.");
