@@ -92,7 +92,7 @@ impl Dashboard {
                 scroll: ScrollHandle::new(),
                 logs: [None, None],
                 collapsed: false,
-                tree: Default::default(),
+                tree: log_tree::Tree::new(cx),
             };
             space.refresh(cx);
             space

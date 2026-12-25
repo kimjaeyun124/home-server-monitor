@@ -34,11 +34,109 @@ impl Group {
     }
 }
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum Scope {
+    #[default]
+    All,
+    Running,
+    Other,
+}
+
 #[derive(Default)]
+struct Filter {
+    scope: Scope,
+    words: Vec<String>,
+    folded: BTreeSet<Group>,
+    result_folds: BTreeSet<Group>,
+}
+
+impl Filter {
+    fn active(&self) -> bool {
+        self.scope != Scope::All || !self.words.is_empty()
+    }
+
+    fn change(&mut self, query: &str, scope: Scope) -> bool {
+        let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+        if self.words == words && self.scope == scope {
+            return false;
+        }
+        self.words = words;
+        self.scope = scope;
+        self.result_folds.clear();
+        true
+    }
+
+    // 검색 결과에서 접거나 펼친 그룹은 원래 목록의 배치에 영향을 주지 않는다.
+    fn folds(&mut self) -> &mut BTreeSet<Group> {
+        if self.active() {
+            &mut self.result_folds
+        } else {
+            &mut self.folded
+        }
+    }
+
+    fn matches(&self, c: &Container) -> bool {
+        if self.scope != Scope::All && c.running() != (self.scope == Scope::Running) {
+            return false;
+        }
+        if self.words.is_empty() {
+            return true;
+        }
+        let fields = [
+            c.name.as_str(),
+            c.project.as_deref().unwrap_or_default(),
+            c.image.as_str(),
+        ]
+        .map(str::to_lowercase);
+        self.words
+            .iter()
+            .all(|word| fields.iter().any(|field| field.contains(word)))
+    }
+
+    fn groups<'a>(&self, items: &'a [Container]) -> BTreeMap<Group, Vec<&'a Container>> {
+        let mut groups = BTreeMap::<Group, Vec<_>>::new();
+        for c in items.iter().filter(|c| self.matches(c)) {
+            groups.entry(Group::of(c)).or_default().push(c);
+        }
+        groups
+    }
+}
+
 pub(super) struct Tree {
     pub(super) open: bool,
     pub(super) slot: usize,
-    folded: BTreeSet<Group>,
+    search: Entity<Input>,
+    filter: Filter,
+    scroll: ScrollHandle,
+}
+
+impl Tree {
+    pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
+        let search = Input::new(cx, "이름·프로젝트·이미지", "", true);
+        cx.observe(&search, |this, field, cx| {
+            let tree = &mut this.tree;
+            if tree.filter.change(&field.read(cx).text, tree.filter.scope) {
+                tree.scroll.set_offset(Default::default());
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            open: false,
+            slot: 0,
+            search,
+            filter: Filter::default(),
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    fn reset(&mut self, cx: &mut Context<Workspace>) {
+        self.search
+            .update(cx, |field, cx| field.set(String::new(), cx));
+        self.filter.change("", Scope::All);
+        self.scroll.set_offset(Default::default());
+        cx.notify();
+    }
 }
 
 fn service_icon(c: &Container, colors: &Palette) -> Svg {
@@ -68,18 +166,24 @@ impl Workspace {
             && let Target::Logs(c) = &target.read(cx).target
             && let Some(found) = self.items.iter().find(|i| i.identifier() == c.identifier())
         {
-            self.tree.folded.remove(&Group::of(found));
+            self.tree.filter.folds().remove(&Group::of(found));
         }
         self.select(None, w, cx);
     }
 
     pub(super) fn log_tree(&self, colors: &'static Palette, cx: &Context<Self>) -> Div {
-        let mut groups = BTreeMap::<Group, Vec<&Container>>::new();
-        for c in &self.items {
-            groups.entry(Group::of(c)).or_default().push(c);
-        }
+        let filter = &self.tree.filter;
+        let filtering = filter.active();
+        let groups = filter.groups(&self.items);
+        let count: usize = groups.values().map(Vec::len).sum();
+        let folds = if filtering {
+            &filter.result_folds
+        } else {
+            &filter.folded
+        };
         let mut list = col()
             .id("compose-log-tree")
+            .track_scroll(&self.tree.scroll)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -87,7 +191,7 @@ impl Workspace {
             .pb(px(12.))
             .gap(px(2.));
         for (i, (group, items)) in groups.into_iter().enumerate() {
-            let folded = self.tree.folded.contains(&group);
+            let folded = folds.contains(&group);
             let title = group.name().to_owned();
             let shape = if matches!(group, Group::Compose(_)) {
                 LAYERS
@@ -126,8 +230,9 @@ impl Workspace {
                     )
                     .child(label(items.len().to_string(), 12., colors.muted).flex_shrink_0())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.tree.folded.remove(&group) {
-                            this.tree.folded.insert(group.clone());
+                        let folds = this.tree.filter.folds();
+                        if !folds.remove(&group) {
+                            folds.insert(group.clone());
                         }
                         cx.notify();
                     })),
@@ -214,7 +319,15 @@ impl Workspace {
                     .px(px(11.))
                     .bg(rgb(colors.bar))
                     .child(label("G10", 14., colors.text).font_weight(FontWeight::BOLD))
-                    .child(label(format!("{}개", self.items.len()), 12., colors.muted))
+                    .child(label(
+                        if filtering {
+                            format!("{count} / {}개", self.items.len())
+                        } else {
+                            format!("{count}개")
+                        },
+                        12.,
+                        colors.muted,
+                    ))
                     .child(
                         action(
                             colors,
@@ -229,6 +342,62 @@ impl Workspace {
                         .ml_auto()
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
+            )
+            .child(
+                row()
+                    .mx(px(10.))
+                    .mt(px(10.))
+                    .px(px(8.))
+                    .gap(px(6.))
+                    .h(px(32.))
+                    .flex_shrink_0()
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(rgb(colors.rule))
+                    .bg(rgb(colors.surface))
+                    .child(
+                        icon(
+                            "M16 16l5 5 M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0",
+                            colors.muted,
+                            15.,
+                        )
+                        .flex_shrink_0(),
+                    )
+                    .child(div().flex_1().min_w_0().child(self.tree.search.clone())),
+            )
+            .child(
+                row()
+                    .px(px(10.))
+                    .mt(px(7.))
+                    .gap(px(4.))
+                    .flex_shrink_0()
+                    .children(
+                        [
+                            (Scope::All, "전체"),
+                            (Scope::Running, "실행 중"),
+                            (Scope::Other, "그 외"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (scope, title))| {
+                            action(colors, ("log-scope", i), title, filter.scope == scope).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    let tree = &mut this.tree;
+                                    if tree.filter.change(&tree.search.read(cx).text, scope) {
+                                        tree.scroll.set_offset(Default::default());
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                        }),
+                    )
+                    .when(filtering, |r| {
+                        r.child(
+                            action(colors, "clear-log-filter", "초기화", false)
+                                .ml_auto()
+                                .on_click(cx.listener(|this, _, _, cx| this.tree.reset(cx))),
+                        )
+                    }),
             )
             .child(
                 row()
@@ -264,6 +433,12 @@ impl Workspace {
             .when(
                 self.error.is_none() && !self.busy && self.items.is_empty(),
                 |r| r.child(label("표시할 컨테이너가 없습니다.", 12., colors.muted).p(px(10.))),
+            )
+            .when(
+                self.error.is_none() && !self.busy && !self.items.is_empty() && count == 0,
+                |r| {
+                    r.child(label("조건에 맞는 컨테이너가 없습니다.", 12., colors.muted).p(px(10.)))
+                },
             )
             .child(list)
     }
