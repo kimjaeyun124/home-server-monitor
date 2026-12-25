@@ -553,6 +553,18 @@ impl Dashboard {
                         .child(state(c)),
                 )
                 .child(self.container_links(c, cx))
+                .when(
+                    c.state == "running" && self.cloud.writable() && self.cloud.busy.is_none(),
+                    |r| {
+                        let target = c.id.clone();
+                        r.child(
+                            button("link-tunnel", "Cloudflare Tunnel로 도메인 연결", true)
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.docker_tunnel(target.clone(), w, cx)
+                                })),
+                        )
+                    },
+                )
                 .child(self.live_controls(c, live, cx))
                 .children(fields.into_iter().map(|(title, text)| {
                     row()

@@ -223,7 +223,9 @@ impl Client {
             || !matches!(detail.tunnel.status.as_str(), "inactive" | "down")
             || !detail.config.as_ref().is_some_and(empty_config)
         {
-            return Err("연결된 커넥터와 서비스가 없는 기본 설정의 원격 터널만 삭제할 수 있습니다.");
+            return Err(
+                "연결된 커넥터와 서비스가 없는 기본 설정의 원격 터널만 삭제할 수 있습니다.",
+            );
         }
         self.cf_json(&tunnel_path(z, id)?, Verb::Delete)?;
         Ok(())

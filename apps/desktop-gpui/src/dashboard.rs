@@ -29,6 +29,8 @@ mod ssh_pane;
 mod ssh_workspace;
 #[path = "storage_files.rs"]
 mod storage_files;
+#[path = "tunnel_page.rs"]
+mod tunnel_page;
 #[path = "ubuntu_page.rs"]
 mod ubuntu_page;
 use crate::terminal_theme::{self, Palette};

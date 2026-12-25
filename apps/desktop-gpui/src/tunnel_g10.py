@@ -1,4 +1,5 @@
 """G10 전용 cloudflared. 토큰은 SSH 표준 입력과 소유자 전용 파일에서만 사용한다."""
+from datetime import datetime, timedelta
 import fcntl
 import json
 import os
@@ -78,6 +79,16 @@ def manage(req):
             raise
     elif op == "verify":
         if not info or not info["State"]["Running"]:
+            raise ValueError()
+        # 다른 호스트의 loopback 서비스로 연결되지 않도록 현재 프로세스의 커넥터 ID를 확인한다.
+        started = info["State"]["StartedAt"]
+        end = datetime.fromisoformat(started.split(".")[0].rstrip("Z")) + timedelta(seconds=45)
+        logs = subprocess.run(["docker", "logs", "--since", started,
+                               "--until", end.isoformat() + "Z", "--tail", "500",
+                               info["Id"]], check=True, capture_output=True, timeout=10,
+                              stdin=subprocess.DEVNULL)
+        ids = re.findall(rb"Generated Connector ID:\s*([0-9a-f-]{36})", logs.stdout + logs.stderr)
+        if not ids or ids[-1].decode() != req["connector"]:
             raise ValueError()
         check_port(req)
     elif op in ("start", "stop", "restart", "remove"):
