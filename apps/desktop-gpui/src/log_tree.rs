@@ -374,7 +374,7 @@ impl Workspace {
                     .children(
                         [
                             (Scope::All, "전체"),
-                            (Scope::Running, "실행 중"),
+                            (Scope::Running, "실행"),
                             (Scope::Other, "그 외"),
                         ]
                         .into_iter()
