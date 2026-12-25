@@ -18,6 +18,7 @@ const CF_CONSOLE: &str = "https://dash.cloudflare.com/?to=/:account/:zone/dns/re
 #[derive(Default)]
 pub(super) struct State {
     pub client: Option<Arc<Client>>,
+    pub(super) tunnels: tunnel_page::State,
     zones: Option<Listing<Zone>>,
     zone: Option<Zone>,
     records: Option<Listing<Record>>,
@@ -27,7 +28,7 @@ pub(super) struct State {
     retry: Option<(u32, u64)>,
     last_check: Option<String>,
     error: Option<&'static str>,
-    notice: Option<(String, u32)>,
+    pub(super) notice: Option<(String, u32)>,
 }
 
 impl State {
@@ -41,7 +42,7 @@ impl State {
         self.last_check = Some(format!("{storage}마지막 조회 {time}"));
     }
 
-    fn writable(&self) -> bool {
+    pub(super) fn writable(&self) -> bool {
         self.client.as_ref().is_some_and(|c| c.writable)
     }
 
@@ -60,7 +61,7 @@ impl State {
 }
 
 impl Dashboard {
-    fn dns_request<T: Send + 'static>(
+    pub(super) fn dns_request<T: Send + 'static>(
         &mut self,
         label: &'static str,
         fetch: impl FnOnce(&Client) -> T + Send + 'static,
@@ -199,11 +200,21 @@ impl Dashboard {
         );
     }
 
+    pub(super) fn cloud_docker_target(&mut self, id: String, cx: &mut Context<Self>) {
+        self.cloud_zones(1, cx);
+        self.cloud.tunnels.set_docker(id);
+        self.cloud.notice = Some((
+            "Docker 연결  ·  도메인 옆 Tunnel을 누른 뒤 사용할 터널을 선택하세요.".into(),
+            CPU,
+        ));
+    }
+
     fn cloud_zones(&mut self, page: u32, cx: &mut Context<Self>) {
         if self.cloud.busy.is_some() {
             return;
         }
         self.cloud.notice = None;
+        self.cloud.tunnels = Default::default();
         self.cloud.zone = None;
         self.cloud.records = None;
         self.cloud_read(page, None, None, cx);
@@ -275,7 +286,12 @@ impl Dashboard {
         );
     }
 
-    fn schedule_cloud_read(&mut self, page: u32, retry: Option<u64>, cx: &mut Context<Self>) {
+    pub(super) fn schedule_cloud_read(
+        &mut self,
+        page: u32,
+        retry: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         self.cloud.retry = retry.map(|seconds| (page, seconds));
         self.cloud.check = Some(cx.spawn(async move |view, cx| {
             let mut delay = retry.unwrap_or(CHECK_INTERVAL);
@@ -291,7 +307,11 @@ impl Dashboard {
                     if this.page == Page::Dns && this.form.is_some() {
                         return true;
                     }
-                    this.cloud_read(page, retry, None, cx);
+                    if this.cloud.tunnels.zone.is_some() {
+                        this.tunnel_refresh(cx);
+                    } else {
+                        this.cloud_read(page, retry, None, cx);
+                    }
                     false
                 });
                 if !matches!(wait, Ok(true)) {
@@ -479,6 +499,24 @@ impl Dashboard {
             return page;
         };
         let idle = state.busy.is_none();
+        if let Some(zone) = &state.tunnels.zone {
+            return page
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(
+                            button("back-zones", "‹ 도메인", false).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    let page = this.cloud.zones.as_ref().map_or(1, |l| l.info.page);
+                                    this.cloud_zones(page, cx)
+                                },
+                            )),
+                        )
+                        .child(bold(zone.name.clone(), 14.).truncate())
+                        .child(self.tunnel_tabs(cx).ml_auto()),
+                )
+                .child(self.tunnel_content(zone, m, cx));
+        }
         if let Some(zone) = &state.zone {
             let list = state.records.as_ref();
             let current = state
@@ -597,6 +635,11 @@ impl Dashboard {
                             .child(bold(z.name.clone(), 14.).truncate())
                             .when_some(z.account.as_ref().and_then(|a| a.name.clone()), |r, n| r.child(label(n, 12., MUTED).truncate())))
                         .child(label(if z.status == "active" { "활성".to_owned() } else { z.status.clone() }, 12., MUTED))
+                        .when(idle && crate::cloudflare::tunnel::account(z).is_ok(), |r| {
+                            let z=z.clone();
+                            r.child(button(("cf-tunnel",index),"Tunnel",false)
+                                .on_click(cx.listener(move |this,_,_,cx|this.tunnel_open(z.clone(),cx))))
+                        })
                         .when(idle, |r| r.child(button(("cf-zone", index), "레코드 보기 ›", true)
                             .on_click(cx.listener(move |this, _, _, cx| this.cloud_records(zone.clone(), 1, cx)))))
                 }));

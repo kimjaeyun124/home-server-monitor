@@ -6,6 +6,8 @@ use gpui::App;
 mod deployment_form;
 #[path = "dns_form.rs"]
 mod dns_form;
+#[path = "tunnel_form.rs"]
+mod tunnel_form;
 pub(super) use deployment_form::Request;
 
 #[derive(Clone, Copy)]
@@ -33,6 +35,7 @@ pub(super) enum Action {
     Container(String, Operation),
     Deployment(Request),
     Clean,
+    Tunnel(Box<tunnel_page::Prompt>),
     CloudConnect,
     CloudDisconnect,
     CloudEdit(Arc<cf::Zone>, Option<Arc<cf::Record>>),
@@ -145,6 +148,11 @@ impl Dashboard {
         let h = model.read(cx).lab.current();
         d.note = format!("{} · 데모에만 반영됩니다.", h.name);
         match action {
+            Tunnel(prompt) => {
+                if self.page != Page::Dns || !self.prepare_tunnel(&mut d, &prompt, cx) {
+                    return;
+                }
+            }
             CloudConnect | CloudDisconnect | CloudEdit(..) | CloudDetails(_) | CloudConfirm(_) => {
                 if self.page != Page::Dns || !self.prepare_cloud_form(&mut d, action, cx) {
                     return;
@@ -455,7 +463,8 @@ impl Dashboard {
         let mut detail = d.title.clone();
         let mut changed = None;
         match d.action.clone() {
-            CloudConnect | CloudDisconnect | CloudEdit(..) | CloudDetails(_) | CloudConfirm(_) => {
+            Tunnel(_) | CloudConnect | CloudDisconnect | CloudEdit(..) | CloudDetails(_)
+            | CloudConfirm(_) => {
                 return Err("Cloudflare에서 다시 선택하세요.");
             }
             Host(id) => {
@@ -685,6 +694,18 @@ impl Dashboard {
         };
         if d.composing(cx) {
             self.form = Some(d);
+            return;
+        }
+        if let Action::Tunnel(prompt) = &d.action {
+            match self.submit_tunnel(&d, prompt, cx) {
+                Ok(Some(next)) => self.prompt(Action::Tunnel(Box::new(next)), w, cx),
+                Ok(None) => w.focus(&self.focus, cx),
+                Err(msg) => {
+                    d.error = msg;
+                    self.form = Some(d);
+                }
+            }
+            cx.notify();
             return;
         }
         if matches!(

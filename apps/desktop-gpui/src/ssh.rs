@@ -89,12 +89,40 @@ pub fn valid_id(id: &str) -> bool {
 
 // 사용자 입력은 SSH 명령 문자열에 삽입하지 않고 JSON으로만 전달한다.
 pub fn deployment(input: Vec<u8>) -> Result<Vec<u8>> {
+    run_script(input, include_str!("deploy_g10.py"), 1800)
+}
+
+#[derive(Clone, serde::Deserialize)]
+pub struct ConnectorStatus {
+    pub id: String,
+    pub state: String,
+}
+
+pub fn connector(
+    profile: &crate::ubuntu::Profile,
+    input: serde_json::Value,
+) -> Result<ConnectorStatus> {
+    if crate::ubuntu::Profile::load().as_ref() != Some(profile) {
+        return Err("G10 등록 정보가 바뀌었습니다. 다시 연결하세요.");
+    }
+    let reply = run_script(
+        input.to_string().into_bytes(),
+        include_str!("tunnel_g10.py"),
+        210,
+    )
+    .map_err(|_| "G10 SSH, 전용 커넥터와 게시 포트를 확인하세요. 재시도 전에 상태를 조회하세요.")?;
+    serde_json::from_slice(&reply).map_err(|_| "G10 커넥터 응답을 확인할 수 없습니다.")
+}
+
+fn run_script(input: Vec<u8>, source: &str, timeout: u32) -> Result<Vec<u8>> {
     const LIMIT: u64 = 4 * 1024 * 1024;
-    let script = include_str!("deploy_g10.py").replace('\'', "'\\''");
+    let script = source.replace('\'', "'\\''");
     let mut child = Command::new(SSH)
         .args(OPTIONS)
         .args(["-T", "--", HOST])
-        .arg(format!("{CHECK}exec timeout 1800 python3 -I -c '{script}'"))
+        .arg(format!(
+            "{CHECK}exec timeout {timeout} python3 -I -c '{script}'"
+        ))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

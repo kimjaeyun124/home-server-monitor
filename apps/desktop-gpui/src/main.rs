@@ -9,6 +9,7 @@ mod dns;
 mod input;
 mod lab;
 mod monitor;
+mod proxmox_targets;
 mod shell;
 mod ssh;
 mod tailscale;

@@ -1,4 +1,4 @@
-//! Cloudflare DNS 전용 클라이언트. G10 인증 정보와 사용자 지정 주소를 받지 않는다.
+//! Cloudflare DNS 및 Tunnel 클라이언트. G10 인증 정보와 사용자 지정 주소를 받지 않는다.
 use crate::{dns::domain, lab::Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::time::Duration;
@@ -9,6 +9,8 @@ use ureq::{
 
 #[path = "cloudflare_keychain.rs"]
 pub mod keychain;
+#[path = "tunnel.rs"]
+pub mod tunnel;
 
 const API: &str = "https://api.cloudflare.com/client/v4";
 const PAGE_SIZE: u32 = 20;
@@ -35,6 +37,7 @@ impl Zone {
 
 #[derive(Clone, Deserialize)]
 pub struct Account {
+    pub id: Option<String>,
     pub name: Option<String>,
 }
 

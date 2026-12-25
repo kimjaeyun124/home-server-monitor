@@ -4,6 +4,7 @@ use super::*;
 impl Dialog {
     pub(super) fn cloud_button(&self) -> Option<&'static str> {
         Some(match &self.action {
+            Action::Tunnel(p) => p.button(),
             Action::CloudConnect => "연결",
             Action::CloudDisconnect => "연결 해제",
             Action::CloudDetails(_) => "닫기",
@@ -49,6 +50,7 @@ impl Dashboard {
                 } else {
                     "이 빌드에서는 토큰을 이 창에서만 사용합니다."
                 }.into();
+                d.note.push_str("\n터널을 사용하려면 계정의 Cloudflare Tunnel 권한, 로그인 보호에는 Access 앱 및 정책 권한이 필요합니다.");
                 let hint = if current.is_some() {
                     "변경할 때만 새 토큰 입력"
                 } else {
