@@ -443,3 +443,81 @@ impl Workspace {
             .child(list)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn container(name: &str, project: Option<&str>, image: &str, state: &str) -> Container {
+        let snapshot = serde_json::from_value(serde_json::json!({
+            "id": "a".repeat(64), "name": name, "image": image, "state": state,
+        }))
+        .unwrap();
+        let mut c = Container::from_snapshot(&snapshot).unwrap();
+        c.project = project.map(str::to_owned);
+        c
+    }
+
+    #[test]
+    fn all_search_terms_must_match_the_same_container_across_fields() {
+        let items = [
+            container("Cache-1", Some("SHOP"), "redis:7", "running"),
+            container("Cache-2", Some("shop"), "valkey:8", "running"),
+            container("Cache-3", None, "redis:7", "running"),
+        ];
+        let mut filter = Filter::default();
+        filter.change("  shop  REDIS:7\tcaChe ", Scope::All);
+        let groups = filter.groups(&items);
+        assert_eq!(groups.len(), 1);
+        let hits = &groups[&Group::Compose("SHOP".into())];
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "Cache-1");
+        filter.change("redis cache-2", Scope::All);
+        assert!(filter.groups(&items).is_empty());
+    }
+
+    #[test]
+    fn status_filter_preserves_the_query_and_counts_only_visible_members() {
+        let items = [
+            container("api", Some("web"), "app", "running"),
+            container("old-api", Some("web"), "app", "exited"),
+            container("api-worker", None, "app", "restarting"),
+            container("api-batch", None, "app", "paused"),
+            container("other", None, "app", "running"),
+        ];
+        let mut filter = Filter::default();
+        let project = Group::Compose("web".into());
+        filter.change("api", Scope::Running);
+        let groups = filter.groups(&items);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[&project][0].name, "api");
+        filter.change("api", Scope::Other);
+        let groups = filter.groups(&items);
+        assert_eq!(groups[&project].len(), 1);
+        assert_eq!(groups[&project][0].name, "old-api");
+        assert_eq!(groups[&Group::Inactive].len(), 2);
+        filter.change("api", Scope::All);
+        let groups = filter.groups(&items);
+        assert_eq!(groups[&project].len(), 2);
+        assert!(!groups.contains_key(&Group::Running));
+        filter.change("   ", Scope::Running);
+        assert_eq!(filter.groups(&items)[&Group::Running][0].name, "other");
+    }
+
+    #[test]
+    fn filtering_temporarily_expands_groups_and_restores_manual_folds() {
+        let mut filter = Filter::default();
+        filter.folds().insert(Group::Running);
+        assert!(filter.change("cache", Scope::All));
+        assert!(filter.folds().is_empty());
+        filter.folds().insert(Group::Inactive);
+        assert!(!filter.change(" CACHE ", Scope::All));
+        assert!(filter.folds().contains(&Group::Inactive));
+        assert!(filter.change("cache", Scope::Other));
+        assert!(filter.folds().is_empty());
+        filter.change("", Scope::All);
+        assert!(!filter.active());
+        assert_eq!(filter.folds().len(), 1);
+        assert!(filter.folds().contains(&Group::Running));
+    }
+}
