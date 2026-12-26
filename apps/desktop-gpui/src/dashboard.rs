@@ -195,6 +195,7 @@ impl Dashboard {
         .detach();
         cx.observe(&monitor, |this, model, cx| {
             let state = model.read(cx);
+            this.pve.check_pending(state);
             if let Some(live) = &state.live {
                 if state.paused
                     || this.pending_action.as_ref().is_some_and(|request| {

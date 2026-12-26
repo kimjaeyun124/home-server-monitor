@@ -36,6 +36,25 @@ impl Panel {
             forget: false,
         }
     }
+    // 끊긴 뒤 같은 ID와 상태가 돌아와도 이전 확인을 되살리지 않는다.
+    pub fn check_pending(&mut self, m: &Monitor) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(client, target, action)| {
+                m.paused
+                    || !m.pve.valid(target, *action)
+                    || !m
+                        .pve
+                        .client
+                        .as_ref()
+                        .is_some_and(|active| Arc::ptr_eq(active, client))
+            })
+        {
+            self.pending = None;
+        }
+    }
+
     pub fn dismiss(&mut self, cx: &mut gpui::App) {
         self.pending = None;
         self.forget = false;
@@ -113,15 +132,19 @@ impl Dashboard {
     }
     fn pve_connection(&self, p: &State, cx: &Context<Self>) -> Div {
         let fields = &self.pve;
-        let mut view=card().p(px(18.)).gap(px(12.)).child(bold("기본 서버 연결",16.))
-            .child(label("신뢰할 수 있는 HTTPS 주소를 사용하세요. 조회에 성공하면 이 Mac의 키체인에 저장하고 앱을 열 때 자동으로 연결합니다.",13.,MUTED));
+        let hint = "신뢰할 수 있는 HTTPS 주소를 사용하세요. 조회에 성공하면 이 Mac의 키체인에 저장하고 앱을 열 때 자동으로 연결합니다.";
+        let mut view = card()
+            .p(px(18.))
+            .gap(px(12.))
+            .child(bold("기본 서버 연결", 16.))
+            .child(label(hint, 13., MUTED));
         if let Some(client) = &p.client {
             view =
                 view.child(
                     row()
                         .gap(px(8.))
-                        .child(dot(GREEN))
-                        .child(bold(client.host.clone(), 14.))
+                        .child(icon(DRIVE, CPU, 16.))
+                        .child(bold(client.host.clone(), 14.).truncate())
                         .child(label(client.id.clone(), 12., MUTED))
                         .child(button("pve-list", "서버 보기", true).ml_auto().on_click(
                             cx.listener(|this, _, _, cx| this.navigate(Page::Hosts, cx)),
@@ -588,6 +611,7 @@ impl Dashboard {
                     cx.notify()
                 }
                 if e.keystroke.key == "tab"
+                    && this.page != Page::Dns
                     && (this.page == Page::Settings || this.monitor.read(cx).pve.client.is_none())
                 {
                     let fields = [&this.pve.address, &this.pve.id, &this.pve.secret];
