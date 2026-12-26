@@ -147,3 +147,97 @@ pub fn read(host: &str, first: bool) -> Result<Snapshot> {
     ]);
     Snapshot::decode(&query_args(args, INVALID)?, host)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn counters(at: f64, ticks: u64, idle: u64, bytes: [u64; 2]) -> Counters {
+        Counters {
+            at,
+            ticks,
+            idle,
+            network: BTreeMap::from([("eth0".to_owned(), bytes)]),
+        }
+    }
+
+    #[test]
+    fn cpu_and_network_use_actual_elapsed_time_across_devices() {
+        let mut a = counters(10., 500, 100, [500, 400]);
+        let mut b = counters(14., 900, 400, [900, 1600]);
+        a.network.insert("eth1".into(), [0, 100]);
+        b.network.insert("eth1".into(), [100, 300]);
+        let r = b.since(&a);
+        assert_eq!(r.cpu, Some(25.));
+        assert_eq!(r.traffic, Some([125., 350.]));
+    }
+
+    #[test]
+    fn missing_intervals_device_changes_and_restarts_do_not_spike() {
+        let a = counters(10., 500, 100, [500, 400]);
+        for at in [1., 10., 80.] {
+            let r = counters(at, 600, 140, [600, 500]).since(&a);
+            assert!(r.cpu.is_none() && r.traffic.is_none());
+        }
+        let r = counters(15., 7, 2, [5, 6]).since(&a);
+        assert!(r.cpu.is_none() && r.traffic.is_none());
+        let mut b = counters(15., 600, 140, [600, 500]);
+        b.network = BTreeMap::from([("eth2".to_owned(), [900, 800])]);
+        assert!(b.since(&a).traffic.is_none());
+        assert_eq!(b.since(&a).cpu, Some(60.));
+    }
+
+    #[test]
+    fn invalid_host_or_capacity_is_rejected_but_missing_sensor_is_allowed() {
+        let counter = json!({"at":1.0,"ticks":50,"idle":40,"network":{}});
+        let mut raw = json!({"node":"pve", "uptime":120, "cores":4, "load":[1,2,1],
+          "ram":1024, "available":512, "swap":0, "swap_free":0, "counters":counter,
+          "disks":[8000], "filesystems":[{"name":"/","total":3000,"used":500}],
+          "stores":[{"name":"local","total":3000,"used":500}]});
+        let decode =
+            |v: &serde_json::Value, host| Snapshot::decode(&serde_json::to_vec(v).unwrap(), host);
+        let s = decode(&raw, "pve.local").unwrap();
+        assert!(s.temperature.is_none());
+        assert_eq!(s.disks.iter().sum::<u64>(), 8000);
+        assert!(decode(&raw, "other").is_err());
+        raw["stores"][0]["used"] = json!(3001);
+        assert!(decode(&raw, "pve").is_err());
+        raw["stores"] = json!([]);
+        raw["available"] = json!(1025);
+        assert!(decode(&raw, "pve").is_err());
+    }
+
+    #[test]
+    fn collector_scopes_stores_and_skips_stale_and_virtual_devices() {
+        let checks = r#"
+from unittest.mock import patch
+def fixture(p):
+    return {
+        '/etc/pve/.rrd': 'pve-storage-9.0/a/local:995:1024:250\npve-storage-9.0/b/other:990:1000:200\npve-storage-9.0/a/stale:870:999:200\npve-storage-9.0/a/bad:x::',
+        '/sys/class/net/nic0/statistics/rx_bytes': '5',
+        '/sys/class/net/nic0/statistics/tx_bytes': '7',
+        '/sys/class/net/vmbr0/statistics/rx_bytes': '10',
+        '/sys/class/net/vmbr0/statistics/tx_bytes': '20',
+        '/sys/block/nvme0n1/size': '20', '/sys/block/dm-0/size': '10',
+    }.get(str(p),'')
+read = fixture
+time.time = lambda: 1000
+assert storage('a') == [dict(name='local',total=1024,used=250)]
+def devices(p):
+    return [p / n for n in (['nic0','vmbr0'] if p.name=='net' else ['nvme0n1','dm-0'])]
+with patch.object(Path,'iterdir',devices), patch.object(Path,'exists',lambda p: p.parent.name in ('nic0','nvme0n1')):
+    assert physical_network() == {'nic0':[5,7]}
+    assert physical_disks() == [10240]
+"#;
+        let source = include_str!("node_metrics.py")
+            .split_once("if __name__")
+            .unwrap()
+            .0;
+        let result = std::process::Command::new("python3")
+            .args(["-IB", "-c", &format!("{source}\n{checks}")])
+            .status()
+            .unwrap();
+        assert!(result.success());
+    }
+}
