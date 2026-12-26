@@ -423,3 +423,28 @@ impl Dashboard {
         content
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn history_display_handles_day_boundaries_and_incomplete_durations() {
+        let mut item = Deployment {
+            id: "test".into(),
+            title: String::new(),
+            status: "done".into(),
+            created: "2026-02-03T21:56:00.010Z".into(),
+            started: Some("2026-02-03T21:56:08.001Z".into()),
+            finished: Some("2026-02-03T21:57:18.020Z".into()),
+        };
+        let stamp = timing(&item);
+        assert!(stamp.starts_with("2026.02.04  06:56:00 KST"));
+        assert!(stamp.ends_with("1분 10초"));
+        item.finished = Some(item.created.clone());
+        assert!(!timing(&item).contains("초"));
+        item.finished = None;
+        assert!(!timing(&item).contains("초"));
+        item.created.clear();
+        assert_eq!(timing(&item), "시각 정보 없음");
+    }
+}

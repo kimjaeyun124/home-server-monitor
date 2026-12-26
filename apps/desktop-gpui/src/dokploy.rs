@@ -15,6 +15,10 @@ const UNKNOWN: &str =
     "작업 결과를 확인하지 못했습니다. 다시 실행하기 전에 상태와 배포 이력을 조회하세요.";
 const LIMIT: u64 = 4 * 1024 * 1024;
 
+#[cfg(test)]
+#[path = "dokploy_tests.rs"]
+mod tests;
+
 pub struct Session {
     key: Vec<u8>,
     pub port: u16,

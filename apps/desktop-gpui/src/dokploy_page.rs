@@ -324,3 +324,135 @@ impl Dashboard {
         .detach();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh::dokploy::Deployment;
+
+    fn current() -> Target {
+        Target {
+            project_id: "p".into(),
+            project: "project".into(),
+            environment_id: "env".into(),
+            environment: "test".into(),
+            kind: Kind::Compose,
+            id: "one".into(),
+            name: "app".into(),
+        }
+    }
+
+    fn details(id: &str, state: &str) -> Details {
+        Details {
+            revision: Revision {
+                app_name: "sample".into(),
+                created: "2026".into(),
+                status: state.into(),
+                local: true,
+                latest: Some(id.into()),
+                in_progress: state == "running",
+            },
+            history: vec![Deployment {
+                id: id.into(),
+                title: "sample".into(),
+                status: state.into(),
+                created: "2026".into(),
+                started: None,
+                finished: None,
+            }],
+            total: 1,
+        }
+    }
+
+    fn review() -> Data {
+        Data {
+            selected: Some(current()),
+            details: Some(details("before", "done")),
+            pending: Some(Operation::Redeploy),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn confirmation_is_single_use_and_only_valid_for_the_current_revision() {
+        let mut d = review();
+        assert!(!d.begin(&Request::List));
+        let send = d.confirmed().unwrap();
+        assert!(d.confirmed().is_none());
+        assert!(d.begin(&send));
+        assert!(!d.begin(&send));
+        assert!(!d.can_review(Operation::Stop));
+        d.finish(send.clone(), Err("결과 불명"), Instant::now());
+        assert!(d.watch.is_none() && d.details.is_none());
+        assert!(!d.begin(&send));
+        let mut d = review();
+        d.pending = None;
+        d.details = Some(details("new", "done"));
+        assert!(!d.begin(&send));
+        d.details = Some(details("before", "done"));
+        d.selected.as_mut().unwrap().environment_id = "another".into();
+        assert!(!d.begin(&send));
+    }
+
+    #[test]
+    fn followup_requires_new_history_and_has_a_deadline() {
+        let mut d = review();
+        let req = d.confirmed().unwrap();
+        let now = Instant::now();
+        assert!(d.begin(&req));
+        d.finish(req, Ok(Reply::Accepted), now);
+        assert!(d.watch.is_some() && d.details.is_none());
+        let read = Request::Read { target: current() };
+        for (id, state, busy) in [
+            ("before", "done", true),
+            ("after", "running", true),
+            ("after", "error", false),
+        ] {
+            assert!(d.begin(&read));
+            d.finish(
+                read.clone(),
+                Ok(Reply::Detail {
+                    projects: Vec::new(),
+                    detail: details(id, state),
+                }),
+                now,
+            );
+            assert_eq!(d.watch.is_some(), busy);
+            assert_eq!(d.can_review(Operation::Redeploy), !busy);
+        }
+        assert!(d.notice.as_ref().unwrap().contains("실패"));
+        d.pending = Some(Operation::Redeploy);
+        let req = d.confirmed().unwrap();
+        assert!(d.begin(&req));
+        d.finish(req, Ok(Reply::Accepted), now);
+        assert!(d.begin(&read));
+        d.finish(
+            read,
+            Ok(Reply::Detail {
+                projects: Vec::new(),
+                detail: details("after", "done"),
+            }),
+            now + Duration::from_secs(181),
+        );
+        assert!(d.watch.is_none());
+        assert!(d.notice.unwrap().contains("아직"));
+    }
+
+    #[test]
+    fn only_local_actions_allowed_by_current_status_can_be_confirmed() {
+        let mut d = review();
+        assert!(d.can_review(Operation::Stop));
+        assert!(!d.can_review(Operation::Start));
+        d.details.as_mut().unwrap().revision.local = false;
+        assert!(d.confirmed().is_none());
+        d.details = Some(details("before", "idle"));
+        assert!(d.can_review(Operation::Start));
+        assert!(!d.can_review(Operation::Stop));
+        for state in ["running", "unknown"] {
+            d.details = Some(details("before", state));
+            for action in [Operation::Start, Operation::Stop, Operation::Redeploy] {
+                assert!(!d.can_review(action));
+            }
+        }
+    }
+}
