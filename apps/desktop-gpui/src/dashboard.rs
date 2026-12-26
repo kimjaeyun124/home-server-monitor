@@ -19,6 +19,8 @@ mod deployment_page;
 mod dns_page;
 #[path = "dokploy_page.rs"]
 mod dokploy_page;
+#[path = "guest_deployments.rs"]
+mod guest_deployments;
 #[path = "guest_tools.rs"]
 mod guest_tools;
 #[path = "live_docker.rs"]
@@ -184,6 +186,7 @@ pub struct Dashboard {
     codex_return: Option<FocusHandle>,
     pve: proxmox_page::Panel,
     guest_tools: guest_tools::Tools,
+    delivery: guest_deployments::Panel,
     dokploy: dokploy_page::Panel,
     cloud: dns_page::State,
     deployment: deployment_page::Selection,
@@ -277,6 +280,7 @@ impl Dashboard {
             page: Page::Hosts,
             pve: proxmox_page::Panel::new(cx),
             guest_tools: Default::default(),
+            delivery: guest_deployments::Panel::new(cx),
             dokploy: dokploy_page::Panel::new(cx),
             range: 60,
             chart: Chart::default(),
@@ -386,11 +390,7 @@ impl Dashboard {
                 if is_pve { "전체 개요" } else { "서버" },
                 "M3 4h18v6H3z M3 14h18v6H3z M6 7h1M6 17h1",
             ),
-            (
-                Page::Deployments,
-                if is_pve { "Dokploy" } else { "배포 관리" },
-                deployment_page::CLOUD,
-            ),
+            (Page::Deployments, "배포 관리", deployment_page::CLOUD),
             (Page::Docker, "Docker", BOX),
             (Page::Terminal, "터미널", "M4 5l7 7-7 7 M13 18h7"),
             (Page::Storage, "저장 공간", DRIVE),

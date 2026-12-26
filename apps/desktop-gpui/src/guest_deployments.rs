@@ -1,0 +1,346 @@
+//! 앱의 배포 화면에서 기존 컨테이너와 Swarm 작업은 조회 전용으로 다룬다.
+use super::*;
+use crate::{
+    proxmox_targets::Guest,
+    ssh::inventory::{self, Catalog, Container, Task},
+};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Runtime,
+    Dokploy,
+}
+
+pub(super) struct Panel {
+    tab: Tab,
+    search: Entity<Input>,
+    catalog: Option<Catalog>,
+    details: Option<(String, Vec<Task>)>,
+    busy: bool,
+    error: Option<&'static str>,
+}
+
+impl Panel {
+    pub(super) fn new(cx: &mut Context<Dashboard>) -> Self {
+        let search = Input::new(cx, "프로젝트, 서비스, 이미지 검색", "", false);
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        Self {
+            tab: Tab::Runtime,
+            search,
+            catalog: None,
+            details: None,
+            busy: false,
+            error: None,
+        }
+    }
+
+    pub(super) fn api(&self) -> bool {
+        self.tab == Tab::Dokploy
+    }
+}
+
+enum Reading {
+    Catalog(Catalog),
+    Tasks(String, Vec<Task>),
+}
+
+fn matches_container(c: &Container, query: &str) -> bool {
+    c.name.to_lowercase().contains(query) || c.image.to_lowercase().contains(query)
+}
+
+fn container_line(c: &Container) -> Div {
+    let (status, color) = match c.state.as_str() {
+        "running" => ("실행 중", GREEN),
+        "paused" => ("일시 정지", ORANGE),
+        "exited" | "dead" => ("정지", MUTED),
+        "created" => ("생성됨", MUTED),
+        "restarting" => ("재시작 중", ORANGE),
+        _ => (c.state.as_str(), MUTED),
+    };
+    row()
+        .gap(px(9.))
+        .border_t_1()
+        .border_color(rgb(LINE))
+        .pt(px(10.))
+        .child(icon(BOX, CPU, 16.))
+        .child(
+            col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(3.))
+                .child(bold(c.name.clone(), 13.).truncate())
+                .child(label(c.image.clone(), 12., MUTED).truncate())
+                .child(label(format!("생성  {}", c.created), 11., MUTED).truncate()),
+        )
+        .child(dot(color))
+        .child(label(status.to_owned(), 12., color))
+}
+
+impl Dashboard {
+    pub(super) fn open_guest_deployments(&mut self, cx: &mut Context<Self>) {
+        if self.delivery.tab == Tab::Runtime {
+            self.read_runtime(None, cx);
+        }
+    }
+
+    pub(super) fn refresh_guest_deployments(&mut self, cx: &mut Context<Self>) {
+        match self.delivery.tab {
+            Tab::Runtime => self.read_runtime(None, cx),
+            Tab::Dokploy => self.reload_dokploy(cx),
+        }
+    }
+
+    fn read_runtime(&mut self, service: Option<String>, cx: &mut Context<Self>) {
+        if self.page != Page::Deployments || self.delivery.tab != Tab::Runtime || self.delivery.busy
+        {
+            return;
+        }
+        let Some(route) = self.pve.route(self.monitor.read(cx)) else {
+            return;
+        };
+        let session = route.session.clone();
+        let p = &mut self.delivery;
+        if let Some(id) = &service {
+            if !p
+                .catalog
+                .as_ref()
+                .is_some_and(|c| c.services.iter().any(|s| s.id == *id))
+            {
+                return;
+            }
+            if p.details.as_ref().is_some_and(|d| d.0 == *id) {
+                p.details = None;
+                cx.notify();
+                return;
+            }
+        } else {
+            p.catalog = None;
+        }
+        p.details = None;
+        p.busy = true;
+        p.error = None;
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            match service {
+                Some(id) => inventory::tasks(route, &id).map(|tasks| Reading::Tasks(id, tasks)),
+                None => inventory::list(route).map(Reading::Catalog),
+            }
+        });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |this, cx| {
+                if session.upgrade().is_none() {
+                    return;
+                }
+                let p = &mut this.delivery;
+                p.busy = false;
+                match result {
+                    Ok(Reading::Catalog(c)) => p.catalog = Some(c),
+                    Ok(Reading::Tasks(id, rows)) => p.details = Some((id, rows)),
+                    Err(error) => p.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn guest_deployments(&self, guest: &Guest, cx: &Context<Self>) -> Div {
+        let p = &self.delivery;
+        let tabs = row()
+            .gap(px(6.))
+            .flex_wrap()
+            .children(
+                [(Tab::Runtime, "실행 현황"), (Tab::Dokploy, "Dokploy 연동")]
+                    .into_iter()
+                    .map(|(tab, title)| {
+                        button(title, title, p.tab == tab)
+                            .border_1()
+                            .border_color(rgb(LINE))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                if this.delivery.tab == tab {
+                                    return;
+                                }
+                                this.dokploy.dismiss(cx);
+                                this.delivery.tab = tab;
+                                this.open_guest_deployments(cx);
+                                w.focus(&this.focus, cx);
+                                cx.notify();
+                            }))
+                    }),
+            )
+            .child(
+                label(guest.label(), 12., MUTED)
+                    .ml_auto()
+                    .min_w_0()
+                    .truncate(),
+            );
+        col()
+            .gap(px(12.))
+            .flex_shrink_0()
+            .child(tabs)
+            .child(match p.tab {
+                Tab::Runtime => self.runtime_catalog(cx),
+                Tab::Dokploy => self.dokploy_page(guest, cx),
+            })
+    }
+
+    fn runtime_catalog(&self, cx: &Context<Self>) -> Div {
+        let p = &self.delivery;
+        let mut area = col().gap(px(12.)).flex_shrink_0();
+        let mut header = card().p(px(16.)).gap(px(10.))
+            .child(row().gap(px(9.)).child(icon(BOX,CPU,19.)).child(bold("Docker 실행 현황",16.))
+                .child(label("SSH  ·  조회 전용",12.,MUTED).ml_auto()))
+            .child(label("기존 서비스와 Docker가 보관한 실행 기록입니다. 빌드 이력은 각 배포 도구에서 확인하세요.",12.,MUTED));
+        if let Some(error) = p.error {
+            header = header.child(label(error, 13., ORANGE));
+        }
+        if p.busy {
+            header = header.child(label("실행 정보를 조회하고 있습니다.", 13., CPU));
+        }
+        let Some(c) = &p.catalog else {
+            return area.child(header);
+        };
+        let query = p.search.read(cx).text.trim().to_lowercase();
+        header = header.child(
+            row()
+                .gap(px(10.))
+                .flex_wrap()
+                .child(label(
+                    format!(
+                        "Compose {}   ·   Swarm {}   ·   기타 {}",
+                        c.compose.len(),
+                        c.services.len(),
+                        c.local.len()
+                    ),
+                    13.,
+                    INK,
+                ))
+                .child(div().min_w(px(170.)).flex_1().child(p.search.clone())),
+        );
+        if c.partial {
+            header = header.child(label(
+                "Swarm 전체 목록을 확인할 수 없어 이 게스트에서 확인된 컨테이너를 표시합니다.",
+                12.,
+                ORANGE,
+            ));
+        }
+        area = area.child(header);
+        let mut found = false;
+        for (name, items) in &c.compose {
+            if !name.to_lowercase().contains(&query)
+                && !items.iter().any(|i| matches_container(i, &query))
+            {
+                continue;
+            }
+            found = true;
+            let running = items.iter().filter(|c| c.state == "running").count();
+            area = area.child(
+                card()
+                    .p(px(15.))
+                    .gap(px(10.))
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(label("Compose", 12., CPU))
+                            .child(bold(name.clone(), 15.).min_w_0().truncate().flex_1())
+                            .child(label(
+                                format!("{running} / {} 실행 중", items.len()),
+                                12.,
+                                MUTED,
+                            )),
+                    )
+                    .children(items.iter().map(container_line)),
+            );
+        }
+        for (index, svc) in c.services.iter().enumerate() {
+            if !svc.name.to_lowercase().contains(&query)
+                && !svc.image.to_lowercase().contains(&query)
+            {
+                continue;
+            }
+            found = true;
+            let id = svc.id.clone();
+            let tasks = p.details.as_ref().filter(|d| d.0 == id);
+            let mut service = card()
+                .p(px(15.))
+                .gap(px(9.))
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(label("Swarm", 12., CPU))
+                        .child(bold(svc.name.clone(), 15.).min_w_0().truncate().flex_1())
+                        .child(label(format!("복제본 {}", svc.replicas), 12., MUTED))
+                        .child(
+                            button(
+                                ("task-history", index),
+                                if tasks.is_some() {
+                                    "접기"
+                                } else {
+                                    "실행 기록"
+                                },
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| this.read_runtime(Some(id.clone()), cx),
+                            )),
+                        ),
+                )
+                .child(label(svc.image.clone(), 12., MUTED).truncate());
+            if let Some((_, tasks)) = tasks {
+                if tasks.is_empty() {
+                    service = service.child(label("저장된 실행 기록이 없습니다.", 12., MUTED));
+                }
+                for task in tasks {
+                    service = service.child(
+                        row()
+                            .border_t_1()
+                            .border_color(rgb(LINE))
+                            .pt(px(9.))
+                            .gap(px(8.))
+                            .child(
+                                col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(3.))
+                                    .child(
+                                        bold(format!("{}   ·   {}", task.name, task.node), 13.)
+                                            .truncate(),
+                                    )
+                                    .child(label(task.image.clone(), 12., MUTED).truncate()),
+                            )
+                            .child(label(task.status.clone(), 12., INK).truncate()),
+                    );
+                }
+            }
+            area = area.child(service);
+        }
+        let mut other = c
+            .local
+            .iter()
+            .filter(|i| matches_container(i, &query))
+            .peekable();
+        if other.peek().is_some() {
+            found = true;
+            area = area.child(
+                card()
+                    .p(px(15.))
+                    .gap(px(10.))
+                    .child(bold("기타 컨테이너", 15.))
+                    .children(other.map(container_line)),
+            );
+        }
+        if !found {
+            area = area.child(card().p(px(18.)).child(label(
+                if query.is_empty() {
+                    "등록된 Docker 서비스가 없습니다."
+                } else {
+                    "검색 결과가 없습니다."
+                },
+                13.,
+                MUTED,
+            )));
+        }
+        area
+    }
+}

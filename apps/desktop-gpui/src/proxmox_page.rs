@@ -628,7 +628,10 @@ impl Dashboard {
                         .child(div().flex_1().min_h_0().child(space.clone())),
                 );
         }
-        let scroll_area = if self.page == Page::Deployments && self.dokploy.viewing_service() {
+        let scroll_area = if self.page == Page::Deployments
+            && self.delivery.api()
+            && self.dokploy.viewing_service()
+        {
             "dokploy-detail"
         } else {
             "pve-body"
@@ -667,7 +670,7 @@ impl Dashboard {
                             } else if settings {
                                 "설정"
                             } else if current.is_some() && self.page == Page::Deployments {
-                                "Dokploy"
+                                "배포 관리"
                             } else if current.is_some() && self.page == Page::Docker {
                                 "Docker"
                             } else if current.is_some() && self.page == Page::Terminal {
@@ -711,7 +714,7 @@ impl Dashboard {
                                     cx.listener(|this, _, _, cx| {
                                         this.monitor.update(cx, |m, c| m.pve_refresh(c));
                                         if this.page == Page::Deployments {
-                                            this.reload_dokploy(cx);
+                                            this.refresh_guest_deployments(cx);
                                         }
                                         this.refresh_guest_tools(true, cx)
                                     }),
@@ -774,7 +777,7 @@ impl Dashboard {
                     body.child(self.guest_access(m, item, cx))
                 } else if self.page == Page::Deployments {
                     if self.pve.route(m).is_some() {
-                        body.child(self.dokploy_page(&item.guest, cx))
+                        body.child(self.guest_deployments(&item.guest, cx))
                     } else {
                         body.child(self.guest_access(m, item, cx))
                     }
