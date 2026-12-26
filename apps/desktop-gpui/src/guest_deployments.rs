@@ -7,6 +7,7 @@ use crate::{
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
+    Projects,
     Runtime,
     Dokploy,
 }
@@ -25,7 +26,7 @@ impl Panel {
         let search = Input::new(cx, "프로젝트, 서비스, 이미지 검색", "", false);
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         Self {
-            tab: Tab::Runtime,
+            tab: Tab::Projects,
             search,
             catalog: None,
             details: None,
@@ -36,6 +37,10 @@ impl Panel {
 
     pub(super) fn api(&self) -> bool {
         self.tab == Tab::Dokploy
+    }
+
+    pub(super) fn native(&self) -> bool {
+        self.tab == Tab::Projects
     }
 }
 
@@ -78,13 +83,16 @@ fn container_line(c: &Container) -> Div {
 
 impl Dashboard {
     pub(super) fn open_guest_deployments(&mut self, cx: &mut Context<Self>) {
-        if self.delivery.tab == Tab::Runtime {
-            self.read_runtime(None, cx);
+        match self.delivery.tab {
+            Tab::Projects => self.load_guest_projects(false, cx),
+            Tab::Runtime => self.read_runtime(None, cx),
+            Tab::Dokploy => {}
         }
     }
 
     pub(super) fn refresh_guest_deployments(&mut self, cx: &mut Context<Self>) {
         match self.delivery.tab {
+            Tab::Projects => self.load_guest_projects(true, cx),
             Tab::Runtime => self.read_runtime(None, cx),
             Tab::Dokploy => self.reload_dokploy(cx),
         }
@@ -151,23 +159,28 @@ impl Dashboard {
             .gap(px(6.))
             .flex_wrap()
             .children(
-                [(Tab::Runtime, "실행 현황"), (Tab::Dokploy, "Dokploy 연동")]
-                    .into_iter()
-                    .map(|(tab, title)| {
-                        button(title, title, p.tab == tab)
-                            .border_1()
-                            .border_color(rgb(LINE))
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                if this.delivery.tab == tab {
-                                    return;
-                                }
-                                this.dokploy.dismiss(cx);
-                                this.delivery.tab = tab;
-                                this.open_guest_deployments(cx);
-                                w.focus(&this.focus, cx);
-                                cx.notify();
-                            }))
-                    }),
+                [
+                    (Tab::Projects, "프로젝트"),
+                    (Tab::Runtime, "실행 현황"),
+                    (Tab::Dokploy, "Dokploy 연동"),
+                ]
+                .into_iter()
+                .map(|(tab, title)| {
+                    button(title, title, p.tab == tab)
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if this.delivery.tab == tab {
+                                return;
+                            }
+                            this.dokploy.dismiss(cx);
+                            this.projects.cancel_confirmation();
+                            this.delivery.tab = tab;
+                            this.open_guest_deployments(cx);
+                            w.focus(&this.focus, cx);
+                            cx.notify();
+                        }))
+                }),
             )
             .child(
                 label(guest.label(), 12., MUTED)
@@ -180,6 +193,7 @@ impl Dashboard {
             .flex_shrink_0()
             .child(tabs)
             .child(match p.tab {
+                Tab::Projects => self.live_projects(None, cx),
                 Tab::Runtime => self.runtime_catalog(cx),
                 Tab::Dokploy => self.dokploy_page(guest, cx),
             })

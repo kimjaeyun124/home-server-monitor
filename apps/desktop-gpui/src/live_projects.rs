@@ -1,6 +1,6 @@
-//! 배포 화면은 G10의 실시간 세션만 사용한다. 데모 프로젝트와 상태를 공유하지 않는다.
+//! 배포 대상과 프로젝트 설정을 같은 SSH 세션에 고정한다.
 use super::*;
-use crate::deploy_client::{self, Kind, Project, Request, Response, Spec};
+use crate::deploy_client::{self, Kind, Project, Request, Response, Runtime, Spec};
 use crate::ubuntu::{Container, Snapshot};
 #[path = "project_editor.rs"]
 mod editor;
@@ -8,6 +8,7 @@ use editor::Editor;
 
 #[derive(Default)]
 pub(super) struct State {
+    target: Option<std::sync::Weak<()>>,
     images: bool,
     list: Option<Vec<Project>>,
     selected: Option<String>,
@@ -49,6 +50,20 @@ impl State {
     }
 }
 
+fn runtime_badge(state: Runtime) -> Div {
+    let (title, color) = match state {
+        Runtime::Running => ("실행 중", GREEN),
+        Runtime::Partial => ("일부 실행 또는 상태 확인 필요", ORANGE),
+        Runtime::Stopped => ("정지", MUTED),
+        Runtime::Missing => ("컨테이너 없음", MUTED),
+        Runtime::Conflict => ("관리 대상 불일치", ORANGE),
+    };
+    row()
+        .gap(px(6.))
+        .child(dot(color))
+        .child(label(title, 12., color))
+}
+
 fn control(id: impl Into<gpui::ElementId>, title: &'static str, active: bool) -> Stateful<Div> {
     button(id, title, active)
         .border_1()
@@ -56,51 +71,118 @@ fn control(id: impl Into<gpui::ElementId>, title: &'static str, active: bool) ->
 }
 
 impl Dashboard {
+    pub(super) fn load_guest_projects(&mut self, refresh: bool, cx: &mut Context<Self>) {
+        let p = &self.projects;
+        if p.edit.is_none() && p.pending.is_none() && (refresh || p.list.is_none()) {
+            self.project_request(Request::List, cx);
+        }
+    }
+
+    fn project_target(&self, cx: &gpui::App) -> String {
+        let model = self.monitor.read(cx);
+        if model.pve.active {
+            return self
+                .pve
+                .current(model)
+                .map_or_else(|| "선택한 게스트".into(), |i| i.guest.label());
+        }
+        "G10".into()
+    }
+
     fn project_request(&mut self, req: Request, cx: &mut Context<Self>) {
         if self.projects.busy || self.page != Page::Deployments {
             return;
         }
         self.projects.reset_info();
         let model = self.monitor.read(cx);
-        let Some(live) = model.live.as_ref() else {
-            return;
-        };
-        let Some(profile) = cx.global::<crate::Session>().ubuntu.clone() else {
-            return;
-        };
-        if model.paused
-            || live.error.is_some()
-            || !live
-                .latest
-                .as_ref()
-                .is_some_and(|s| s.system.hostname == "g10-server" && s.docker().is_some())
-        {
-            self.projects.error = "G10 연결과 Docker 상태를 확인하고 갱신을 재개하세요.".into();
-            cx.notify();
-            return;
-        }
-        if let Some((name, _)) = req.change() {
-            if let Some(reason) = live.control_blocker() {
+        let change = req.change().map(|(name, _)| name.to_owned());
+        let (session, task) = if model.pve.active {
+            let Some(route) = self.pve.route(model).filter(|_| self.delivery.native()) else {
+                self.projects.error = "게스트의 연결 상태를 확인하세요.".into();
+                cx.notify();
+                return;
+            };
+            let session = route.session.clone();
+            if !matches!(req, Request::List)
+                && !self
+                    .projects
+                    .target
+                    .as_ref()
+                    .is_some_and(|s| s.ptr_eq(&session) && self.projects.list.is_some())
+            {
+                self.projects = State::default();
+                self.projects.error = "대상이 바뀌었습니다. 프로젝트를 다시 불러오세요.".into();
+                cx.notify();
+                return;
+            }
+            let task = cx
+                .background_executor()
+                .spawn(async move { crate::ssh::deploy::send(route, req) });
+            (session, task)
+        } else {
+            let Some(live) = model.live.as_ref() else {
+                return;
+            };
+            let Some(profile) = cx.global::<crate::Session>().ubuntu.clone() else {
+                return;
+            };
+            if model.paused
+                || live.error.is_some()
+                || !live
+                    .latest
+                    .as_ref()
+                    .is_some_and(|s| s.system.hostname == "g10-server" && s.docker().is_some())
+            {
+                self.projects.error = "G10 연결과 Docker 상태를 확인하고 갱신을 재개하세요.".into();
+                cx.notify();
+                return;
+            }
+            if change.is_some()
+                && let Some(reason) = live.control_blocker()
+            {
                 self.projects.error = reason.into();
                 cx.notify();
                 return;
             }
-            self.projects.selected = Some(name.to_string());
+            let session = Arc::downgrade(&live.session);
+            if self
+                .projects
+                .target
+                .as_ref()
+                .is_some_and(|s| !s.ptr_eq(&session))
+            {
+                self.projects = State::default();
+                self.projects.error = "G10 연결이 변경됐습니다. 프로젝트를 다시 불러오세요.".into();
+                cx.notify();
+                return;
+            }
+            let task = cx
+                .background_executor()
+                .spawn(async move { deploy_client::send(&profile, req) });
+            (session, task)
+        };
+        if change.is_some() {
+            self.projects.selected = change;
         }
-        let session = Arc::downgrade(&live.session);
+        self.projects.target = Some(session.clone());
         self.projects.busy = true;
         cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { deploy_client::send(&profile, req) });
         cx.spawn(async move |view, cx| {
             let reply = task.await;
             let _ = view.update(cx, |this, cx| {
+                // 이전 게스트의 응답이 새 대상의 입력이나 진행 상태를 덮지 않게 한다.
+                if !this
+                    .projects
+                    .target
+                    .as_ref()
+                    .is_some_and(|s| s.ptr_eq(&session))
+                {
+                    return;
+                }
                 this.projects.busy = false;
                 if session.upgrade().is_none() {
                     this.projects = State::default();
-                    this.projects.error =
-                        "G10 연결이 변경됐습니다. 프로젝트를 다시 불러오세요.".into();
+                    this.projects.error = "연결이 변경됐습니다. 프로젝트를 다시 불러오세요.".into();
                 } else {
                     match reply {
                         Ok(report) => this.projects.show(report),
@@ -158,12 +240,12 @@ impl Dashboard {
         cx.notify();
     }
 
-    pub(super) fn live_projects(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
+    pub(super) fn live_projects(&self, s: Option<&Snapshot>, cx: &Context<Self>) -> Div {
         let p = &self.projects;
         let mut area = col().w_full().gap(px(12.)).flex_shrink_0();
         if p.busy {
             return area.child(card().p(px(22.)).gap(px(9.))
-                .child(bold("G10에서 요청을 처리하고 있습니다", 15.))
+                .child(bold(format!("{}  ·  요청 처리 중", self.project_target(cx)), 15.))
                 .child(label("빌드와 상태 확인에는 몇 분이 걸릴 수 있습니다. 다른 메뉴를 열어도 작업은 계속됩니다.",12.,MUTED)));
         }
         if let Some(request) = &p.pending {
@@ -175,48 +257,55 @@ impl Dashboard {
         if let Some(form) = &p.edit {
             return area.child(self.render_editor(form, cx));
         }
-        area = area.child(
-            row()
-                .gap(px(7.))
-                .flex_wrap()
-                .children(
-                    [(false, "프로젝트"), (true, "사용 중인 이미지")]
-                        .into_iter()
-                        .map(|(images, title)| {
-                            control(title, title, p.images == images).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.projects.reset_info();
-                                    this.projects.images = images;
-                                    this.projects.selected = None;
-                                    cx.notify();
-                                },
-                            ))
-                        }),
+        let mut bar = row().gap(px(7.)).flex_wrap();
+        if s.is_some() {
+            for (images, title) in [(false, "프로젝트"), (true, "사용 중인 이미지")] {
+                bar = bar.child(
+                    control(title, title, p.images == images).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.projects.reset_info();
+                            this.projects.images = images;
+                            this.projects.selected = None;
+                            cx.notify();
+                        },
+                    )),
+                );
+            }
+        } else {
+            bar = bar
+                .child(icon(deployment_page::CLOUD, CPU, 17.))
+                .child(label("SSH 직접 배포  ·  API 키 없이 사용", 13., INK));
+        }
+        if !p.images || s.is_none() {
+            bar = bar.child(
+                self.project_button(
+                    "load-projects",
+                    if p.list.is_some() {
+                        "새로고침"
+                    } else if s.is_some() {
+                        "G10에서 불러오기"
+                    } else {
+                        "다시 연결"
+                    },
+                    Request::List,
+                    cx,
                 )
-                .when(!p.images, |bar| {
-                    bar.child(
-                        self.project_button(
-                            "load-projects",
-                            if p.list.is_none() {
-                                "G10에서 불러오기"
-                            } else {
-                                "새로고침"
-                            },
-                            Request::List,
-                            cx,
-                        )
-                        .ml_auto(),
-                    )
-                    .child(
-                        control("new-project", "＋ 새 프로젝트", true).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.projects.selected = None;
-                                this.project_form(cx);
-                            },
-                        )),
-                    )
-                }),
-        );
+                .ml_auto(),
+            );
+            if s.is_some() || p.list.is_some() {
+                bar = bar.child(control("new-project", "＋ 새 프로젝트", true).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.projects.selected = None;
+                        this.project_form(cx);
+                    }),
+                ));
+            } else {
+                bar = bar.child(control("guest-access", "연결 설정", false).on_click(
+                    cx.listener(|this, _, w, cx| this.guest_navigate(Page::Overview, w, cx)),
+                ));
+            }
+        }
+        area = area.child(bar);
         if !p.message.is_empty() {
             area = area.child(label(
                 p.message.clone(),
@@ -259,7 +348,9 @@ impl Dashboard {
                     ),
             );
         }
-        if p.images {
+        if p.images
+            && let Some(s) = s
+        {
             return area.child(self.live_deployments(s, cx));
         }
         if let Some(project) = p
@@ -270,16 +361,26 @@ impl Dashboard {
         {
             return area.child(self.project_detail(project, cx));
         }
-        let mut list = card()
-            .gap(px(12.))
-            .p(px(17.))
-            .child(bold("G10 프로젝트", 15.));
+        let mut list = card().gap(px(12.)).p(px(17.)).child(bold(
+            if s.is_some() {
+                "G10 프로젝트".to_owned()
+            } else {
+                format!("배포 프로젝트  {}", p.list.as_ref().map_or(0, Vec::len))
+            },
+            15.,
+        ));
         if p.list.as_ref().is_none_or(Vec::is_empty) {
-            list = list.child(label(if p.list.is_none() {
+            list = list.child(label(if p.list.is_none() && s.is_none() {
+                "프로젝트를 불러오려면 게스트의 SSH 연결과 Docker Compose 설치를 확인하세요."
+            } else if p.list.is_none() {
                 "G10에서 기존 프로젝트를 불러오거나 새 프로젝트를 만드세요."
             } else {
                 "등록된 프로젝트가 없습니다. GitHub 저장소, 이미지 또는 Compose로 시작하세요."
-            },13.,INK)).child(label("앱으로 배포한 프로젝트만 표시합니다. 기존 컨테이너는 ‘사용 중인 이미지’에서 확인하세요.",12.,MUTED));
+            },13.,INK)).child(label(if s.is_some() {
+                "앱으로 배포한 프로젝트만 표시합니다. 기존 컨테이너는 ‘사용 중인 이미지’에서 확인하세요."
+            } else {
+                "이 앱에서 배포한 프로젝트만 관리합니다. 기존 Dokploy 서비스는 ‘실행 현황’에서 확인하세요."
+            },12.,MUTED));
         }
         for (i, project) in p.list.iter().flatten().enumerate() {
             let name = project.name.clone();
@@ -315,8 +416,13 @@ impl Dashboard {
                     .when(project.config.as_ref().is_some_and(|s| s.auto), |v| {
                         v.child(label("자동 배포", 12., CPU))
                     })
+                    .when_some(project.runtime, |r, state| r.child(runtime_badge(state)))
                     .child(label(
-                        status.to_owned(),
+                        if project.runtime.is_some() {
+                            format!("최근 작업 {status}")
+                        } else {
+                            status.to_owned()
+                        },
                         12.,
                         if status == "성공" { GREEN } else { ORANGE },
                     ))
@@ -333,27 +439,33 @@ impl Dashboard {
 
     fn project_detail(&self, project: &Project, cx: &Context<Self>) -> Div {
         let name = &project.name;
-        let mut detail = card().p(px(16.)).gap(px(12.)).child(
-            row()
-                .gap(px(9.))
-                .child(
-                    control("projects-back", "‹ 목록", false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.projects.selected = None;
-                            this.projects.reset_info();
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(bold(name.clone(), 16.).truncate().flex_1())
-                .child(
-                    control("edit-release", "설정 및 배포", true).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.project_form(cx);
-                        },
-                    )),
-                ),
-        );
+        let allowed = project.runtime != Some(Runtime::Conflict);
+        let mut detail =
+            card().p(px(16.)).gap(px(12.)).child(
+                row()
+                    .gap(px(9.))
+                    .child(
+                        control("projects-back", "‹ 목록", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.projects.selected = None;
+                                this.projects.reset_info();
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(bold(name.clone(), 16.).truncate().flex_1())
+                    .when_some(project.runtime, |r, state| r.child(runtime_badge(state)))
+                    .when(allowed, |r| {
+                        r.child(control("edit-release", "설정 및 배포", true).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.project_form(cx);
+                            }),
+                        ))
+                    }),
+            );
+        if !allowed {
+            detail = detail.child(label("현재 배포와 소유자 또는 버전이 다른 컨테이너가 있습니다. 실행 현황에서 확인하세요.", 13., ORANGE));
+        }
         if let Some(s) = &project.config {
             let meta = if s.kind.repository() {
                 format!(
@@ -380,7 +492,7 @@ impl Dashboard {
                     MUTED,
                 ))
                 .when(s.port > 0, |r| {
-                    r.child(label(format!("G10 로컬 포트  {}", s.port), 12., MUTED))
+                    r.child(label(format!("서버 로컬 포트  {}", s.port), 12., MUTED))
                 })
                 .when(!s.domain.is_empty(), |r| {
                     r.child(label(
@@ -404,15 +516,63 @@ impl Dashboard {
                             Request::Check { name: name.clone() },
                             cx,
                         ))
-                        .child(self.project_button(
-                            "update-release",
-                            "최신 버전 배포",
-                            Request::Update {
-                                name: name.clone(),
-                                generation: s.generation.clone(),
-                            },
-                            cx,
-                        ))
+                        .when(allowed, |r| {
+                            r.child(self.project_button(
+                                "update-release",
+                                "최신 버전 배포",
+                                Request::Update {
+                                    name: name.clone(),
+                                    generation: s.generation.clone(),
+                                },
+                                cx,
+                            ))
+                        })
+                        .when(allowed && project.runtime.is_some(), |r| {
+                            let r = r.child(self.project_button(
+                                "redeploy-project",
+                                "재배포",
+                                Request::Redeploy {
+                                    name: name.clone(),
+                                    generation: s.generation.clone(),
+                                },
+                                cx,
+                            ));
+                            r.when(
+                                matches!(
+                                    project.runtime,
+                                    Some(Runtime::Stopped | Runtime::Partial)
+                                ),
+                                |r| {
+                                    r.child(self.project_button(
+                                        "start-project",
+                                        "시작",
+                                        Request::Start {
+                                            name: name.clone(),
+                                            generation: s.generation.clone(),
+                                        },
+                                        cx,
+                                    ))
+                                },
+                            )
+                            .when(
+                                !s.auto
+                                    && matches!(
+                                        project.runtime,
+                                        Some(Runtime::Running | Runtime::Partial)
+                                    ),
+                                |r| {
+                                    r.child(self.project_button(
+                                        "stop-project",
+                                        "중지",
+                                        Request::Stop {
+                                            name: name.clone(),
+                                            generation: s.generation.clone(),
+                                        },
+                                        cx,
+                                    ))
+                                },
+                            )
+                        })
                         .when(s.auto, |r| {
                             r.child(self.project_button(
                                 "pause-release",
@@ -425,6 +585,13 @@ impl Dashboard {
                             ))
                         }),
                 );
+        }
+        if project.runtime.is_some() && project.config.as_ref().is_some_and(|s| s.auto) {
+            detail = detail.child(label(
+                "서비스를 중지하려면 먼저 자동 배포를 중지하세요.",
+                12.,
+                MUTED,
+            ));
         }
         detail = detail.child(bold("최근 배포 이력", 14.));
         for (i, e) in project.history.iter().enumerate() {
@@ -464,10 +631,9 @@ impl Dashboard {
                         cx,
                     ))
                     .when_some(
-                        project
-                            .config
-                            .as_ref()
-                            .filter(|_| !current && e.status == "성공"),
+                        project.config.as_ref().filter(|_| {
+                            allowed && !current && e.status == "성공" && e.release == e.id
+                        }),
                         |r, s| {
                             r.child(self.project_button(
                                 ("release-rollback", i),
@@ -488,30 +654,87 @@ impl Dashboard {
 
     fn project_confirmation(&self, req: &Request, cx: &Context<Self>) -> Div {
         let (name, verb) = req.change().expect("배포 변경 요청");
-        let mut view = card()
-            .p(px(18.))
-            .gap(px(12.))
-            .child(bold(format!("G10  /  {name}  ·  {verb} 확인"), 16.));
-        match req {
-            Request::Publish {spec:s,..} => {
-                view=view.child(label(format!("{}   {}   {}   {}",s.kind.title(),s.source,s.branch,s.file),13.,INK))
-                    .child(label(format!("환경 변수 {}개  ·  자동 배포 {}",s.env.len(),if s.auto {"켜짐"}else{"꺼짐"}),12.,MUTED))
-                    .when(s.port>0,|r|r.child(label(format!("로컬 게시 포트 {}",s.port),12.,INK)))
-                    .when(!s.domain.is_empty(), |r| r.child(label(format!("{}://{}  ·  G10의 80·443 포트를 전용 Caddy가 사용합니다.",
-                        if s.https {"https"} else {"http"},s.domain),13.,ORANGE)))
-                    .when(s.auto, |r|r.child(label("G10에 사용자 타이머를 설치합니다. 이 브랜치에 올라온 새 코드는 추가 확인 없이 배포됩니다.",13.,ORANGE)));
+        let mut view = card().p(px(18.)).gap(px(12.)).child(bold(
+            format!("{}  /  {name}  ·  {verb} 확인", self.project_target(cx)),
+            16.,
+        ));
+        if let Request::Publish { spec: s, .. } = req {
+            let auto = if s.auto { "켜짐" } else { "꺼짐" };
+            view = view
+                .child(label(
+                    format!(
+                        "{}   {}   {}   {}",
+                        s.kind.title(),
+                        s.source,
+                        s.branch,
+                        s.file
+                    ),
+                    13.,
+                    INK,
+                ))
+                .child(label(
+                    format!("환경 변수 {}개  ·  자동 배포 {auto}", s.env.len()),
+                    12.,
+                    MUTED,
+                ));
+            if s.port > 0 {
+                view = view.child(label(format!("로컬 게시 포트 {}", s.port), 12., INK));
             }
-            Request::Rollback{target,..}=> view=view.child(label(format!("{target} 버전의 이미지와 환경 설정을 복원하고 자동 배포를 끕니다. 데이터 볼륨은 복원되지 않습니다."),13.,ORANGE)),
-            Request::Update{..}=>view=view.child(label("현재 브랜치와 이미지 태그에서 최신 버전을 가져와 다시 배포합니다.",13.,INK)),
-            _=>{}
+            if !s.domain.is_empty() {
+                let scheme = if s.https { "https" } else { "http" };
+                view = view.child(label(
+                    format!(
+                        "{scheme}://{}  ·  서버의 80·443 포트를 전용 Caddy가 사용합니다.",
+                        s.domain
+                    ),
+                    13.,
+                    ORANGE,
+                ));
+            }
+            if s.auto {
+                view = view.child(label("서버에 사용자 타이머를 설치합니다. 이 브랜치에 올라온 새 코드는 추가 확인 없이 배포됩니다.",13.,ORANGE));
+            }
         }
-        view.when(!matches!(req,Request::Pause{..}),|r|r.child(label("신뢰하는 소스만 배포하세요. 프로젝트의 코드가 서버에서 실행되며 교체 중 서비스가 잠시 끊길 수 있습니다.",13.,ORANGE)))
-            .child(row().gap(px(8.)).justify_end()
-                .child(control("cancel-project","취소",false).on_click(cx.listener(|this,_,_,cx| {
-                    this.projects.pending=None;cx.notify();
-                })))
-                .child(control("confirm-project",verb,true).on_click(cx.listener(|this,_,_,cx| {
-                    if let Some(req)=this.projects.pending.take(){this.project_request(req,cx);}
-                }))))
+        let notice = match req {
+            Request::Rollback {target,..} => format!("{target} 버전의 이미지와 환경 설정을 복원하고 자동 배포를 끕니다. 데이터 볼륨은 복원되지 않습니다."),
+            Request::Update {..} => "현재 브랜치와 이미지 태그에서 최신 버전을 가져와 다시 배포합니다.".into(),
+            Request::Start {..} => "현재 프로젝트의 정지된 컨테이너를 시작합니다.".into(),
+            Request::Stop {..} => "이 프로젝트의 모든 컨테이너가 중지되어 서비스가 끊깁니다. 데이터 볼륨은 유지됩니다.".into(),
+            Request::Redeploy {..} => "현재 버전에 고정한 이미지와 저장된 환경 설정으로 컨테이너를 다시 만듭니다.".into(),
+            Request::Pause {..} => "이 브랜치의 자동 배포를 중지합니다. 실행 중인 서비스는 유지됩니다.".into(),
+            _ => String::new(),
+        };
+        if !notice.is_empty() {
+            view = view.child(label(notice, 13., ORANGE));
+        }
+        if matches!(
+            req,
+            Request::Publish { .. }
+                | Request::Update { .. }
+                | Request::Rollback { .. }
+                | Request::Redeploy { .. }
+        ) {
+            view = view.child(label("신뢰하는 소스만 배포하세요. 프로젝트의 코드가 서버에서 실행되며 교체 중 서비스가 잠시 끊길 수 있습니다.",13.,ORANGE));
+        }
+        view.child(
+            row()
+                .gap(px(8.))
+                .justify_end()
+                .child(
+                    control("cancel-project", "취소", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.projects.pending = None;
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(control("confirm-project", verb, true).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if let Some(req) = this.projects.pending.take() {
+                            this.project_request(req, cx);
+                        }
+                    },
+                ))),
+        )
     }
 }

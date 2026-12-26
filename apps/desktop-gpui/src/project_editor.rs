@@ -86,9 +86,11 @@ impl Editor {
             port: Input::new(
                 cx,
                 "선택 · 1024~65535",
-                &(spec.port > 0)
-                    .then(|| spec.port.to_string())
-                    .unwrap_or_default(),
+                &if spec.port > 0 {
+                    spec.port.to_string()
+                } else {
+                    String::new()
+                },
                 false,
             ),
             domain: Input::new(cx, "선택 · app.example.com", &spec.domain, false),
@@ -155,10 +157,10 @@ impl Editor {
                 .parse()
                 .ok()
                 .filter(|v| *v >= 1024)
-                .ok_or("G10 포트는 1024~65535 사이로 입력하세요.")?;
+                .ok_or("서버 포트는 1024~65535 사이로 입력하세요.")?;
         }
         if !spec.domain.is_empty() && spec.port == 0 {
-            return Err("연결할 G10 포트를 입력하세요.");
+            return Err("연결할 서버 포트를 입력하세요.");
         }
         if spec.https && spec.domain.is_empty() {
             return Err("HTTPS 도메인을 입력하세요.");
@@ -207,7 +209,7 @@ impl Dashboard {
                         .gap(px(10.))
                         .child(bold(
                             if e.existing {
-                                format!("G10  /  {}", text(&e.name, cx))
+                                format!("{}  /  {}", self.project_target(cx), text(&e.name, cx))
                             } else {
                                 "새 프로젝트".into()
                             },
@@ -267,7 +269,7 @@ impl Dashboard {
         if e.kind.repository() {
             form = form
                 .child(field(
-                    "GitHub 저장소  ·  비공개 저장소는 G10에 등록한 Git 권한을 사용합니다.",
+                    "GitHub 저장소  ·  비공개 저장소는 서버에 등록한 Git 권한을 사용합니다.",
                     &e.source,
                 ))
                 .child(
@@ -332,7 +334,7 @@ impl Dashboard {
                         })),
                     )
                     .child(label(
-                        "G10에서 약 90초마다 브랜치의 새 커밋을 확인합니다.",
+                        "서버에서 약 90초마다 브랜치의 새 커밋을 확인합니다.",
                         12.,
                         MUTED,
                     )),
@@ -380,13 +382,19 @@ impl Dashboard {
         form=form.child(bold("포트 및 도메인",14.))
             .child(row().gap(px(9.)).items_end()
                  .when(!e.kind.compose(),|r|r.child(field("컨테이너 포트",&e.internal)))
-                 .child(field("G10 로컬 포트",&e.port)).child(field("도메인",&e.domain))
+                 .child(field("서버 로컬 포트",&e.port)).child(field("도메인",&e.domain))
                  .child(control("https",if e.https{"✓ HTTPS"}else{"HTTPS"},e.https).on_click(cx.listener(
-                      |this,_,_,cx|this.edit_project(cx,|edit,_|edit.https=!edit.https)))))
+                      |this,_,_,cx|this.edit_project(cx,|edit,_|edit.https = !edit.https)))))
             .child(row().gap(px(8.)).child(label(if e.kind.compose(){
-                    "Compose에서 127.0.0.1로 게시한 포트를 지정하세요. 도메인은 G10을 가리켜야 합니다."
-                }else{"게시 포트는 G10 내부에서만 열립니다. 도메인을 G10에 연결하면 Caddy가 HTTPS 인증서를 발급·갱신합니다."},12.,MUTED).flex_1())
-                .child(control("project-dns","DNS 열기",false).on_click(cx.listener(|this,_,w,cx|this.live_navigate(Page::Dns,w,cx)))))
+                    "Compose에서 127.0.0.1로 게시한 포트를 지정하세요. 도메인은 서버를 가리켜야 합니다."
+                }else{"게시 포트는 서버 내부에서만 열립니다. 도메인을 서버에 연결하면 Caddy가 HTTPS 인증서를 발급·갱신합니다."},12.,MUTED).flex_1())
+                .child(control("project-dns","DNS 열기",false).on_click(cx.listener(|this,_,w,cx|{
+                    if this.monitor.read(cx).pve.active {
+                        this.guest_navigate(Page::Dns,w,cx);
+                    } else {
+                        this.live_navigate(Page::Dns,w,cx);
+                    }
+                }))))
             .child(row().gap(px(6.)).child(bold("환경 변수",14.))
                 .child(label(if e.kind.compose(){"Compose 치환용"}else{"실행 시 주입"},12.,MUTED))
                 .child(control("add-var","＋ 변수",false).ml_auto().on_click(cx.listener(|this,_,_,cx|{
@@ -420,7 +428,7 @@ impl Dashboard {
             row()
                 .gap(px(9.))
                 .child(label(
-                    "값은 G10의 사용자 전용 폴더에 보관됩니다.",
+                    "값은 대상 서버의 사용자 전용 파일에 평문으로 저장됩니다.",
                     12.,
                     MUTED,
                 ))

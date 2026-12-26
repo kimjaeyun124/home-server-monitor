@@ -227,6 +227,7 @@ impl Dashboard {
         self.ssh = None;
         self.guest_tools = Default::default();
         self.delivery = guest_deployments::Panel::new(cx);
+        self.projects = Default::default();
         self.dokploy.disconnect(cx);
         self.files = storage_files::State::new(cx);
     }
@@ -274,6 +275,13 @@ impl Dashboard {
             ));
         }
         if g.kind == "qemu" {
+            if self.page == Page::Deployments {
+                card = card.child(label(
+                    "이 VM에 SSH로 연결하면 Dokploy API 키 없이 프로젝트를 배포할 수 있습니다.",
+                    13.,
+                    INK,
+                ));
+            }
             let vm = self.pve.selected.as_ref().and_then(|s| s.vm.as_ref());
             if let Some(vm) = vm {
                 card = card.child(
