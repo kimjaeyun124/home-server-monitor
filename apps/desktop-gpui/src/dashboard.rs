@@ -372,7 +372,9 @@ impl Dashboard {
         let links = links.into_iter().filter(|(page, _, _)| {
             // 사이드바가 숨겨진 창에서만 상단 서버 카드를 메뉴로 대체한다.
             if is_pve {
-                return matches!(page, Page::Hosts | Page::Dns | Page::Settings);
+                return matches!(page, Page::Hosts | Page::Dns | Page::Settings)
+                    || (self.pve.current(model).is_some()
+                        && matches!(page, Page::Overview | Page::Storage));
             }
             if *page == Page::Hosts {
                 return narrow;
@@ -409,7 +411,10 @@ impl Dashboard {
                     .when(active, |el| el.bg(rgb(highlight)))
                     .when(!active, |el| el.hover(|s| s.bg(rgb(hover))))
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        if this.monitor.read(cx).live.is_some() {
+                        if this.monitor.read(cx).pve.active {
+                            this.navigate(page, cx);
+                            w.focus(&this.focus, cx);
+                        } else if this.monitor.read(cx).live.is_some() {
                             this.live_navigate(page, w, cx);
                         } else if page == Page::Terminal && this.shells.is_empty() {
                             this.prompt(Action::Console(None), w, cx);
@@ -572,6 +577,24 @@ impl Dashboard {
                             .child(label(format!("{}  ›", kind), 12., muted)),
                     ),
             )
+            .when_some(self.pve.current(model), |bar, item| {
+                let g = &item.guest;
+                bar.child(
+                    col()
+                        .px(px(10.))
+                        .gap(px(4.))
+                        .child(label(
+                            format!(
+                                "선택한 {}  {}",
+                                if g.kind == "qemu" { "VM" } else { "LXC" },
+                                g.vmid
+                            ),
+                            11.,
+                            muted,
+                        ))
+                        .child(title(g.name.clone().into(), 13.).truncate()),
+                )
+            })
             .child(self.navigation(false, colors, cx))
             .child(
                 col()

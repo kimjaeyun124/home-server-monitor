@@ -16,6 +16,14 @@ pub struct Item {
     #[serde(default)]
     pub maxmem: Option<u64>,
     #[serde(default)]
+    pub disk: Option<u64>,
+    #[serde(default)]
+    pub maxdisk: Option<u64>,
+    #[serde(default)]
+    pub netin: Option<u64>,
+    #[serde(default)]
+    pub netout: Option<u64>,
+    #[serde(default)]
     pub maxcpu: Option<u32>,
     #[serde(default)]
     pub uptime: Option<u64>,
