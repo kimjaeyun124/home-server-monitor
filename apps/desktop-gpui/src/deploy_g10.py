@@ -207,7 +207,8 @@ def prepare(name, spec, folder, log):
                 "빌드 전 브랜치가 바뀌었습니다. 다시 배포하세요.")
         spec["commit"] = sha
         file = (src / spec["file"]).resolve()
-        require(file.is_relative_to(src) and file.is_file(), "지정한 파일을 저장소에서 찾을 수 없습니다.")
+        require(not src.is_symlink() and file.is_relative_to(src.resolve()) and file.is_file(),
+                "지정한 파일을 저장소에서 찾을 수 없습니다.")
     else:
         src.mkdir()
     env_path = folder / "vars.env"
@@ -257,8 +258,8 @@ def prepare(name, spec, folder, log):
         if item.get("build"):
             cfg = item["build"]
             context = Path(cfg["context"]).resolve()
-            require(context.is_relative_to(src) and
-                    (context / cfg.get("dockerfile", "Dockerfile")).resolve().is_relative_to(src)
+            require(context.is_relative_to(src.resolve()) and
+                    (context / cfg.get("dockerfile", "Dockerfile")).resolve().is_relative_to(src.resolve())
                     and not any(cfg.get(k) for k in ("additional_contexts", "ssh", "entitlements", "secrets")),
                     "빌드 경로는 저장소 내부만 지원합니다.")
             build = True
