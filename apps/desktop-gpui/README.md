@@ -282,3 +282,7 @@ cargo fmt --check
 cargo test --locked --release
 cargo clippy --locked --release --all-targets -- -D warnings
 ```
+
+## Proxmox 기본 서버 검증 범위
+
+저장한 서버의 VM과 LXC 목록을 실제 서버와 대조한다. 운영 환경에서 게스트를 생성하거나 전원 상태를 바꾸지 않는다.
