@@ -100,6 +100,7 @@ impl Reading {
 const REARM_SAMPLES: u8 = 5;
 
 pub struct Monitor {
+    pub pve: crate::proxmox::State,
     pub live: Option<crate::ubuntu::Live>,
     pub samples: VecDeque<Sample>,
     pub paused: bool,
@@ -120,6 +121,7 @@ pub struct Monitor {
 impl Monitor {
     pub fn demo() -> Self {
         Self {
+            pve: Default::default(),
             live: None,
             samples: (0..HISTORY as u64)
                 .map(|t| Sample::for_host(t, 1))
