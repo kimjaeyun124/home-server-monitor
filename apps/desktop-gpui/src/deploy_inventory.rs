@@ -7,7 +7,7 @@ const INVENTORY: &str = r#"command -v docker >/dev/null 2>&1 || exit 78
 timeout 8 docker ps -a --no-trunc --format '[{{json .ID}},{{json .Names}},{{json .Image}},{{json .State}},{{json .CreatedAt}},{{json (.Label "com.docker.compose.project")}},{{json (.Label "com.docker.swarm.service.id")}},{{json (.Label "com.docker.swarm.service.name")}}]' || exit 1
 printf '\036'
 case "$(timeout 4 docker info --format '{{.Swarm.LocalNodeState}}/{{.Swarm.ControlAvailable}}' 2>/dev/null)" in
-  active/true) printf 'manager\n'; timeout 7 docker service ls --no-trunc --format '[{{json .ID}},{{json .Name}},{{json .Image}},{{json .Replicas}}]' || printf '\036partial' ;;
+  active/true) printf 'manager\n'; timeout 7 docker service ls --format '[{{json .ID}},{{json .Name}},{{json .Image}},{{json .Replicas}}]' || printf '\036partial' ;;
   inactive/*) printf 'inactive\n' ;;
   *) printf 'partial\n' ;;
 esac"#;
@@ -53,7 +53,7 @@ fn fields<const N: usize>(line: &str) -> Result<[String; N]> {
 }
 
 fn swarm_id(id: &str) -> bool {
-    id.len() == 25
+    matches!(id.len(), 12 | 25)
         && id
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
@@ -69,7 +69,10 @@ fn parse(data: &[u8]) -> Result<Catalog> {
         Some("manager") if !swarm.contains('\x1e') => {
             for line in lines {
                 let [id, name, image, replicas] = fields(line)?;
-                if !swarm_id(&id) || !ids.insert(id.clone()) || name.is_empty() || ids.len() > 2048
+                if !swarm_id(&id)
+                    || !ids.insert(id[..12].to_owned())
+                    || name.is_empty()
+                    || ids.len() > 2048
                 {
                     return Err(INVALID);
                 }
@@ -101,7 +104,7 @@ fn parse(data: &[u8]) -> Result<Catalog> {
             return Err(INVALID);
         }
         // 관리 노드의 목록에 실제로 있는 서비스만 중복 제거한다.
-        if ids.contains(&service) {
+        if swarm_id(&service) && ids.contains(&service[..12]) {
             continue;
         }
         let container = Container {
@@ -130,8 +133,11 @@ fn task_command(id: &str) -> Result<String> {
     if !swarm_id(id) {
         return Err(INVALID);
     }
-    Ok(r#"test "$(timeout 5 docker service inspect --format '{{.ID}}' SERVICE_ID)" = 'SERVICE_ID' || exit 77
-exec timeout 10 docker service ps --no-trunc --format '[{{json .Name}},{{json .Image}},{{json .Node}},{{json .CurrentState}}]' SERVICE_ID"#.replace("SERVICE_ID", id))
+    // service ls는 축약 ID를 반환한다. 이름으로 해석되거나 사라진 서비스는 제외한다.
+    Ok(r#"full=$(timeout 5 docker service inspect --format '{{.ID}}' SERVICE_ID) || exit 77
+case "$full" in SERVICE_ID*) ;; *) exit 77 ;; esac
+test "${#full}" -eq 25 || exit 77
+exec timeout 10 docker service ps --no-trunc --format '[{{json .Name}},{{json .Image}},{{json .Node}},{{json .CurrentState}}]' "$full""#.replace("SERVICE_ID", id))
 }
 
 fn parse_tasks(data: &[u8]) -> Result<Vec<Task>> {
