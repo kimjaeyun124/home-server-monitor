@@ -169,7 +169,17 @@ impl Data {
                             }
                             Operation::Stop => "중지 요청 후 대기 상태를 확인했습니다.".into(),
                             Operation::Redeploy => {
-                                "새 배포 이력이 도착했습니다. 아래에서 결과를 확인하세요.".into()
+                                match detail.history.first().map(|v| v.status.as_str()) {
+                                    Some("done") => "새 배포가 완료되었습니다.".into(),
+                                    Some("error") => {
+                                        "새 배포가 실패했습니다. 배포 이력을 확인하세요.".into()
+                                    }
+                                    Some("cancelled" | "canceled") => {
+                                        "새 배포가 취소되었습니다.".into()
+                                    }
+                                    _ => "새 배포 이력이 도착했습니다. 아래에서 결과를 확인하세요."
+                                        .into(),
+                                }
                             }
                         });
                         self.watch = None;

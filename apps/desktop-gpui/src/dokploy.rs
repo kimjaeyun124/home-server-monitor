@@ -202,6 +202,7 @@ fn message(code: &str) -> &'static str {
     match code {
         "key" => "API 키가 유효하지 않습니다. 연결을 해제하고 키를 다시 입력하세요.",
         "denied" => "이 프로젝트 또는 배포 작업을 사용할 권한이 없습니다.",
+        "limited" => "Dokploy의 요청 한도에 도달했습니다. 잠시 후 다시 조회하세요.",
         "missing" => "프로젝트 또는 API를 찾지 못했습니다. 목록과 포트를 확인하세요.",
         "changed" => "프로젝트, 환경, 서비스 또는 배포 상태가 바뀌었습니다. 다시 조회하세요.",
         "blocked" => "이 게스트에서 실행할 수 없는 작업입니다. 배포 상태와 대상 서버를 확인하세요.",
@@ -314,6 +315,7 @@ fn exchange(command: &mut Command, session: Weak<Session>, req: Request) -> Resu
         Some(79) => Err("선택한 게스트와 호스트 이름이 일치하지 않습니다."),
         Some(127) => Err("게스트에 Python 3와 timeout이 필요합니다."),
         Some(124) => Err("Dokploy 조회 시간이 초과됐습니다."),
+        Some(255) => Err(CONNECTION),
         _ if reply.is_err() => reply,
         _ => Err(CONNECTION),
     }

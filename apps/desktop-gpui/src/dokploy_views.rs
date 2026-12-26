@@ -292,7 +292,7 @@ impl Dashboard {
             .child(div().ml_auto());
         if !rev.local {
             content = content.child(label(
-                "실행 서버가 이 게스트로 확인되지 않아 조회만 가능합니다.",
+                "실행 또는 빌드 대상이 이 게스트로 확인되지 않아 조회만 가능합니다.",
                 12.,
                 ORANGE,
             ));

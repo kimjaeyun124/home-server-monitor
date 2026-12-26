@@ -69,11 +69,19 @@ class Dokploy:
                 raise Failure("denied")
             if response.status == 404:
                 raise Failure("missing")
+            if response.status == 429:
+                raise Failure("limited")
             require(200 <= response.status < 300, "unconfirmed" if body else "http")
+            length = response.length
             raw = response.read(LIMIT + 1)
             require(len(raw) <= LIMIT, "unconfirmed" if body else "large")
+            # 자체 설치 버전은 큐에 넣은 뒤 반환값이 없기도 한다. 잘린 응답은 제외한다.
+            if body and method == "application.redeploy" and not raw and (
+                    response.status == 204 or length == 0 or response.chunked):
+                return None
             parsed = json.loads(raw)
-            require(not (isinstance(parsed, dict) and parsed.get("error")),
+            require(not (isinstance(parsed, dict) and (
+                parsed.get("error") or parsed.get("success") is False)),
                     "unconfirmed" if body else "invalid")
             return parsed
         except (ValueError, OSError, http.client.HTTPException):
@@ -120,11 +128,14 @@ class Dokploy:
         history = []
         for job in unique(self.api(endpoint, query), "deploymentId"):
             require(job.get(key) == sid, "changed")
+            title = job.get("title") or ""
+            require(isinstance(title, str))
             history.append({
                 "id": job["deploymentId"], "status": text(job.get("status") or "unknown", 32),
-                "title": " ".join(str(job.get("title") or "").split())[:160],
+                "title": " ".join(title.split())[:160],
                 "created": text(job["createdAt"], 64),
-                "started": job.get("startedAt"), "finished": job.get("finishedAt"),
+                "started": text(job["startedAt"], 64) if job.get("startedAt") else None,
+                "finished": text(job["finishedAt"], 64) if job.get("finishedAt") else None,
             })
         history.sort(key=lambda x: x["created"], reverse=True)
         # .one은 환경 변수와 인증 정보도 반환하므로 허용한 필드만 추린다.
@@ -132,10 +143,13 @@ class Dokploy:
         require(info[key] == sid and info["name"] == target["name"], "changed")
         if target["environment_id"]:
             require(info.get("environmentId") == target["environment_id"], "changed")
+            env = info.get("environment") or {}
+            if "projectId" in env:
+                require(env["projectId"] == target["project_id"], "changed")
         else:
             require(info.get("projectId") == target["project_id"], "changed")
         require(matches[0]["status"] == info.get(status), "changed")
-        local = "serverId" in info and info["serverId"] is None
+        local = "serverId" in info and info["serverId"] is None and info.get("buildServerId") is None
         revision = {
             "app_name": text(info["appName"]), "created": text(info["createdAt"], 64),
             "status": matches[0]["status"], "local": local,
@@ -166,7 +180,9 @@ class Dokploy:
         print("CONFIRM", flush=True)
         require(sys.stdin.buffer.readline(16) == b"OK\n", "changed")
         result = self.api(kind + "." + action, body={key: target["id"]})
-        require(result is True or (isinstance(result, dict) and result.get(key) == target["id"]),
+        no_return = kind == "application" and action == "redeploy" and result is None
+        require(no_return or result is True or (
+            isinstance(result, dict) and result.get(key) == target["id"]),
                 "unconfirmed")
         return {"result": "accepted"}
 
@@ -177,6 +193,9 @@ def main():
         payload = json.loads(sys.stdin.buffer.readline(32768))
         api = Dokploy(payload["port"], payload["key"])
         result = json.dumps(api.run(payload["request"]), ensure_ascii=True)
+        # 키를 이름이나 제목 등에 그대로 반사하는 응답도 화면에 전달하지 않는다.
+        if len(payload["key"]) >= 8:
+            require(json.dumps(payload["key"])[1:-1] not in result)
         require(len(result) <= LIMIT, "large")
         print(result)
     except Failure as error:
