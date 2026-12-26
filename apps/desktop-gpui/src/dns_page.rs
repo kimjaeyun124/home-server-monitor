@@ -493,7 +493,9 @@ impl Dashboard {
                     .on_click(|_, _, cx| cx.open_url("https://console.aws.amazon.com/route53/")));
             return page
                 .child(card().p(px(16.)).child(route53))
-                .when(m.live.is_none(), |r| r.child(self.demo_dns_page(m, cx)));
+                .when(m.live.is_none() && !m.pve.active, |r| {
+                    r.child(self.demo_dns_page(m, cx))
+                });
         }
         let Some(zones) = &state.zones else {
             return page;

@@ -1,0 +1,607 @@
+use super::*;
+use crate::proxmox::State;
+use crate::proxmox_keychain::{self, Profile};
+use crate::proxmox_targets::{
+    Guest,
+    management::{Client, Item, Power},
+};
+
+pub(super) struct Panel {
+    address: Entity<Input>,
+    id: Entity<Input>,
+    secret: Entity<Input>,
+    search: Entity<Input>,
+    filter: &'static str,
+    selected: Option<u32>,
+    pending: Option<(Arc<Client>, Guest, Power)>,
+    forget: bool,
+}
+
+impl Panel {
+    pub fn new(cx: &mut Context<Dashboard>) -> Self {
+        let search = Input::new(cx, "번호, 이름 또는 노드 검색", "", false);
+        cx.observe(&search, |this, _, cx| {
+            this.pve.pending = None;
+            cx.notify()
+        })
+        .detach();
+        Self {
+            address: Input::new(cx, "https://node:8006", "https://", false),
+            id: Input::new(cx, "user@realm!token", "", false),
+            secret: Input::secret(cx, "API 토큰 비밀 값"),
+            search,
+            filter: "",
+            selected: None,
+            pending: None,
+            forget: false,
+        }
+    }
+    pub fn dismiss(&mut self, cx: &mut gpui::App) {
+        self.pending = None;
+        self.forget = false;
+        self.secret
+            .update(cx, |input, c| input.set(String::new(), c));
+    }
+}
+
+fn field(title: &'static str, input: &Entity<Input>) -> Div {
+    col()
+        .gap(px(4.))
+        .flex_1()
+        .min_w_0()
+        .child(label(title, 12., MUTED))
+        .child(input.clone())
+}
+fn memory(bytes: u64) -> String {
+    let mib = bytes as f64 / 1048576.;
+    if mib >= 1024. {
+        format!("{:.1} GiB", mib / 1024.)
+    } else {
+        format!("{mib:.0} MiB")
+    }
+}
+fn metric(title: &'static str, value: String, wide: bool) -> Div {
+    col()
+        .gap(px(3.))
+        .w(px(if wide { 143. } else { 85. }))
+        .child(label(title, 11., MUTED))
+        .child(bold(value, 13.))
+}
+
+impl Dashboard {
+    pub(super) fn pve_entry(&self, cx: &Context<Self>) -> Div {
+        let state = &self.monitor.read(cx).pve;
+        if !proxmox_keychain::available() {
+            return div();
+        }
+        card().p(px(16.)).child(
+            row()
+                .gap(px(10.))
+                .child(icon(DRIVE, CPU, 18.))
+                .child(bold("Proxmox VE", 15.))
+                .child(label(
+                    if state.client.is_some() {
+                        state.name()
+                    } else {
+                        "VM · LXC"
+                    },
+                    13.,
+                    MUTED,
+                ))
+                .child(
+                    button(
+                        "pve-enter",
+                        if state.client.is_some() {
+                            "서버 보기"
+                        } else {
+                            "Proxmox 연결"
+                        },
+                        true,
+                    )
+                    .ml_auto()
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.monitor.update(cx, |m, c| {
+                            m.pve.active = true;
+                            m.pve_refresh(c);
+                            c.notify()
+                        });
+                        this.navigate(Page::Hosts, cx);
+                        w.focus(&this.focus, cx)
+                    })),
+                ),
+        )
+    }
+    fn pve_connection(&self, p: &State, cx: &Context<Self>) -> Div {
+        let fields = &self.pve;
+        let mut view=card().p(px(18.)).gap(px(12.)).child(bold("기본 서버 연결",16.))
+            .child(label("신뢰할 수 있는 HTTPS 주소를 사용하세요. 조회에 성공하면 이 Mac의 키체인에 저장하고 앱을 열 때 자동으로 연결합니다.",13.,MUTED));
+        if let Some(client) = &p.client {
+            view =
+                view.child(
+                    row()
+                        .gap(px(8.))
+                        .child(dot(GREEN))
+                        .child(bold(client.host.clone(), 14.))
+                        .child(label(client.id.clone(), 12., MUTED))
+                        .child(button("pve-list", "서버 보기", true).ml_auto().on_click(
+                            cx.listener(|this, _, _, cx| this.navigate(Page::Hosts, cx)),
+                        )),
+                );
+        }
+        view = view
+            .child(field("Proxmox 주소", &fields.address))
+            .child(field("토큰 ID", &fields.id))
+            .child(field("비밀 값", &fields.secret));
+        if p.busy.is_none() {
+            view = view.child(
+                row()
+                    .gap(px(8.))
+                    .when(p.client.is_some() || p.error.is_some(), |r| {
+                        r.child(button("forget-pve", "저장 정보 삭제", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.pve.forget = true;
+                                cx.notify()
+                            }),
+                        ))
+                    })
+                    .child(
+                        button(
+                            "save-pve",
+                            if p.client.is_some() {
+                                "연결 정보 교체"
+                            } else {
+                                "저장하고 연결"
+                            },
+                            true,
+                        )
+                        .ml_auto()
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            if this.monitor.read(cx).pve.busy.is_some() {
+                                return;
+                            }
+                            let state = &this.pve;
+                            let profile = Profile::new(
+                                &state.address.read(cx).text,
+                                &state.id.read(cx).text,
+                                &state.secret.read(cx).text,
+                            );
+                            this.pve.dismiss(cx);
+                            this.monitor.update(cx, |m, c| m.pve_save(profile, c));
+                            w.focus(&this.focus, cx);
+                        })),
+                    ),
+            );
+            if fields.forget {
+                view =
+                    view.child(
+                        row()
+                            .gap(px(8.))
+                            .child(
+                                label(
+                                    "이 Mac에서만 저장 정보를 삭제하고 자동 연결을 끕니다.",
+                                    12.,
+                                    ORANGE,
+                                )
+                                .flex_1(),
+                            )
+                            .child(button("keep-pve", "취소", false).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.pve.forget = false;
+                                    cx.notify()
+                                },
+                            )))
+                            .child(button("confirm-forget", "삭제 확인", true).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.pve = Panel::new(cx);
+                                    this.monitor.update(cx, |m, c| m.pve_forget(c));
+                                }),
+                            )),
+                    );
+            }
+        }
+        view
+    }
+
+    fn pve_list(&self, m: &Monitor, wide: bool, cx: &Context<Self>) -> Div {
+        let p = &m.pve;
+        let (vm, lxc, running) = p.counts();
+        let query = self.pve.search.read(cx).text.trim().to_lowercase();
+        let items: Vec<_> = p
+            .items
+            .iter()
+            .filter(|i| {
+                let g = &i.guest;
+                (self.pve.filter.is_empty() || g.kind == self.pve.filter)
+                    && g.label().to_lowercase().contains(&query)
+            })
+            .collect();
+        let filters = [("", "전체"), ("qemu", "VM"), ("lxc", "LXC")];
+        let mut body = card()
+            .p(px(16.))
+            .gap(px(10.))
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(bold("가상 머신 및 컨테이너", 16.))
+                    .child(label(
+                        format!("{}대 중 {running}대 실행 중", p.items.len()),
+                        12.,
+                        MUTED,
+                    )),
+            )
+            .child(
+                row()
+                    .gap(px(6.))
+                    .children(filters.into_iter().map(|(kind, title)| {
+                        let count = match kind {
+                            "qemu" => vm,
+                            "lxc" => lxc,
+                            _ => vm + lxc,
+                        };
+                        button(title, title, self.pve.filter == kind)
+                            .child(label(count.to_string(), 11., MUTED))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pve.filter = kind;
+                                this.pve.pending = None;
+                                this.pve.selected = None;
+                                cx.notify();
+                            }))
+                    }))
+                    .child(div().ml_auto().w(px(228.)).child(self.pve.search.clone())),
+            );
+        if items.is_empty() {
+            let message = if p.updated.is_none() {
+                "아직 목록을 받지 못했습니다."
+            } else if !query.is_empty() {
+                "검색 결과가 없습니다."
+            } else if self.pve.filter == "qemu" {
+                "조회 가능한 VM이 없습니다."
+            } else if self.pve.filter == "lxc" {
+                "조회 가능한 LXC가 없습니다."
+            } else {
+                "조회 가능한 게스트가 없습니다. VM.Audit 권한을 확인하세요."
+            };
+            return body.child(label(message, 13., MUTED).py(px(18.)));
+        }
+        for item in items {
+            let guest = &item.guest;
+            let id = guest.vmid;
+            let selected = self.pve.selected == Some(id);
+            let running = guest.status == "running";
+            let color = if running { GREEN } else { MUTED };
+            let state = match guest.status.as_str() {
+                "running" => "실행 중",
+                "stopped" => "정지",
+                other => other,
+            };
+            let kind = if guest.kind == "qemu" { "VM" } else { "LXC" };
+            let name = if guest.name.is_empty() {
+                format!("{kind} {id}")
+            } else {
+                guest.name.clone()
+            };
+            let usage = item
+                .mem
+                .filter(|_| running)
+                .map(memory)
+                .unwrap_or_else(|| "—".into());
+            let cpu = item
+                .cpu
+                .filter(|_| running)
+                .map_or("—".into(), |v| format!("{:.1}%", v * 100.));
+            body = body.child(
+                row()
+                    .id(("pve-item", id))
+                    .gap(px(11.))
+                    .h(px(62.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .when(selected, |r| r.bg(rgb(BLUE_BG)))
+                    .hover(|r| r.bg(rgb(0xf0f5ff)))
+                    .child(icon(
+                        if kind == "VM" {
+                            "M3 4h18v13H3z M12 17v4 M7 21h10"
+                        } else {
+                            BOX
+                        },
+                        CPU,
+                        18.,
+                    ))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(3.))
+                            .child(bold(name, 14.).truncate())
+                            .child(label(
+                                format!("{kind} {id}   ·   {}", guest.node),
+                                12.,
+                                MUTED,
+                            )),
+                    )
+                    .child(row().w(px(83.)).gap(px(6.)).child(dot(color)).child(label(
+                        state.to_string(),
+                        12.,
+                        color,
+                    )))
+                    .when(wide, |r| {
+                        r.child(metric("CPU", cpu, false))
+                            .child(metric("메모리", usage, false))
+                    })
+                    .child(label(
+                        if selected {
+                            "접기  ⌃"
+                        } else {
+                            "관리  ›"
+                        },
+                        12.,
+                        CPU,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pve.selected = (!selected).then_some(id);
+                        this.pve.pending = None;
+                        cx.notify()
+                    })),
+            );
+            if selected {
+                body = body.child(self.pve_detail(m, item, cx))
+            }
+        }
+        body
+    }
+    fn pve_detail(&self, m: &Monitor, item: &Item, cx: &Context<Self>) -> Div {
+        let p = &m.pve;
+        let guest = &item.guest;
+        let config = |v: Option<u64>| v.map(memory).unwrap_or_else(|| "—".into());
+        let uptime = item
+            .uptime
+            .filter(|_| guest.status == "running")
+            .map_or("—".into(), |s| {
+                format!("{}일 {}시간 {}분", s / 86400, s / 3600 % 24, s / 60 % 60)
+            });
+        let body = col()
+            .gap(px(13.))
+            .p(px(13.))
+            .rounded(px(8.))
+            .bg(rgb(0xf6f8fc))
+            .child(bold(guest.label(), 13.))
+            .child(
+                row()
+                    .gap(px(12.))
+                    .child(metric(
+                        "가상 CPU",
+                        item.maxcpu.map_or("—".into(), |n| format!("{n}코어")),
+                        false,
+                    ))
+                    .child(metric("할당 메모리", config(item.maxmem), false))
+                    .child(metric("사용 메모리", config(item.mem), false))
+                    .child(metric("가동 시간", uptime, true)),
+            );
+        if let Some(lock) = &item.lock {
+            return body.child(label(format!("작업 중 · {lock}"), 12., ORANGE));
+        }
+        if !item.power {
+            return body.child(label("조회 전용 · 전원 관리 권한이 없습니다.", 12., MUTED));
+        }
+        if p.error.is_some() || m.paused {
+            return body.child(label(
+                "실시간 조회가 정상일 때 전원을 관리할 수 있습니다.",
+                12.,
+                ORANGE,
+            ));
+        }
+        if let Some((client, target, action)) = &self.pve.pending {
+            if !p.valid(target, *action)
+                || !p.client.as_ref().is_some_and(|a| Arc::ptr_eq(a, client))
+            {
+                return body.child(label("대상이 변경됐습니다. 다시 선택하세요.", 12., ORANGE));
+            }
+            let note = if *action == Power::Start {
+                "시작하시겠습니까?"
+            } else {
+                "서비스가 중단될 수 있습니다."
+            };
+            return body.child(
+                row()
+                    .gap(px(10.))
+                    .child(
+                        label(
+                            format!("{} · {} · {note}", target.vmid, action.title()),
+                            13.,
+                            ORANGE,
+                        )
+                        .flex_1(),
+                    )
+                    .child(button("power-cancel", "취소", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.pve.pending = None;
+                            cx.notify()
+                        },
+                    )))
+                    .when(p.busy.is_none(), |r| {
+                        r.child(
+                            button("power-confirm", "실행 확인", true).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    if let Some((client, target, action)) = this.pve.pending.take()
+                                    {
+                                        this.monitor.update(cx, |m, c| {
+                                            m.pve_power(client, target, action, c)
+                                        });
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        )
+                    }),
+            );
+        }
+        let mut actions = row()
+            .gap(px(8.))
+            .child(label("전원 관리", 12., MUTED).mr_auto());
+        if let Some(client) = &p.client {
+            for power in [Power::Start, Power::Shutdown, Power::Reboot]
+                .into_iter()
+                .filter(|a| a.allowed(item))
+            {
+                let target = guest.clone();
+                let session = client.clone();
+                actions = actions.child(
+                    button(power.title(), power.title(), power == Power::Start).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.pve.pending = Some((session.clone(), target.clone(), power));
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+        }
+        body.child(actions)
+    }
+
+    pub(super) fn pve_dashboard(&self, m: &Monitor, w: &Window, cx: &Context<Self>) -> Div {
+        let p = &m.pve;
+        let settings = self.page == Page::Settings;
+        let dns = self.page == Page::Dns;
+        let colors = terminal_theme::colors(w, cx);
+        let narrow = w.viewport_size().width < px(865.);
+        let mut content = col()
+            .gap(px(14.))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p(px(18.))
+            .when(narrow, |v| v.child(self.navigation(true, colors, cx)));
+        let mut body = col()
+            .id("pve-body")
+            .overflow_y_scroll()
+            .min_h_0()
+            .flex_1()
+            .gap(px(12.))
+            .pb(px(12.));
+        if dns {
+            content = content.child(bold("도메인 · DNS", 21.));
+            body = body.child(self.dns_page(m, cx));
+        } else {
+            let status = p.status(m.paused);
+            let color = if p.error.is_some() || m.paused {
+                ORANGE
+            } else if p.updated.is_some() {
+                GREEN
+            } else {
+                MUTED
+            };
+            content =
+                content.child(
+                    row()
+                        .gap(px(10.))
+                        .child(bold(if settings { "설정" } else { "서버" }, 21.))
+                        .child(label(p.name().to_owned(), 14., MUTED).truncate())
+                        .child(dot(color))
+                        .child(label(status, 12., color))
+                        .child(
+                            label(
+                                p.updated
+                                    .as_ref()
+                                    .map_or(String::new(), |v| format!("{v} 갱신")),
+                                12.,
+                                MUTED,
+                            )
+                            .ml_auto(),
+                        )
+                        .when(p.client.is_some() && !settings, |r| {
+                            r.child(
+                                button(
+                                    "pve-pause",
+                                    if m.paused { "재개" } else { "일시 정지" },
+                                    false,
+                                )
+                                .on_click(|_, _, cx| run_command(Command::Pause, cx)),
+                            )
+                            .when(!m.paused, |r| {
+                                r.child(button("pve-refresh", "새로고침", false).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.monitor.update(cx, |m, c| m.pve_refresh(c))
+                                    }),
+                                ))
+                            })
+                        }),
+                );
+            if let Some(busy) = p.busy.filter(|s| *s != "목록 갱신 중") {
+                body = body.child(label(busy, 13., CPU))
+            }
+            if let Some(error) = p.error {
+                body = body.child(label(error, 13., ORANGE))
+            }
+            if let Some(note) = &p.notice {
+                body = body.child(label(note.clone(), 13., INK))
+            }
+            if settings || p.client.is_none() {
+                body = body.child(self.pve_connection(p, cx));
+                body = body.child(
+                    card().p(px(16.)).child(
+                        row()
+                            .gap(px(8.))
+                            .child(bold(
+                                if m.live.is_some() {
+                                    "G10 · Ubuntu Server"
+                                } else {
+                                    "로컬 미리보기"
+                                },
+                                14.,
+                            ))
+                            .child(label("현재 창에서 전환", 12., MUTED))
+                            .when(p.busy.is_none(), |r| {
+                                r.child(button("back-ubuntu", "전환", false).ml_auto().on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.monitor.update(cx, |m, c| {
+                                            m.pve.active = false;
+                                            c.notify()
+                                        });
+                                        this.navigate(Page::Hosts, cx)
+                                    }),
+                                ))
+                            }),
+                    ),
+                );
+            } else {
+                body =
+                    body.child(self.pve_list(m, w.viewport_size().width >= px(970.) || narrow, cx))
+            }
+        }
+        row()
+            .relative()
+            .size_full()
+            .track_focus(&self.focus)
+            .bg(rgb(0xfafbfd))
+            .text_size(px(13.))
+            .text_color(rgb(INK))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                if this.form.is_some() {
+                    this.handle_key(e, w, cx);
+                    return;
+                }
+                if e.keystroke.key == "escape" {
+                    this.pve.pending = None;
+                    this.pve.forget = false;
+                    w.focus(&this.focus, cx);
+                    cx.notify()
+                }
+                if e.keystroke.key == "tab"
+                    && (this.page == Page::Settings || this.monitor.read(cx).pve.client.is_none())
+                {
+                    let fields = [&this.pve.address, &this.pve.id, &this.pve.secret];
+                    let i = fields
+                        .iter()
+                        .position(|f| f.read(cx).focus.is_focused(w))
+                        .map_or(0, |i| {
+                            (i + if e.keystroke.modifiers.shift { 2 } else { 1 }) % 3
+                        });
+                    w.focus(&fields[i].read(cx).focus.clone(), cx)
+                }
+            }))
+            .when(!narrow, |r| r.child(self.sidebar(colors, cx)))
+            .child(content.child(body))
+            .when_some(self.form.as_ref(), |r, d| r.child(self.dialog(d, cx)))
+    }
+}
