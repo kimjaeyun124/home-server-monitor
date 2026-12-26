@@ -226,6 +226,7 @@ impl Dashboard {
     pub(in crate::dashboard) fn reset_inside(&mut self, cx: &mut Context<Self>) {
         self.ssh = None;
         self.guest_tools = Default::default();
+        self.delivery = guest_deployments::Panel::new(cx);
         self.dokploy.disconnect(cx);
         self.files = storage_files::State::new(cx);
     }
@@ -243,6 +244,9 @@ impl Dashboard {
             return;
         }
         self.navigate(page, cx);
+        if page == Page::Deployments {
+            self.open_guest_deployments(cx);
+        }
         self.refresh_guest_tools(true, cx);
         w.focus(&self.focus, cx);
     }
@@ -259,7 +263,7 @@ impl Dashboard {
         if !inside_allowed(m, g) {
             return card.child(label(
                 if g.status != "running" {
-                    "게스트가 실행 중일 때 Dokploy, Docker, 터미널과 파일 관리를 사용할 수 있습니다."
+                    "게스트가 실행 중일 때 배포 관리, Docker, 터미널과 파일 관리를 사용할 수 있습니다."
                 } else if item.lock.is_some() {
                     "진행 중인 작업이 끝나면 다시 선택하세요."
                 } else {
@@ -323,7 +327,7 @@ impl Dashboard {
         card.child(
             row().gap(px(8.)).children(
                 [
-                    (Page::Deployments, "Dokploy"),
+                    (Page::Deployments, "배포 관리"),
                     (Page::Docker, "Docker"),
                     (Page::Terminal, "터미널 열기"),
                     (Page::Storage, "저장 공간"),

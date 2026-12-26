@@ -5,6 +5,8 @@ pub mod dokploy;
 pub mod files;
 #[path = "ssh_guest.rs"]
 pub mod guest;
+#[path = "deploy_inventory.rs"]
+pub mod inventory;
 #[path = "node_metrics.rs"]
 pub mod node;
 #[path = "guest_ops.rs"]

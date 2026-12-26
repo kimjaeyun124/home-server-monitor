@@ -236,7 +236,11 @@ impl Dashboard {
             return;
         };
         let panel = &mut self.dokploy;
-        if panel.data.busy.is_some() || panel.session.is_some() || self.page != Page::Deployments {
+        if panel.data.busy.is_some()
+            || panel.session.is_some()
+            || self.page != Page::Deployments
+            || !self.delivery.api()
+        {
             return;
         }
         let session = Session::new(
@@ -271,6 +275,7 @@ impl Dashboard {
     pub(super) fn follow_dokploy(&mut self, cx: &mut Context<Self>) {
         let d = &self.dokploy.data;
         if self.page != Page::Deployments
+            || !self.delivery.api()
             || d.busy.is_some()
             || d.selected.is_none()
             || d.pending.is_some()
@@ -283,7 +288,7 @@ impl Dashboard {
     }
 
     fn request_dokploy(&mut self, req: Request, cx: &mut Context<Self>) {
-        if self.page != Page::Deployments {
+        if self.page != Page::Deployments || !self.delivery.api() {
             return;
         }
         let Some(route) = self.pve.route(self.monitor.read(cx)) else {
