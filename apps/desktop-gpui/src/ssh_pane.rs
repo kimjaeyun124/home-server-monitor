@@ -82,7 +82,7 @@ pub(super) fn new_engine(log: bool) -> TerminalEngine {
 }
 
 impl Pane {
-    pub fn open(target: Target, cx: &mut App) -> Entity<Self> {
+    pub fn open(endpoint: crate::ssh::Destination, target: Target, cx: &mut App) -> Entity<Self> {
         cx.new(|cx: &mut Context<Self>| {
             let mut pane = Self {
                 engine: RefCell::new(new_engine(target.read_only())),
@@ -129,9 +129,10 @@ impl Pane {
                         return;
                     };
                     let destination = target.clone();
+                    let server = endpoint.clone();
                     let task = cx
                         .background_executor()
-                        .spawn(async move { Transport::open(&destination, size) });
+                        .spawn(async move { Transport::open_on(&server, &destination, size) });
                     let (pty, events) = match task.await {
                         Ok(pair) => pair,
                         Err(err) => {
@@ -229,7 +230,7 @@ impl Pane {
                             _ if this.no_shell => "셸 미지원",
                             0 if this.target.read_only() => "기록 끝",
                             0 => "셸 종료",
-                            79 => "G10 호스트 불일치",
+                            79 => "선택한 호스트와 이름 불일치",
                             255 => "SSH 연결 실패 · 키와 네트워크 확인",
                             _ if this.target.read_only() => "로그 조회 실패",
                             _ => "셸 종료 · 상태와 sh 설치 여부 확인",

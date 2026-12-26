@@ -168,3 +168,165 @@ impl Dashboard {
             .child(self.pve_detail(m, item, cx))
     }
 }
+
+pub(super) fn inside_allowed(m: &Monitor, g: &Guest) -> bool {
+    !m.paused
+        && m.pve.active
+        && m.pve.error.is_none()
+        && g.status == "running"
+        && m.pve
+            .items
+            .iter()
+            .any(|i| i.guest == *g && i.lock.is_none())
+}
+
+impl Panel {
+    // 전원 상태가 바뀌어도 개요는 유지하되 내부 명령과 대기 중인 파일 전송의 수명은 끝낸다.
+    pub(in crate::dashboard) fn sync_guest(&mut self, m: &Monitor) -> bool {
+        if self.selected.is_none() {
+            return false;
+        }
+        let Some(i) = self.current(m) else {
+            self.selected = None;
+            return true;
+        };
+        let active = inside_allowed(m, &i.guest);
+        let selected = self.selected.as_mut().unwrap();
+        selected.guest.status.clone_from(&i.guest.status);
+        if selected.enabled == active {
+            return false;
+        }
+        selected.enabled = active;
+        selected.session = Arc::new(());
+        !active
+    }
+    pub(in crate::dashboard) fn route(&self, m: &Monitor) -> Option<GuestRoute> {
+        let i = self.current(m)?;
+        let selected = self.selected.as_ref()?;
+        if !selected.enabled
+            || !inside_allowed(m, &i.guest)
+            || (i.guest.kind == "qemu" && selected.vm.is_none())
+        {
+            return None;
+        }
+        Some(GuestRoute {
+            client: selected.client.clone(),
+            guest: i.guest.clone(),
+            vm: selected.vm.clone(),
+            session: Arc::downgrade(&selected.session),
+        })
+    }
+}
+
+impl Dashboard {
+    pub(in crate::dashboard) fn reset_inside(&mut self, cx: &mut Context<Self>) {
+        self.ssh = None;
+        self.files = storage_files::State::new(cx);
+    }
+
+    pub(in crate::dashboard) fn guest_navigate(
+        &mut self,
+        page: Page,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if page == Page::Terminal
+            && let Some(route) = self.pve.route(self.monitor.read(cx))
+        {
+            self.start_workspace(Destination::Guest(route), None, w, cx);
+            return;
+        }
+        self.navigate(page, cx);
+        w.focus(&self.focus, cx);
+    }
+
+    pub(super) fn guest_access(&self, m: &Monitor, item: &Item, cx: &Context<Self>) -> Div {
+        let g = &item.guest;
+        let mut card = card().p(px(16.)).gap(px(10.)).child(
+            row()
+                .gap(px(8.))
+                .child(icon("M4 5l7 7-7 7 M13 18h7", CPU, 18.))
+                .child(bold("게스트 연결", 15.))
+                .child(label(g.label(), 12., MUTED).min_w_0().truncate().ml_auto()),
+        );
+        if !inside_allowed(m, g) {
+            return card.child(label(
+                if g.status != "running" {
+                    "게스트가 실행 중일 때 Docker, 터미널과 파일 관리를 사용할 수 있습니다."
+                } else if item.lock.is_some() {
+                    "진행 중인 작업이 끝나면 다시 선택하세요."
+                } else {
+                    "서버 연결과 실시간 갱신을 확인하세요."
+                },
+                13.,
+                MUTED,
+            ));
+        }
+        if g.kind == "qemu" {
+            let vm = self.pve.selected.as_ref().and_then(|s| s.vm.as_ref());
+            if let Some(vm) = vm {
+                card = card.child(
+                    row()
+                        .gap(px(8.))
+                        .child(label(
+                            format!("{} 경유   →   {}", g.node, vm.address()),
+                            13.,
+                            INK,
+                        ))
+                        .child(
+                            button("vm-unbind", "SSH 대상 변경", false)
+                                .ml_auto()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(s) = &mut this.pve.selected {
+                                        s.vm = None;
+                                        s.session = Arc::new(())
+                                    }
+                                    this.reset_inside(cx);
+                                    cx.notify()
+                                })),
+                        ),
+                );
+            } else {
+                return card.child(label(format!("{}를 경유합니다. 이 Mac에서 호스트 키를 확인한 VM의 SSH 주소를 입력하세요.",g.node),12.,MUTED))
+                    .child(row().gap(px(8.)).child(div().flex_1().child(self.pve.vm_input.clone()))
+                        .child(button("vm-bind","대상 지정",true).on_click(cx.listener(|this,_,w,cx|{
+                            match Vm::parse(&this.pve.vm_input.read(cx).text){
+                                Err(e)=>{this.pve.vm_error=Some(e);cx.notify()}
+                                Ok(vm)=>{
+                                    let Some(s)=&mut this.pve.selected else{return};
+                                    if s.guest.kind!="qemu" {return;}
+                                    s.vm=Some(vm);this.pve.vm_error=None;
+                                    this.guest_navigate(this.page,w,cx)
+                                }
+                            }
+                        }))))
+                    .child(label("VM 운영체제의 짧은 호스트 이름이 Proxmox의 VM 이름과 같아야 합니다. 주소는 현재 선택에만 유지됩니다.",12.,MUTED))
+                    .when_some(self.pve.vm_error,|el,e|el.child(label(e,12.,ORANGE)));
+            }
+        } else {
+            card = card.child(label(
+                format!(
+                    "{} SSH 경유   →   LXC {}   ·   컨테이너 내부 관리자 권한",
+                    g.node, g.vmid
+                ),
+                12.,
+                MUTED,
+            ));
+        }
+        card.child(
+            row().gap(px(8.)).children(
+                [
+                    (Page::Terminal, "터미널 열기"),
+                    (Page::Storage, "저장 공간"),
+                ]
+                .into_iter()
+                .filter(|(page, _)| *page != self.page)
+                .map(|(page, title)| {
+                    button(title, title, page == Page::Terminal).on_click(
+                        cx.listener(move |this, _, w, cx| this.guest_navigate(page, w, cx)),
+                    )
+                }),
+            ),
+        )
+    }
+}

@@ -196,6 +196,28 @@ impl Dashboard {
         cx.observe(&monitor, |this, model, cx| {
             let state = model.read(cx);
             this.pve.check_pending(state);
+            if this.pve.sync_guest(state) {
+                this.reset_inside(cx);
+                if matches!(
+                    this.page,
+                    Page::Terminal | Page::Docker | Page::Storage | Page::Overview
+                ) {
+                    this.navigate(
+                        if this.pve.current(model.read(cx)).is_some() {
+                            Page::Overview
+                        } else {
+                            Page::Hosts
+                        },
+                        cx,
+                    );
+                }
+                cx.notify();
+                return;
+            }
+            if state.pve.active {
+                cx.notify();
+                return;
+            }
             if let Some(live) = &state.live {
                 if state.paused
                     || this.pending_action.as_ref().is_some_and(|request| {
@@ -374,7 +396,7 @@ impl Dashboard {
             if is_pve {
                 return matches!(page, Page::Hosts | Page::Dns | Page::Settings)
                     || (self.pve.current(model).is_some()
-                        && matches!(page, Page::Overview | Page::Storage));
+                        && matches!(page, Page::Overview | Page::Storage | Page::Terminal));
             }
             if *page == Page::Hosts {
                 return narrow;
@@ -412,8 +434,7 @@ impl Dashboard {
                     .when(!active, |el| el.hover(|s| s.bg(rgb(hover))))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if this.monitor.read(cx).pve.active {
-                            this.navigate(page, cx);
-                            w.focus(&this.focus, cx);
+                            this.guest_navigate(page, w, cx);
                         } else if this.monitor.read(cx).live.is_some() {
                             this.live_navigate(page, w, cx);
                         } else if page == Page::Terminal && this.shells.is_empty() {

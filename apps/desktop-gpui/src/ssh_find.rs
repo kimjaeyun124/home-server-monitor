@@ -162,7 +162,7 @@ impl Pane {
         }
         let status = match self.retry {
             Some(Retry::Waiting(delay)) => format!("SSH 연결 끊김 · {delay}초 후 자동 재연결"),
-            Some(Retry::Connecting) => "G10 SSH 재연결 중…".into(),
+            Some(Retry::Connecting) => "SSH 재연결 중…".into(),
             None => self.warning.unwrap_or(self.status).to_owned(),
         };
         bar.child(dot(if self.retry.is_some() {

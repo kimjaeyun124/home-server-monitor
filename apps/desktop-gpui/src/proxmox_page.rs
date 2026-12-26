@@ -5,13 +5,21 @@ use crate::proxmox_targets::{
     Guest,
     management::{Client, Item, Power},
 };
+use crate::ssh::{
+    Destination,
+    guest::{GuestRoute, Vm},
+};
 
 #[path = "guest_page.rs"]
 mod guest_page;
+use guest_page::inside_allowed;
 
 struct Selection {
     client: std::sync::Weak<Client>,
     guest: Guest,
+    session: Arc<()>,
+    vm: Option<Vm>,
+    enabled: bool,
 }
 
 pub(super) struct Panel {
@@ -19,6 +27,8 @@ pub(super) struct Panel {
     id: Entity<Input>,
     secret: Entity<Input>,
     search: Entity<Input>,
+    vm_input: Entity<Input>,
+    vm_error: Option<&'static str>,
     filter: &'static str,
     selected: Option<Selection>,
     pending: Option<(Arc<Client>, Guest, Power)>,
@@ -38,6 +48,8 @@ impl Panel {
             id: Input::new(cx, "user@realm!token", "", false),
             secret: Input::secret(cx, "API 토큰 비밀 값"),
             search,
+            vm_input: Input::new(cx, "사용자@IPv4 또는 사용자@IPv4:포트", "", false),
+            vm_error: None,
             filter: "",
             selected: None,
             pending: None,
@@ -65,7 +77,6 @@ impl Panel {
     // 끊긴 뒤 같은 ID와 상태가 돌아와도 이전 확인을 되살리지 않는다.
     pub fn check_pending(&mut self, m: &Monitor) {
         if self.current(m).is_none() {
-            self.selected = None;
             self.pending = None;
         }
         if self
@@ -149,6 +160,7 @@ impl Dashboard {
                     )
                     .ml_auto()
                     .on_click(cx.listener(|this, _, w, cx| {
+                        this.reset_inside(cx);
                         this.monitor.update(cx, |m, c| {
                             m.pve.active = true;
                             m.pve_refresh(c);
@@ -400,10 +412,26 @@ impl Dashboard {
                         if !m.pve.items.iter().any(|i| i.guest == target) {
                             return;
                         }
-                        this.pve.selected = Some(Selection {
-                            client: Arc::downgrade(client),
-                            guest: target.clone(),
-                        });
+                        let client = Arc::downgrade(client);
+                        if this
+                            .pve
+                            .current(m)
+                            .is_none_or(|i| i.guest.vmid != target.vmid)
+                        {
+                            let enabled = inside_allowed(m, &target);
+                            this.reset_inside(cx);
+                            this.pve
+                                .vm_input
+                                .update(cx, |input, c| input.set(String::new(), c));
+                            this.pve.vm_error = None;
+                            this.pve.selected = Some(Selection {
+                                client,
+                                guest: target.clone(),
+                                session: Arc::new(()),
+                                vm: None,
+                                enabled,
+                            });
+                        }
                         this.navigate(Page::Overview, cx);
                         w.focus(&this.focus, cx);
                     })),
@@ -502,7 +530,7 @@ impl Dashboard {
         let current = self
             .pve
             .current(m)
-            .filter(|_| matches!(self.page, Page::Overview | Page::Storage));
+            .filter(|_| matches!(self.page, Page::Overview | Page::Storage | Page::Terminal));
         let dns = self.page == Page::Dns;
         let colors = terminal_theme::colors(w, cx);
         let narrow = w.viewport_size().width < px(865.);
@@ -513,6 +541,29 @@ impl Dashboard {
             .h_full()
             .p(px(18.))
             .when(narrow, |v| v.child(self.navigation(true, colors, cx)));
+        if current.is_some()
+            && self.page == Page::Terminal
+            && let Some(space) = &self.ssh
+        {
+            return row()
+                .size_full()
+                .bg(rgb(colors.surface))
+                .when(!narrow, |r| r.child(self.sidebar(colors, cx)))
+                .child(
+                    col()
+                        .h_full()
+                        .flex_1()
+                        .min_w_0()
+                        .when(narrow, |r| {
+                            r.child(
+                                self.navigation(true, colors, cx)
+                                    .p(px(8.))
+                                    .bg(rgb(colors.bar)),
+                            )
+                        })
+                        .child(div().flex_1().min_h_0().child(space.clone())),
+                );
+        }
         let mut body = col()
             .id("pve-body")
             .overflow_y_scroll()
@@ -539,6 +590,8 @@ impl Dashboard {
                         .child(bold(
                             if settings {
                                 "설정"
+                            } else if current.is_some() && self.page == Page::Terminal {
+                                "터미널"
                             } else if current.is_some() && self.page == Page::Storage {
                                 "저장 공간"
                             } else if current.is_some() {
@@ -617,10 +670,14 @@ impl Dashboard {
                     ),
                 );
             } else if let Some(item) = current {
-                body = if self.page == Page::Storage {
+                body = if self.page == Page::Terminal {
+                    body.child(self.guest_access(m, item, cx))
+                } else if self.page == Page::Storage {
                     body.child(self.guest_storage(item))
+                        .child(self.guest_access(m, item, cx))
                 } else {
                     body.child(self.guest_overview(m, item, cx))
+                        .child(self.guest_access(m, item, cx))
                 };
             } else {
                 body =

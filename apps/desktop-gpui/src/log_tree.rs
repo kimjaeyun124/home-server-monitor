@@ -318,7 +318,10 @@ impl Workspace {
                     .gap(px(8.))
                     .px(px(11.))
                     .bg(rgb(colors.bar))
-                    .child(label("G10", 14., colors.text).font_weight(FontWeight::BOLD))
+                    .child(
+                        label(self.endpoint.label(), 14., colors.text)
+                            .font_weight(FontWeight::BOLD),
+                    )
                     .child(label(
                         if filtering {
                             format!("{count} / {}개", self.items.len())
