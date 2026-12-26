@@ -193,6 +193,16 @@ class GuestDeploy(unittest.TestCase):
                 self.change(op)
         self.assertEqual(len(self.actions), 1)
 
+    def test_compose_config_escapes_once_while_raw_environment_requires_escaping(self):
+        # compose config 출력에는 이미 리터럴 달러가 두 개씩 들어 있다.
+        model = {"services": {"web": {"image": "example/web", "environment": {"A": "x$$y"}}}}
+        self.change("publish", spec=spec("yaml") | {"yaml": json.dumps(model)})
+        frozen = self.g["read"](self.base / self.current()["release"] / "frozen.json")
+        self.assertEqual(frozen["services"]["web"]["environment"]["A"], "x$$y")
+        self.change("publish", spec=spec() | {"env": {"A": "x$y"}})
+        frozen = self.g["read"](self.base / self.current()["release"] / "frozen.json")
+        self.assertEqual(frozen["services"]["app"]["environment"]["A"], "x$$y")
+
     def test_failed_upgrade_restores_stopped_release_and_clears_failed_inputs(self):
         first = self.change("publish", spec=spec())["config"]["release"]
         self.change("stop")
