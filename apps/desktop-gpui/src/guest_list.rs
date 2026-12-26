@@ -86,3 +86,60 @@ impl GuestList {
         shown
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn inventory() -> Vec<Item> {
+        serde_json::from_value(json!([
+            {"node":"first","name":"cache","vmid":4,"type":"lxc","status":"running","tags":"prod;cache","cpu":0.6,"mem":300,"lock":"backup"},
+            {"node":"first","name":"db","vmid":2,"type":"qemu","status":"running","tags":"prod","cpu":0.6,"mem":500},
+            {"node":"other","name":"idle","vmid":3,"type":"qemu","status":"running","cpu":0.0,"mem":0},
+            {"node":"first","name":"db","vmid":1,"type":"lxc","status":"stopped","tags":"dev","cpu":1.0,"mem":700},
+            {"node":"other","name":"worker","vmid":5,"type":"lxc","status":"running"}
+        ])).unwrap()
+    }
+
+    fn ids(list: &GuestList, items: &[Item], query: &str) -> Vec<u32> {
+        list.select(items, query)
+            .iter()
+            .map(|i| i.guest.vmid)
+            .collect()
+    }
+
+    #[test]
+    fn combines_type_status_tag_and_node_with_an_empty_result() {
+        let mut list = GuestList::default();
+        let items = inventory();
+        assert_eq!(ids(&list, &items, ""), [1, 2, 3, 4, 5]);
+        assert_eq!(ids(&list, &items, " PROd "), [2, 4]);
+        list.kind = "lxc";
+        list.state = StatusFilter::Running;
+        assert_eq!(ids(&list, &items, "prod"), [4]);
+        list.state = StatusFilter::Locked;
+        assert_eq!(ids(&list, &items, "first"), [4]);
+        assert!(ids(&list, &items, "other").is_empty());
+        list.state = StatusFilter::Stopped;
+        assert_eq!(ids(&list, &items, "DB"), [1]);
+    }
+
+    #[test]
+    fn compares_only_current_measurements_and_keeps_guest_identity() {
+        let mut list = GuestList {
+            order: Order::Cpu,
+            ..Default::default()
+        };
+        let mut items = inventory();
+        let selected = items[0].guest.clone();
+        assert_eq!(ids(&list, &items, ""), [2, 4, 3, 1, 5]);
+        items[0].cpu = Some(0.8);
+        assert!(list.select(&items, "")[0].guest == selected);
+        items[0].cpu = Some(-1.);
+        assert_eq!(ids(&list, &items, ""), [2, 3, 1, 4, 5]);
+        list.order = Order::Memory;
+        assert_eq!(ids(&list, &items, ""), [2, 4, 3, 1, 5]);
+        assert!(items[0].guest == selected);
+    }
+}
