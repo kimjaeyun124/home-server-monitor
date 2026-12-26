@@ -160,3 +160,76 @@ fn parse_tasks(data: &[u8]) -> Result<Vec<Task>> {
 pub fn tasks(route: GuestRoute, id: &str) -> Result<Vec<Task>> {
     parse_tasks(&run_query(&Destination::Guest(route), &task_command(id)?)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn container(n: char, project: &str, swarm: &str) -> String {
+        let id = n.to_string().repeat(64);
+        format!(r#"["{id}","web-{n}","demo","running","now","{project}","{swarm}",""]"#)
+    }
+
+    #[test]
+    fn keeps_compose_members_and_only_deduplicates_visible_swarm_tasks() {
+        let sid = "a".repeat(25);
+        let rows = [
+            container('a', "one", ""),
+            container('b', "one", ""),
+            container('c', "", &sid),
+            container('d', "", ""),
+        ]
+        .join("\n");
+        let short = &sid[..12];
+        let data = format!("{rows}\n\x1emanager\n[\"{short}\",\"site\",\"nginx\",\"1/2\"]\n");
+        let c = parse(data.as_bytes()).unwrap();
+        assert_eq!(c.compose["one"].len(), 2);
+        assert_eq!(c.services[0].replicas, "1/2");
+        assert_eq!(c.local.len(), 1);
+        assert_eq!(c.local[0].name, "web-d");
+        assert!(!c.partial);
+        for status in ["partial\n", "manager\nmalformed\x1epartial"] {
+            let c = parse(format!("{rows}\n\x1e{status}").as_bytes()).unwrap();
+            assert!(c.partial);
+            assert_eq!(c.local.len(), 2);
+            assert!(c.services.is_empty());
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_identity_and_distinguishes_empty_catalog() {
+        let empty = parse(b"\x1einactive\n").unwrap();
+        assert!(empty.local.is_empty() && empty.compose.is_empty() && !empty.partial);
+        for invalid in [
+            "",
+            "[]\n\x1einactive",
+            "\x1emanager\n[\"bad\", \"web\", \"img\", \"1/1\"]",
+        ] {
+            assert!(parse(invalid.as_bytes()).is_err());
+        }
+        let escaped = container('a', "x\\nnew", "");
+        assert!(parse(format!("{escaped}\n\x1einactive").as_bytes()).is_err());
+    }
+
+    #[test]
+    fn task_history_checks_swarm_id_and_limits_the_output() {
+        for id in [
+            "",
+            "short",
+            "aaaaaaaaaaaaaaaaaaaaaaaa;",
+            "aaaaaaaaaaaaaaaaaaaaaaaaA",
+        ] {
+            assert!(task_command(id).is_err());
+        }
+        let valid = "a".repeat(25);
+        assert!(task_command(&valid[..12]).is_ok());
+        let cmd = task_command(&valid).unwrap();
+        assert!(cmd.contains("service inspect"));
+        assert!(cmd.contains("service ps"));
+        assert!(!INVENTORY.contains("service ls --no-trunc"));
+        assert!(!cmd.contains("SERVICE_ID"));
+        let history = "[\"app.1\",\"image\",\"node\",\"Running 1 hour ago\"]\n".repeat(30);
+        assert_eq!(parse_tasks(history.as_bytes()).unwrap().len(), 20);
+        assert!(parse_tasks(b"[]").is_err());
+    }
+}
