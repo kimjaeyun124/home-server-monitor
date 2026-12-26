@@ -279,8 +279,15 @@ def prepare(name, spec, folder, log):
                     and data.get("name", "hsp-" + name + "_" + key) == "hsp-" + name + "_" + key,
                     "기존 외부 네트워크·볼륨은 연결할 수 없습니다.")
     frozen = folder / "frozen.json"
-    # 이미 해석된 환경 변수의 달러 기호가 다시 확장되지 않도록 한다.
-    write(frozen, json.dumps(model).replace("$", "$$").encode())
+
+    def save_model():
+        data = json.dumps(model)
+        # Compose config가 다시 읽을 수 있게 이스케이프한 값은 중복 변환하지 않는다.
+        if not GUEST_HOST or kind not in ("yaml", "compose"):
+            data = data.replace("$", "$$")
+        write(frozen, data.encode())
+
+    save_model()
     if build:
         run(compose(name, folder) + ["build", "--pull"], "Docker 이미지 빌드", log, 900,
             sensitive=bool(GUEST_HOST) and kind in ("yaml", "compose"))
@@ -288,7 +295,7 @@ def prepare(name, spec, folder, log):
     for svc, item in services.items():
         ids[svc] = run(["docker", "image", "inspect", item["image"], "--format", "{{.Id}}"], "빌드 결과 확인")
         item.pop("build", None)
-    write(frozen, json.dumps(model).replace("$", "$$").encode())
+    save_model()
     write(folder / "ids.json", ids)
     write(folder / "spec.json", spec)
 
