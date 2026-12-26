@@ -13,6 +13,9 @@ use crate::ssh::{
 #[path = "guest_page.rs"]
 mod guest_page;
 use guest_page::inside_allowed;
+#[path = "guest_list.rs"]
+mod guest_list;
+use guest_list::{GuestList, Order, StatusFilter};
 
 struct Selection {
     client: std::sync::Weak<Client>,
@@ -29,7 +32,7 @@ pub(super) struct Panel {
     search: Entity<Input>,
     vm_input: Entity<Input>,
     vm_error: Option<&'static str>,
-    filter: &'static str,
+    list: GuestList,
     selected: Option<Selection>,
     pending: Option<(Arc<Client>, Guest, Power)>,
     forget: bool,
@@ -37,7 +40,7 @@ pub(super) struct Panel {
 
 impl Panel {
     pub fn new(cx: &mut Context<Dashboard>) -> Self {
-        let search = Input::new(cx, "번호, 이름 또는 노드 검색", "", false);
+        let search = Input::new(cx, "번호, 이름, 노드, 태그 검색", "", false);
         cx.observe(&search, |this, _, cx| {
             this.pve.pending = None;
             cx.notify()
@@ -50,7 +53,7 @@ impl Panel {
             search,
             vm_input: Input::new(cx, "사용자@IPv4 또는 사용자@IPv4:포트", "", false),
             vm_error: None,
-            filter: "",
+            list: GuestList::default(),
             selected: None,
             pending: None,
             forget: false,
@@ -120,10 +123,10 @@ pub(super) fn memory(bytes: u64) -> String {
         format!("{mib:.0} MiB")
     }
 }
-fn metric(title: &'static str, value: String, wide: bool) -> Div {
+fn metric(title: &'static str, value: String) -> Div {
     col()
         .gap(px(3.))
-        .w(px(if wide { 143. } else { 85. }))
+        .w(px(82.))
         .child(label(title, 11., MUTED))
         .child(bold(value, 13.))
 }
@@ -267,19 +270,14 @@ impl Dashboard {
         view
     }
 
-    fn pve_list(&self, m: &Monitor, wide: bool, cx: &Context<Self>) -> Div {
+    fn pve_list(&self, m: &Monitor, cx: &Context<Self>) -> Div {
         let p = &m.pve;
         let (vm, lxc, running) = p.counts();
-        let query = self.pve.search.read(cx).text.trim().to_lowercase();
-        let items: Vec<_> = p
-            .items
-            .iter()
-            .filter(|i| {
-                let g = &i.guest;
-                (self.pve.filter.is_empty() || g.kind == self.pve.filter)
-                    && g.label().to_lowercase().contains(&query)
-            })
-            .collect();
+        let query = self.pve.search.read(cx).text.trim();
+        let list = &self.pve.list;
+        let items = list.select(&p.items, query);
+        let filtered =
+            !query.is_empty() || !list.kind.is_empty() || list.state != StatusFilter::All;
         let filters = [("", "전체"), ("qemu", "VM"), ("lxc", "LXC")];
         let mut body = card()
             .p(px(16.))
@@ -289,7 +287,11 @@ impl Dashboard {
                     .gap(px(10.))
                     .child(bold("가상 머신 및 컨테이너", 16.))
                     .child(label(
-                        format!("{}대 중 {running}대 실행 중", p.items.len()),
+                        if filtered {
+                            format!("{}대 표시  /  전체 {}대", items.len(), p.items.len())
+                        } else {
+                            format!("{}대 중 {running}대 실행 중", p.items.len())
+                        },
                         12.,
                         MUTED,
                     ))
@@ -306,25 +308,56 @@ impl Dashboard {
                             "lxc" => lxc,
                             _ => vm + lxc,
                         };
-                        button(title, title, self.pve.filter == kind)
+                        button(title, title, list.kind == kind)
                             .child(label(count.to_string(), 11., MUTED))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pve.filter = kind;
+                                this.pve.list.kind = kind;
                                 this.pve.pending = None;
                                 cx.notify();
                             }))
                     }))
-                    .child(div().ml_auto().w(px(228.)).child(self.pve.search.clone())),
+                    .when(filtered || list.order != Order::Id, |r| {
+                        r.child(button("pve-reset", "초기화", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.pve.list = GuestList::default();
+                                this.pve.pending = None;
+                                this.pve
+                                    .search
+                                    .update(cx, |input, c| input.set(String::new(), c));
+                                cx.notify();
+                            },
+                        )))
+                    })
+                    .child(div().ml_auto().w(px(210.)).child(self.pve.search.clone())),
+            )
+            .child(
+                row()
+                    .gap(px(4.))
+                    .children(StatusFilter::OPTIONS.into_iter().map(|(state, title)| {
+                        button(title, title, list.state == state).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.pve.list.state = state;
+                                this.pve.pending = None;
+                                cx.notify();
+                            },
+                        ))
+                    }))
+                    .child(div().ml_auto())
+                    .children(Order::OPTIONS.into_iter().map(|(order, title)| {
+                        button(title, title, list.order == order).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.pve.list.order = order;
+                                this.pve.pending = None;
+                                cx.notify();
+                            },
+                        ))
+                    })),
             );
         if items.is_empty() {
             let message = if p.updated.is_none() {
                 "아직 목록을 받지 못했습니다."
-            } else if !query.is_empty() {
-                "검색 결과가 없습니다."
-            } else if self.pve.filter == "qemu" {
-                "조회 가능한 VM이 없습니다."
-            } else if self.pve.filter == "lxc" {
-                "조회 가능한 LXC가 없습니다."
+            } else if filtered {
+                "조건에 맞는 게스트가 없습니다. 검색어나 필터를 변경하세요."
             } else {
                 "조회 가능한 게스트가 없습니다. VM.Audit 권한을 확인하세요."
             };
@@ -337,7 +370,13 @@ impl Dashboard {
             let selected = current_id == Some(id);
             let target = guest.clone();
             let running = guest.status == "running";
-            let color = if running { GREEN } else { MUTED };
+            let color = if item.lock.is_some() {
+                ORANGE
+            } else if running {
+                GREEN
+            } else {
+                MUTED
+            };
             let state = match guest.status.as_str() {
                 "running" => "실행 중",
                 "stopped" => "정지",
@@ -349,15 +388,15 @@ impl Dashboard {
             } else {
                 guest.name.clone()
             };
-            let usage = item
-                .mem
-                .filter(|_| running)
+            let usage = guest_list::ram(item)
                 .map(memory)
                 .unwrap_or_else(|| "—".into());
-            let cpu = item
-                .cpu
-                .filter(|_| running)
-                .map_or("—".into(), |v| format!("{:.1}%", v * 100.));
+            let cpu = guest_list::cpu(item).map_or("—".into(), |v| format!("{:.1}%", v * 100.));
+            let mut info = format!("{kind} {id}   ·   {}", guest.node);
+            if let Some(tags) = item.tags.as_deref().filter(|s| !s.is_empty()) {
+                info.push_str("   ·   ");
+                info.push_str(&tags.replace(';', " · "));
+            }
             body = body.child(
                 row()
                     .id(("pve-item", id))
@@ -383,21 +422,24 @@ impl Dashboard {
                             .min_w_0()
                             .gap(px(3.))
                             .child(bold(name, 14.).truncate())
-                            .child(label(
-                                format!("{kind} {id}   ·   {}", guest.node),
-                                12.,
-                                MUTED,
-                            )),
+                            .child(label(info, 12., MUTED).truncate()),
                     )
-                    .child(row().w(px(83.)).gap(px(6.)).child(dot(color)).child(label(
-                        state.to_string(),
-                        12.,
-                        color,
-                    )))
-                    .when(wide, |r| {
-                        r.child(metric("CPU", cpu, false))
-                            .child(metric("메모리", usage, false))
-                    })
+                    .child(
+                        col()
+                            .w(px(89.))
+                            .gap(px(2.))
+                            .child(
+                                row()
+                                    .gap(px(6.))
+                                    .child(dot(color))
+                                    .child(label(state.to_string(), 12., color).truncate()),
+                            )
+                            .when_some(item.lock.as_ref(), |c, lock| {
+                                c.child(label(format!("잠금 · {lock}"), 11., ORANGE).truncate())
+                            }),
+                    )
+                    .child(metric("CPU", cpu))
+                    .child(metric("메모리", usage))
                     .child(label(
                         if selected {
                             "선택됨  ›"
@@ -711,8 +753,7 @@ impl Dashboard {
                         .child(self.guest_access(m, item, cx))
                 };
             } else {
-                body =
-                    body.child(self.pve_list(m, w.viewport_size().width >= px(970.) || narrow, cx))
+                body = body.child(self.pve_list(m, cx))
             }
         }
         row()
