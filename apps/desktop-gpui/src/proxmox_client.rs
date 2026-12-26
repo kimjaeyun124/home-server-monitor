@@ -196,3 +196,134 @@ fn decode(mut response: ureq::http::Response<ureq::Body>) -> Result<Value> {
     let mut value: Value = serde_json::from_slice(&body).map_err(|_| INVALID)?;
     value.get_mut("data").map(Value::take).ok_or(INVALID)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+    fn sample(kind: &str, status: &str) -> Value {
+        json!({"vmid":202,"node":"pve","type":kind,"status":status,"name":"api","maxmem":4294967296u64,"mem":2048,"cpu":0.15})
+    }
+    fn rights() -> Value {
+        json!({"/vms":{"VM.Audit":1,"VM.PowerMgmt":1}})
+    }
+    #[test]
+    fn inventory_filters_templates_and_denies_ambiguous_targets() {
+        let vm = sample("qemu", "running");
+        let mut lxc = sample("lxc", "stopped");
+        lxc["vmid"] = json!(102);
+        let mut template = vm.clone();
+        template["template"] = json!(1);
+        let mut permissions = rights();
+        permissions["/vms/102"] = json!({"VM.Audit":1});
+        let list = inventory(json!([vm, lxc, template]), &permissions).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].guest.vmid, 102);
+        assert!(!Power::Start.allowed(&list[0]));
+        assert!(Power::Shutdown.allowed(&list[1]));
+        assert!(!Power::Start.allowed(&list[1]));
+        assert!(inventory(json!([vm, vm]), &permissions).is_err());
+        lxc["node"] = json!("../../pve");
+        assert!(inventory(json!([lxc]), &permissions).is_err());
+    }
+    fn simulate(expected: Vec<(String, Value)>) -> (Client, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = Client::new(&Profile::new(
+            "https://pve.test:8006",
+            "user@pve!check",
+            "00000000-0000-0000-0000-000000000001",
+        ))
+        .unwrap();
+        client.api.origin = format!("http://{}", listener.local_addr().unwrap());
+        let handle = thread::spawn(move || {
+            for (path, data) in expected {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(4)))
+                    .unwrap();
+                let mut req = Vec::new();
+                while !req.ends_with(b"\r\n\r\n") {
+                    let mut buf = [0; 2048];
+                    let n = socket.read(&mut buf).unwrap();
+                    assert!(n > 0);
+                    req.extend_from_slice(&buf[..n]);
+                }
+                let req = String::from_utf8(req).unwrap();
+                assert!(req.starts_with(&format!("{path} HTTP/")));
+                assert!(req.contains("PVEAPIToken=user@pve!check="));
+                let body = json!({"data":data}).to_string();
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+            }
+        });
+        (client, handle)
+    }
+    fn queries(g: Value, permissions: Value) -> Vec<(String, Value)> {
+        vec![
+            (
+                "GET /api2/json/cluster/resources?type=vm".into(),
+                json!([g]),
+            ),
+            ("GET /api2/json/access/permissions".into(), permissions),
+        ]
+    }
+    #[test]
+    fn sends_only_confirmed_guest_action_and_checks_task_outcome() {
+        for kind in ["lxc", "qemu"] {
+            for (action, op) in [
+                (Power::Start, "start"),
+                (Power::Shutdown, "shutdown"),
+                (Power::Reboot, "reboot"),
+            ] {
+                let g = sample(
+                    kind,
+                    if action == Power::Start {
+                        "stopped"
+                    } else {
+                        "running"
+                    },
+                );
+                let target = serde_json::from_value(g.clone()).unwrap();
+                let mut sequence = queries(g, rights());
+                sequence.push((
+                    format!("POST /api2/json/nodes/pve/{kind}/202/status/{op}"),
+                    json!("UPID:pve:123:"),
+                ));
+                let ok = kind == "qemu";
+                sequence.push((
+                    "GET /api2/json/nodes/pve/tasks/UPID%3Apve%3A123%3A/status".into(),
+                    json!({"status":"stopped","exitstatus":if ok{"OK"}else{"failed"}}),
+                ));
+                let (client, worker) = simulate(sequence);
+                let result = client.power(&target, action);
+                worker.join().unwrap();
+                assert_eq!(result.is_ok(), ok);
+                if !ok {
+                    assert!(result.unwrap_err().contains("이력"))
+                }
+            }
+        }
+    }
+    #[test]
+    fn changed_guest_lost_rights_and_locks_block_power() {
+        let g = sample("lxc", "running");
+        let target = serde_json::from_value(g.clone()).unwrap();
+        for key in ["node", "name", "status", "lock", "permission"] {
+            let mut changed = g.clone();
+            let mut grants = rights();
+            if key == "permission" {
+                grants = json!({});
+            } else {
+                changed[key] = json!("other");
+            }
+            let (client, worker) = simulate(queries(changed, grants));
+            let error = client.submit(&target, Power::Shutdown).unwrap_err();
+            worker.join().unwrap();
+            assert!(error.contains("바뀌었습니다"));
+        }
+    }
+}

@@ -90,3 +90,20 @@ pub fn save(profile: &Profile) -> Result<()> {
 pub fn forget() -> Result<()> {
     exchange(c"forget", &mut []).map(|_| ())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_partial_or_unrecognized_profiles() {
+        let profile = Profile::new("https://pve.test:8006", "user@pve!test", "placeholder");
+        let mut value = serde_json::to_value(profile).unwrap();
+        assert_eq!(
+            decode(&serde_json::to_vec(&value).unwrap()).unwrap().id,
+            "user@pve!test"
+        );
+        value["version"] = serde_json::json!(2);
+        assert!(decode(&serde_json::to_vec(&value).unwrap()).is_err());
+        assert!(decode(b"{").is_err());
+    }
+}
