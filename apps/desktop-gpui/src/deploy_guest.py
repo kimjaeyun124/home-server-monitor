@@ -13,6 +13,10 @@ def guest_start():
         if key.startswith(("DOCKER_", "COMPOSE_", "BUILDX_", "BUILDKIT_")):
             del os.environ[key]
     os.environ["DOCKER_CONTEXT"] = "default"
+    # pct exec에서는 사용자 세션의 실행 경로가 빠질 수 있다. 기존 사용자 버스만 이용한다.
+    runtime = Path("/run/user") / str(os.getuid())
+    if (runtime / "bus").is_socket() and runtime.stat().st_uid == os.getuid():
+        os.environ.setdefault("XDG_RUNTIME_DIR", str(runtime))
     if len(sys.argv) == 3 and sys.argv[1] == "--tick":
         handle(dict(op="tick", name=sys.argv[2]))
         return
@@ -78,6 +82,15 @@ def guest_owner(base, previous):
     require(re.fullmatch("[0-9a-f]{32}", owner)
             and (not previous or previous.get("owner") == owner), CONFLICT)
     return owner
+
+
+def guest_timer_check():
+    try:
+        run(["systemctl", "--user", "show", "--property=Version", "--value"],
+            "자동 배포 타이머 확인", timeout=10)
+    except Failure:
+        raise Failure("사용자 systemd에 연결할 수 없습니다. 자동 배포를 끄고 수동으로 배포하거나 "
+                      "게스트의 사용자 타이머 설정을 확인하세요.") from None
 
 
 def guest_model(model, spec, release):

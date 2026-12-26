@@ -436,6 +436,8 @@ def publish(req, prev, engine):
             if spec["kind"] == "yaml" and spec.get("yaml") is None:
                 spec["yaml"] = prev.get("yaml")
     validate(spec)
+    if GUEST_HOST and action != "tick" and (spec["auto"] or (prev and prev["auto"])):
+        guest_timer_check()
     if not old:
         existing = run(["docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=hsp-" + name],
                        "기존 프로젝트 확인")
