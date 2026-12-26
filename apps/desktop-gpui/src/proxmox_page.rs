@@ -527,10 +527,12 @@ impl Dashboard {
     pub(super) fn pve_dashboard(&self, m: &Monitor, w: &Window, cx: &Context<Self>) -> Div {
         let p = &m.pve;
         let settings = self.page == Page::Settings;
-        let current = self
-            .pve
-            .current(m)
-            .filter(|_| matches!(self.page, Page::Overview | Page::Storage | Page::Terminal));
+        let current = self.pve.current(m).filter(|_| {
+            matches!(
+                self.page,
+                Page::Overview | Page::Storage | Page::Terminal | Page::Docker
+            )
+        });
         let dns = self.page == Page::Dns;
         let colors = terminal_theme::colors(w, cx);
         let narrow = w.viewport_size().width < px(865.);
@@ -590,6 +592,8 @@ impl Dashboard {
                         .child(bold(
                             if settings {
                                 "설정"
+                            } else if current.is_some() && self.page == Page::Docker {
+                                "Docker"
                             } else if current.is_some() && self.page == Page::Terminal {
                                 "터미널"
                             } else if current.is_some() && self.page == Page::Storage {
@@ -626,7 +630,8 @@ impl Dashboard {
                             .when(!m.paused, |r| {
                                 r.child(button("pve-refresh", "새로고침", false).on_click(
                                     cx.listener(|this, _, _, cx| {
-                                        this.monitor.update(cx, |m, c| m.pve_refresh(c))
+                                        this.monitor.update(cx, |m, c| m.pve_refresh(c));
+                                        this.refresh_guest_tools(true, cx)
                                     }),
                                 ))
                             })
@@ -672,10 +677,16 @@ impl Dashboard {
             } else if let Some(item) = current {
                 body = if self.page == Page::Terminal {
                     body.child(self.guest_access(m, item, cx))
+                } else if self.page == Page::Docker {
+                    body.child(self.guest_access(m, item, cx))
+                        .when(self.pve.route(m).is_some(), |r| {
+                            r.child(self.guest_docker(m, w.viewport_size().width < px(1010.), cx))
+                        })
                 } else if self.page == Page::Storage {
                     body.child(self.guest_storage(item))
                         .when(self.pve.route(m).is_some(), |r| {
-                            r.child(self.storage_files(cx))
+                            r.child(self.guest_volumes(cx))
+                                .child(self.storage_files(cx))
                         })
                         .child(self.guest_access(m, item, cx))
                 } else {
@@ -702,6 +713,7 @@ impl Dashboard {
                 if e.keystroke.key == "escape" {
                     this.pve.pending = None;
                     this.pve.forget = false;
+                    this.guest_tools.cancel();
                     w.focus(&this.focus, cx);
                     cx.notify()
                 }

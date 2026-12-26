@@ -120,7 +120,10 @@ impl GuestRoute {
             .map(|v| v.to_string())
             .collect();
         let mode = if tty { "-tt" } else { "-T" };
-        let inside = format!(r#"test "$(hostname -s)" = '{name}' || exit 79; {command}"#);
+        // 셸 환경의 원격 Docker 컨텍스트가 다른 머신을 가리켜도 로컬 엔진만 사용한다.
+        let inside = format!(
+            r#"test "$(hostname -s)" = '{name}' || exit 79; unset DOCKER_HOST DOCKER_CONTEXT; export DOCKER_CONTEXT=default; {command}"#
+        );
         match (&self.vm, g.kind.as_str()) {
             (None, "lxc") => {
                 // 게스트 명령 전체가 pct exec의 인수다. 실패해도 노드 셸에서 뒷부분을 실행하지 않는다.

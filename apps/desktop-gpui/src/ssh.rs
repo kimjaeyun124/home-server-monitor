@@ -3,6 +3,8 @@
 pub mod files;
 #[path = "ssh_guest.rs"]
 pub mod guest;
+#[path = "guest_ops.rs"]
+pub mod ops;
 pub use guest::Destination;
 
 use async_channel::{Receiver, Sender};
@@ -202,10 +204,14 @@ pub fn inventory() -> Result<Vec<Container>> {
     inventory_on(&Destination::Ubuntu)
 }
 pub fn inventory_on(destination: &Destination) -> Result<Vec<Container>> {
+    parse_list(&run_query(destination, LIST)?)
+}
+
+const LIST: &str = r#"command -v docker >/dev/null 2>&1 || exit 78; timeout 12 docker ps -a --no-trunc --format '{{.ID}}|{{.Names}}|{{.State}}|{{.Image}}|{{json (.Label "com.docker.compose.project")}}'"#;
+fn run_query(destination: &Destination, command: &str) -> Result<Vec<u8>> {
     const LIMIT: u64 = 1024 * 1024;
-    let list = r#"command -v docker >/dev/null 2>&1 || exit 78; exec timeout 12 docker ps -a --no-trunc --format '{{.ID}}|{{.Names}}|{{.State}}|{{.Image}}|{{json (.Label "com.docker.compose.project")}}'"#;
     let mut child = Command::new(SSH)
-        .args(destination.args(false, list)?)
+        .args(destination.args(false, command)?)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -224,7 +230,7 @@ pub fn inventory_on(destination: &Destination) -> Result<Vec<Container>> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("Docker 목록 조회 시간이 초과되었습니다.");
+                return Err("SSH 작업 시간이 초과됐습니다. 재시도 전에 상태를 확인하세요.");
             }
         }
     };
@@ -233,11 +239,13 @@ pub fn inventory_on(destination: &Destination) -> Result<Vec<Container>> {
         return Err(INVALID);
     }
     match status.code() {
-        Some(0) => parse_list(&bytes),
+        Some(0) => Ok(bytes),
+        Some(76) => Err("파일시스템 정보를 읽을 수 없습니다. df와 timeout을 확인하세요."),
+        Some(77) => Err("컨테이너의 이름이나 상태가 바뀌었습니다. 다시 조회하세요."),
         Some(78) => Err("Docker 명령을 찾을 수 없습니다. 설치 여부와 실행 경로를 확인하세요."),
         Some(79) => Err("선택한 대상과 호스트 이름이 일치하지 않습니다."),
         Some(255) => Err(CONNECTION),
-        _ => Err("Docker 조회에 실패했습니다. 사용자 권한과 Docker 실행 상태를 확인하세요."),
+        _ => Err("Docker 요청을 확인할 수 없습니다. 권한과 실행 상태를 확인하세요."),
     }
 }
 

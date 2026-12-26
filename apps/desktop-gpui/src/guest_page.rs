@@ -221,6 +221,7 @@ impl Panel {
 impl Dashboard {
     pub(in crate::dashboard) fn reset_inside(&mut self, cx: &mut Context<Self>) {
         self.ssh = None;
+        self.guest_tools = Default::default();
         self.files = storage_files::State::new(cx);
     }
 
@@ -237,6 +238,7 @@ impl Dashboard {
             return;
         }
         self.navigate(page, cx);
+        self.refresh_guest_tools(true, cx);
         w.focus(&self.focus, cx);
     }
 
@@ -316,6 +318,7 @@ impl Dashboard {
         card.child(
             row().gap(px(8.)).children(
                 [
+                    (Page::Docker, "Docker"),
                     (Page::Terminal, "터미널 열기"),
                     (Page::Storage, "저장 공간"),
                 ]

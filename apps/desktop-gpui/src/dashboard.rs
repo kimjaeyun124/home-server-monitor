@@ -17,6 +17,8 @@ mod console;
 mod deployment_page;
 #[path = "dns_page.rs"]
 mod dns_page;
+#[path = "guest_tools.rs"]
+mod guest_tools;
 #[path = "live_docker.rs"]
 mod live_docker;
 #[path = "live_projects.rs"]
@@ -177,6 +179,7 @@ pub struct Dashboard {
     codex_open: bool,
     codex_return: Option<FocusHandle>,
     pve: proxmox_page::Panel,
+    guest_tools: guest_tools::Tools,
     cloud: dns_page::State,
     deployment: deployment_page::Selection,
     projects: live_projects::State,
@@ -215,6 +218,7 @@ impl Dashboard {
                 return;
             }
             if state.pve.active {
+                this.refresh_guest_tools(false, cx);
                 cx.notify();
                 return;
             }
@@ -261,6 +265,7 @@ impl Dashboard {
             focus,
             page: Page::Hosts,
             pve: proxmox_page::Panel::new(cx),
+            guest_tools: Default::default(),
             range: 60,
             chart: Chart::default(),
             selected: None,
@@ -298,6 +303,7 @@ impl Dashboard {
 
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
         self.pve.dismiss(cx);
+        self.guest_tools.cancel();
         self.projects.cancel_confirmation();
         self.codex_open = false;
         self.codex_return = None;
@@ -383,20 +389,27 @@ impl Dashboard {
         let model = self.monitor.read(cx);
         let host = model.lab.current();
         let live = model.live.as_ref();
-        let count = match live {
-            Some(session) => session
-                .latest
-                .as_ref()
-                .and_then(|s| s.docker())
-                .map(|d| d.total_containers),
-            None => host.docker.then_some(host.containers.len()),
+        let count = if is_pve {
+            self.guest_tools.count()
+        } else {
+            match live {
+                Some(session) => session
+                    .latest
+                    .as_ref()
+                    .and_then(|s| s.docker())
+                    .map(|d| d.total_containers),
+                None => host.docker.then_some(host.containers.len()),
+            }
         };
         let links = links.into_iter().filter(|(page, _, _)| {
             // 사이드바가 숨겨진 창에서만 상단 서버 카드를 메뉴로 대체한다.
             if is_pve {
                 return matches!(page, Page::Hosts | Page::Dns | Page::Settings)
                     || (self.pve.current(model).is_some()
-                        && matches!(page, Page::Overview | Page::Storage | Page::Terminal));
+                        && matches!(
+                            page,
+                            Page::Overview | Page::Storage | Page::Terminal | Page::Docker
+                        ));
             }
             if *page == Page::Hosts {
                 return narrow;
