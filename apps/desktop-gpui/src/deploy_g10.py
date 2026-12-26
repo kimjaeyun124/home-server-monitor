@@ -150,7 +150,10 @@ def projects():
         if not directory.is_dir() or not re.fullmatch(NAME, directory.name):
             continue
         config = active(directory)
-        history = [read(p) for p in sorted(directory.glob("*/event.json"), reverse=True)[:20]]
+        # 같은 초에 시작한 작업의 ID 뒷부분은 무작위다. 완료 기록이 교체된 순서로 표시한다.
+        events = sorted(directory.glob("*/event.json"), key=lambda p: p.stat().st_mtime_ns,
+                        reverse=True)
+        history = [read(p) for p in events[:20]]
         if not config and not history:
             continue
         runtime = guest_status(groups.get(directory.name, []), config) if GUEST_HOST else None
