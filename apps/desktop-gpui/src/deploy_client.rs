@@ -1,4 +1,4 @@
-//! 실제 G10의 프로젝트만 다룬다. 데모용 배포 데이터나 자격 증명은 전송하지 않는다.
+//! Ubuntu와 Proxmox 게스트에서 사용하는 프로젝트 요청과 응답. 데모 데이터는 전송하지 않는다.
 use crate::{ssh, ubuntu::Profile};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -61,6 +61,17 @@ pub struct Project {
     pub name: String,
     pub config: Option<Spec>,
     pub history: Vec<Event>,
+    pub runtime: Option<Runtime>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Runtime {
+    Running,
+    Partial,
+    Stopped,
+    Missing,
+    Conflict,
 }
 
 #[derive(Deserialize)]
@@ -109,6 +120,18 @@ pub enum Request {
         name: String,
         generation: String,
     },
+    Start {
+        name: String,
+        generation: String,
+    },
+    Stop {
+        name: String,
+        generation: String,
+    },
+    Redeploy {
+        name: String,
+        generation: String,
+    },
 }
 
 impl Request {
@@ -118,6 +141,9 @@ impl Request {
             Self::Update { name, .. } => (name, "업데이트"),
             Self::Rollback { name, .. } => (name, "롤백"),
             Self::Pause { name, .. } => (name, "자동 배포 중지"),
+            Self::Start { name, .. } => (name, "시작"),
+            Self::Stop { name, .. } => (name, "중지"),
+            Self::Redeploy { name, .. } => (name, "재배포"),
             _ => return None,
         })
     }
@@ -134,6 +160,12 @@ pub struct Response {
 }
 
 pub fn send(profile: &Profile, req: Request) -> Result<Response, &'static str> {
+    if matches!(
+        req,
+        Request::Start { .. } | Request::Stop { .. } | Request::Redeploy { .. }
+    ) {
+        return Err("게스트 전용 작업입니다. 배포 대상을 다시 선택하세요.");
+    }
     if Profile::load().as_ref() != Some(profile) {
         return Err("G10 등록 정보가 변경되었습니다. 다시 연결하세요.");
     }

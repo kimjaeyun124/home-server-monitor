@@ -639,6 +639,10 @@ impl Dashboard {
         let mut body = col()
             .id((scroll_area, self.page as usize))
             .overflow_y_scroll()
+            .when(
+                self.page == Page::Deployments && self.delivery.native(),
+                |v| v.track_scroll(&self.projects.scroll),
+            )
             .min_h_0()
             .flex_1()
             .gap(px(12.))
@@ -817,6 +821,7 @@ impl Dashboard {
                     this.pve.pending = None;
                     this.pve.cancel_snapshot();
                     this.dokploy.dismiss(cx);
+                    this.projects.cancel_confirmation();
                     this.pve.forget = false;
                     this.guest_tools.cancel();
                     w.focus(&this.focus, cx);

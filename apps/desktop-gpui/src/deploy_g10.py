@@ -1,4 +1,4 @@
-"""G10 SSH 배포 작업. 고정된 코드만 실행하고 요청과 비밀 값은 표준 입력으로 받는다."""
+"""SSH 배포 작업. 게스트 전용 검사와 호스트 이름은 앱이 실행할 코드에만 결합한다."""
 import datetime
 import fcntl
 import json
@@ -14,10 +14,11 @@ import sys
 import tempfile
 
 os.umask(0o077)
-ROOT = Path.home() / ".local/share/home-server-preview/deploy"
+GUEST_HOST = globals().get("GUEST_HOST")
+ROOT = Path.home() / ".local/share/home-server-preview" / ("guest-deploy" if GUEST_HOST else "deploy")
 PROJECTS = ROOT / "projects"
 EDGE = ROOT / "edge"
-ROUTER = "hsp-managed-caddy"
+ROUTER = "hsp-guest-caddy" if GUEST_HOST else "hsp-managed-caddy"
 NAME = r"[a-z][a-z0-9-]{0,35}"
 KEY = r"[A-Za-z_][A-Za-z0-9_]{0,127}"
 IMAGE = r"(?:[a-z0-9.-]+(?::[0-9]+)?/)?[a-z0-9][a-z0-9._/-]*(?::[\w.-]+)?(?:@sha256:[0-9a-f]{64})?"
@@ -82,7 +83,7 @@ def branches(repo, branch=None):
     if branch:
         args.append("refs/heads/" + branch)
     result = {}
-    for line in run(args, "GitHub 브랜치 조회 · 저장소 주소와 G10 접근 권한 확인", timeout=30).splitlines():
+    for line in run(args, "GitHub 브랜치 조회 · 저장소 주소와 서버 접근 권한 확인", timeout=30).splitlines():
         sha, ref = line.split("\t")
         if ref.startswith("refs/heads/") and re.fullmatch(r"[0-9a-f]{40,64}", sha):
             result[ref[11:]] = sha
@@ -142,20 +143,28 @@ def certificate(domain):
 
 def projects():
     entries = []
+    if GUEST_HOST:
+        run(["docker", "compose", "version"], "게스트 Docker Compose 설치 확인")
+        groups = guest_containers()
     for directory in sorted(PROJECTS.glob("*")):
         if not directory.is_dir() or not re.fullmatch(NAME, directory.name):
             continue
         config = active(directory)
-        history = [read(p) for p in sorted(directory.glob("*/event.json"), reverse=True)[:20]]
+        # 같은 초에 시작한 작업의 ID 뒷부분은 무작위다. 완료 기록이 교체된 순서로 표시한다.
+        events = sorted(directory.glob("*/event.json"), key=lambda p: p.stat().st_mtime_ns,
+                        reverse=True)
+        history = [read(p) for p in events[:20]]
         if not config and not history:
             continue
+        runtime = guest_status(groups.get(directory.name, []), config) if GUEST_HOST else None
         if config:
             # 앱에는 키 목록만 반환한다. 저장된 환경 변수 또는 Compose 원문은 반환하지 않는다.
-            config = {k: v for k, v in config.items() if k not in ("env", "yaml", "images")} | {
+            config = {k: config[k] for k in ("kind", "source", "branch", "file", "internal", "port",
+                      "domain", "https", "auto", "release", "generation", "commit") if k in config} | {
                 "env": dict.fromkeys(config["env"])}
             if config["https"]:
                 config["certificate"] = certificate(config["domain"])
-        entries.append(dict(name=directory.name, config=config, history=history))
+        entries.append(dict(name=directory.name, config=config, history=history, runtime=runtime))
     return entries
 
 
@@ -201,7 +210,8 @@ def prepare(name, spec, folder, log):
                 "빌드 전 브랜치가 바뀌었습니다. 다시 배포하세요.")
         spec["commit"] = sha
         file = (src / spec["file"]).resolve()
-        require(file.is_relative_to(src) and file.is_file(), "지정한 파일을 저장소에서 찾을 수 없습니다.")
+        require(not src.is_symlink() and file.is_relative_to(src.resolve()) and file.is_file(),
+                "지정한 파일을 저장소에서 찾을 수 없습니다.")
     else:
         src.mkdir()
     env_path = folder / "vars.env"
@@ -214,7 +224,8 @@ def prepare(name, spec, folder, log):
             write(file, spec["yaml"].encode())
         # 원본 .env 자동 로드와 셸 환경의 우선순위를 분리한다.
         model = json.loads(run(["docker", "compose", "-p", "hsp-" + name,
-            "--env-file", str(env_path), "-f", str(file), "config", "--format", "json"],
+            "--env-file", str(env_path), "-f", str(file), "config", "--format", "json"]
+            + (["--no-env-resolution"] if GUEST_HOST else []),
             "Compose 구성 확인", log, sensitive=True))
     else:
         app = {"environment": spec["env"], "restart": "unless-stopped"}
@@ -230,6 +241,8 @@ def prepare(name, spec, folder, log):
     require(services and len(services) <= 24, "서비스는 프로젝트당 1~24개까지 가능합니다.")
     require(not model.get("secrets") and not model.get("configs"),
             "호스트의 secrets 및 configs 파일을 사용하는 Compose는 지원하지 않습니다.")
+    if GUEST_HOST:
+        guest_model(model, spec, folder.name)
     if kind in ("compose", "yaml") and spec["domain"]:
         require(any(str(p.get("published")) == str(spec["port"]) and p.get("host_ip") == "127.0.0.1"
                     and p.get("protocol", "tcp") == "tcp"
@@ -248,8 +261,8 @@ def prepare(name, spec, folder, log):
         if item.get("build"):
             cfg = item["build"]
             context = Path(cfg["context"]).resolve()
-            require(context.is_relative_to(src) and
-                    (context / cfg.get("dockerfile", "Dockerfile")).resolve().is_relative_to(src)
+            require(context.is_relative_to(src.resolve()) and
+                    (context / cfg.get("dockerfile", "Dockerfile")).resolve().is_relative_to(src.resolve())
                     and not any(cfg.get(k) for k in ("additional_contexts", "ssh", "entitlements", "secrets")),
                     "빌드 경로는 저장소 내부만 지원합니다.")
             build = True
@@ -269,15 +282,23 @@ def prepare(name, spec, folder, log):
                     and data.get("name", "hsp-" + name + "_" + key) == "hsp-" + name + "_" + key,
                     "기존 외부 네트워크·볼륨은 연결할 수 없습니다.")
     frozen = folder / "frozen.json"
-    # 이미 해석된 환경 변수의 달러 기호가 다시 확장되지 않도록 한다.
-    write(frozen, json.dumps(model).replace("$", "$$").encode())
+
+    def save_model():
+        data = json.dumps(model)
+        # Compose config가 다시 읽을 수 있게 이스케이프한 값은 중복 변환하지 않는다.
+        if not GUEST_HOST or kind not in ("yaml", "compose"):
+            data = data.replace("$", "$$")
+        write(frozen, data.encode())
+
+    save_model()
     if build:
-        run(compose(name, folder) + ["build", "--pull"], "Docker 이미지 빌드", log, 900)
+        run(compose(name, folder) + ["build", "--pull"], "Docker 이미지 빌드", log, 900,
+            sensitive=bool(GUEST_HOST) and kind in ("yaml", "compose"))
     ids = {}
     for svc, item in services.items():
         ids[svc] = run(["docker", "image", "inspect", item["image"], "--format", "{{.Id}}"], "빌드 결과 확인")
         item.pop("build", None)
-    write(frozen, json.dumps(model).replace("$", "$$").encode())
+    save_model()
     write(folder / "ids.json", ids)
     write(folder / "spec.json", spec)
 
@@ -316,10 +337,11 @@ def apply_routes(data, log):
         return
     write(EDGE / "Caddyfile", data)
     if not state:
+        volume = "hsp-guest-caddy" if GUEST_HOST else "hsp-caddy"
         run(["docker", "run", "--name", ROUTER, "--label", "io.hsp.router=managed-v1",
              "--network", "host", "--restart", "unless-stopped", "-d",
-             "-v", str(EDGE) + ":/etc/caddy:ro", "-v", "hsp-caddy-data:/data",
-             "-v", "hsp-caddy-config:/config", "caddy:2-alpine"],
+             "-v", str(EDGE) + ":/etc/caddy:ro", "-v", volume + "-data:/data",
+             "-v", volume + "-config:/config", "caddy:2-alpine"],
             "Caddy 프록시 시작", log, 150)
     elif state != "running":
         run(["docker", "start", ROUTER], "Caddy 시작", log)
@@ -333,7 +355,7 @@ def apply_routes(data, log):
 
 
 def timer(name, enable, engine, log):
-    unit = "hsp-deploy-" + name
+    unit = ("hsp-guest-deploy-" if GUEST_HOST else "hsp-deploy-") + name
     units = Path.home() / ".config/systemd/user"
     timer_path = units / (unit + ".timer")
     service = units / (unit + ".service")
@@ -350,7 +372,7 @@ def timer(name, enable, engine, log):
     write(service, marker + (
         "[Unit]\nDescription=Home Server branch watcher\n[Service]\nType=oneshot\n"
         "UMask=0077\nTimeoutStartSec=1800\n"
-        "ExecStart=/usr/bin/python3 -I %h/.local/share/home-server-preview/deploy/projects/"
+        "ExecStart=/usr/bin/python3 -I %h/.local/share/home-server-preview/" + ROOT.name + "/projects/"
         + name + "/watch.py --tick " + name + "\n").encode())
     write(timer_path, marker + (
         "[Unit]\nDescription=Home Server branch poll\n[Timer]\n"
@@ -360,14 +382,17 @@ def timer(name, enable, engine, log):
     run(ctl + ["enable", "--now", unit + ".timer"], "브랜치 자동 배포 시작", log)
 
 
-def activate(name, folder, log):
+def activate(name, folder, log, force=False):
     ids = read(folder / "ids.json")
     for key, service in read(folder / "frozen.json")["services"].items():
         actual = run(["docker", "image", "inspect", service["image"], "--format", "{{.Id}}"],
                      "저장된 이미지 확인")
         require(actual == ids[key], "저장된 이미지가 변경되어 적용을 중단했습니다.")
-    run(compose(name, folder) + ["up", "-d", "--no-build", "--pull", "never",
-        "--remove-orphans", "--wait", "--wait-timeout", "75"], "컨테이너 교체 및 상태 확인", log, 150)
+    args = ["up", "-d", "--no-build", "--pull", "never", "--remove-orphans",
+            "--wait", "--wait-timeout", "75"]
+    if force:
+        args.append("--force-recreate")
+    run(compose(name, folder) + args, "컨테이너 교체 및 상태 확인", log, 150)
 
 
 def utc():
@@ -397,7 +422,9 @@ def publish(req, prev, engine):
         dest = req["target"]
         require(re.fullmatch(REV, dest), "잘못된 복원 대상입니다.")
         target = base / dest
-        require(read(target / "event.json")["status"] == "성공", "성공한 버전만 복원할 수 있습니다.")
+        saved = read(target / "event.json")
+        require(prev and dest != prev["release"] and saved["status"] == "성공"
+                and saved["release"] == dest, "이전의 성공한 배포 버전만 복원할 수 있습니다.")
         spec = read(target / "spec.json") | {"auto": False}
     elif action in ("update", "tick"):
         require(prev, "배포된 프로젝트가 없습니다.")
@@ -409,10 +436,19 @@ def publish(req, prev, engine):
             if spec["kind"] == "yaml" and spec.get("yaml") is None:
                 spec["yaml"] = prev.get("yaml")
     validate(spec)
+    if GUEST_HOST and action != "tick" and (spec["auto"] or (prev and prev["auto"])):
+        guest_timer_check()
     if not old:
         existing = run(["docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=hsp-" + name],
                        "기존 프로젝트 확인")
         require(not existing, "기존 Docker 프로젝트와 이름이 겹칩니다.")
+    if GUEST_HOST:
+        owner = guest_owner(base, prev)
+        if rollback:
+            require(spec.get("owner") == owner, CONFLICT)
+        spec["owner"] = owner
+        versions = {old.name} if old else set()
+        previous_status = guest_status(guest_guard(name, owner, versions), prev)
     rule_change = (spec["domain"] or (prev and prev["domain"])) and (
         not prev or any(spec[k] != prev[k] for k in ("domain", "https", "port")))
     if rule_change:
@@ -423,7 +459,7 @@ def publish(req, prev, engine):
                     with socket.socket() as probe:
                         probe.bind(("0.0.0.0", port))
                 except OSError:
-                    raise Failure("G10의 80·443 포트를 사용할 수 없습니다. 기존 프록시를 유지합니다.")
+                    raise Failure("서버의 80·443 포트를 사용할 수 없습니다. 기존 프록시를 유지합니다.")
     event = dict(id=rev, release=target.name, time=now.strftime("%Y-%m-%d %H:%M UTC"),
                  action={"rollback": "롤백", "tick": "자동 배포", "update": "업데이트"}.get(action, "배포"),
                  status="진행 중", version=spec["source"] or "Compose")
@@ -438,8 +474,12 @@ def publish(req, prev, engine):
         elif spec.get("images"):
             ref = next(iter(spec["images"].values()))
             event["version"] = ref["image"] + " · " + next(iter(read(target / "ids.json").values()))[7:19]
+        if GUEST_HOST:
+            guest_guard(name, owner, versions)
         swapped = True
         activate(name, target, log)
+        if GUEST_HOST:
+            require(guest_guard(name, owner, {target.name}), "배포한 컨테이너를 확인할 수 없습니다.")
         if rule_change:
             routed = True
             apply_routes(new_rules, log)
@@ -454,12 +494,16 @@ def publish(req, prev, engine):
         log.append(str(error) if isinstance(error, Failure) else "프로젝트 구성 또는 서버 실행 환경을 확인하세요.")
         if swapped:
             try:
+                if GUEST_HOST:
+                    guest_guard(name, owner, versions | {target.name})
                 if old:
                     activate(name, old, log)
+                    if GUEST_HOST and previous_status == "stopped":
+                        run(compose(name, old) + ["stop"], "이전 정지 상태 복구", log, 150)
                 else:
                     run(compose(name, folder) + ["down"], "첫 배포 정리", log, 120)
             except Exception:
-                log.append("컨테이너 복구 실패 · G10에서 상태를 확인하세요.")
+                log.append("컨테이너 복구 실패 · 서버에서 상태를 확인하세요.")
             if routed:
                 try:
                     apply_routes(old_rules, log)
@@ -517,7 +561,8 @@ def handle(req):
         info = active(base)
         require(info, "먼저 프로젝트를 배포하세요.")
         return dict(message=check(info))
-    require(action in ("publish", "update", "rollback", "tick", "pause"), "알 수 없는 작업입니다.")
+    require(action in ("publish", "update", "rollback", "tick", "pause")
+            or (GUEST_HOST and action in CONTROLS), "알 수 없는 작업입니다.")
     ROOT.mkdir(parents=True, mode=0o700, exist_ok=True)
     with (ROOT / "deploy.lock").open("a") as lock:
         try:
@@ -539,6 +584,8 @@ def handle(req):
         else:
             require(req["generation"] == (current["generation"] if current else ""),
                     "배포 상태가 바뀌었습니다. 프로젝트를 새로고침하세요.")
+        if GUEST_HOST and action in CONTROLS:
+            return guest_control(name, current, action)
         if action == "pause":
             require(current and current["auto"], "자동 배포가 꺼져 있습니다.")
             timer(name, False, None, [])
@@ -550,16 +597,19 @@ def handle(req):
 
 if __name__ == "__main__":
     try:
-        require(socket.gethostname() == "g10-server", "G10 호스트 이름이 일치하지 않습니다.")
-        if len(sys.argv) == 3 and sys.argv[1] == "--tick":
-            handle(dict(op="tick", name=sys.argv[2]))
+        if GUEST_HOST:
+            guest_start()
         else:
-            print(json.dumps(handle(json.load(sys.stdin)), ensure_ascii=False))
+            require(socket.gethostname() == "g10-server", "G10 호스트 이름이 일치하지 않습니다.")
+            if len(sys.argv) == 3 and sys.argv[1] == "--tick":
+                handle(dict(op="tick", name=sys.argv[2]))
+            else:
+                print(json.dumps(handle(json.load(sys.stdin)), ensure_ascii=False))
     except Failure as e:
         print(json.dumps({"error": str(e)}))
         if len(sys.argv) > 1:
             sys.exit(1)
     except Exception:
-        print(json.dumps({"error": "G10의 배포 설정, 파일 권한, Docker Compose 버전을 확인하세요."}))
+        print(json.dumps({"error": "서버의 배포 설정, 파일 권한, Docker Compose 버전을 확인하세요."}))
         if len(sys.argv) > 1:
             sys.exit(1)
