@@ -136,3 +136,75 @@ fn exchange(
         _ => Err(reply.err().unwrap_or(CONNECTION)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn python(code: &str) -> Command {
+        let mut child = Command::new("python3");
+        child.args(["-I", "-c", code]);
+        child
+    }
+
+    fn stop() -> Request {
+        Request::Stop {
+            name: "web".into(),
+            generation: "current".into(),
+        }
+    }
+
+    #[test]
+    fn guest_program_binds_host_and_ignores_shell_context() {
+        assert!(program("bad'input").is_err());
+        let session = Arc::new(());
+        let target = Arc::downgrade(&session);
+        let source = program("fixture.example").unwrap();
+        let script = format!(
+            "import socket,os\nos.environ['PATH']='/nonexistent'\nsocket.gethostname=lambda: 'fixture'\n{source}"
+        );
+        let mut cmd = python(&script);
+        // 빈 실행 경로로 실제 Docker를 실행할 수 없게 한다.
+        cmd.env("DOCKER_HOST", "tcp://example.invalid");
+        let response = exchange(&mut cmd, &target, &source, Request::List).unwrap();
+        assert!(response.error.contains("docker"));
+        let mut wrong = python(&script.replace("lambda: 'fixture'", "lambda: 'other'"));
+        assert!(exchange(&mut wrong, &target, &source, stop()).is_err());
+        drop(session);
+        assert_eq!(
+            exchange(&mut cmd, &target, &source, stop()).err(),
+            Some(CHANGED)
+        );
+    }
+
+    #[test]
+    fn only_confirmed_actions_receive_permission_and_lost_results_are_not_replayed() {
+        let session = Arc::new(());
+        let target = Arc::downgrade(&session);
+        let prompt = r#"import json
+print("HSM-DEPLOY/1", flush=True)
+request = json.loads(input())
+print("CONFIRM", flush=True)
+assert input() == "OK"
+assert request == dict(op="stop", name="web", generation="current")
+"#;
+        let mut ok = python(&format!("{prompt}print(json.dumps(dict(projects=[])))"));
+        assert!(
+            exchange(&mut ok, &target, "", stop())
+                .unwrap()
+                .projects
+                .unwrap()
+                .is_empty()
+        );
+        let mut interrupted = python(prompt);
+        assert_eq!(
+            exchange(&mut interrupted, &target, "", stop()).err(),
+            Some(UNKNOWN)
+        );
+        assert_eq!(
+            exchange(&mut interrupted, &target, "", Request::List).err(),
+            Some(INVALID)
+        );
+    }
+}
