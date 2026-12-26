@@ -7,10 +7,11 @@ use crate::{
         Guest,
         management::{Client, Item, Power},
     },
+    ssh::node,
 };
 use gpui::{App, Context, Entity};
 use std::{
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
@@ -24,6 +25,9 @@ pub struct State {
     pub error: Option<&'static str>,
     pub updated: Option<String>,
     next: Option<Instant>,
+    pub node: node::Overview,
+    node_session: Arc<()>,
+    node_request: Option<Weak<()>>,
 }
 
 impl State {
@@ -43,6 +47,60 @@ impl State {
             "미연결"
         }
     }
+    pub fn node_status(&self, paused: bool) -> &'static str {
+        if paused || self.error.is_some() || self.updated.is_none() {
+            self.status(paused)
+        } else if self.node.error.is_some() {
+            "SSH 조회 실패"
+        } else if self.node.latest.is_none() {
+            "측정 중"
+        } else {
+            "연결됨"
+        }
+    }
+
+    pub fn stop_node(&mut self) {
+        self.node = Default::default();
+        // 이미 전송한 조회는 완료될 때까지 자리를 유지하고, 그 결과만 무효화한다.
+        self.node_session = Arc::new(());
+    }
+
+    fn begin_node(&mut self) -> Option<Weak<()>> {
+        if self.node_request.is_some()
+            || !self.active
+            || self.error.is_some()
+            || self.updated.is_none()
+        {
+            return None;
+        }
+        let session = Arc::downgrade(&self.node_session);
+        self.node_request = Some(session.clone());
+        Some(session)
+    }
+
+    fn finish_node(&mut self, session: &Weak<()>, result: Result<node::Snapshot>) -> bool {
+        // 저장된 서버를 교체했다면 새 서버의 진행 중인 조회도 건드리지 않는다.
+        if !self
+            .node_request
+            .as_ref()
+            .is_some_and(|r| r.ptr_eq(session))
+        {
+            return false;
+        }
+        self.node_request = None;
+        if session.upgrade().is_none() {
+            return false;
+        }
+        match result {
+            Ok(sample) => self.node.accept(sample),
+            Err(error) => {
+                self.node = Default::default();
+                self.node.error = Some(error);
+            }
+        }
+        true
+    }
+
     pub fn counts(&self) -> (usize, usize, usize) {
         let vm = self.items.iter().filter(|x| x.guest.kind == "qemu").count();
         let running = self
@@ -72,7 +130,10 @@ impl State {
                 self.updated = Some(crate::ubuntu::clock(time::OffsetDateTime::now_utc()));
                 self.error = None;
             }
-            Err(e) => self.error = Some(e),
+            Err(e) => {
+                self.error = Some(e);
+                self.stop_node();
+            }
         }
     }
 }
@@ -127,6 +188,10 @@ pub fn restore(monitor: &Entity<Monitor>, cx: &mut App) {
 }
 impl Monitor {
     pub fn pve_tick(&mut self, cx: &mut Context<Self>) {
+        if self.pve.node.expired() {
+            self.pve.node = Default::default();
+            cx.notify();
+        }
         if self.pve.active
             && !self.paused
             && self.pve.busy.is_none()
@@ -147,9 +212,41 @@ impl Monitor {
             cx,
             "목록 갱신 중",
             move || client.list(),
-            |m, items, _| m.pve.accept(items),
+            |m, items, cx| m.pve_inventory(items, cx),
         );
     }
+
+    // 목록 조회 성공 주기에만 본체를 측정한다. 느린 SSH가 API 작업을 점유하지 않는다.
+    fn pve_inventory(&mut self, items: Result<Vec<Item>>, cx: &mut Context<Self>) {
+        self.pve.accept(items);
+        if self.paused {
+            return;
+        }
+        let Some(host) = self.pve.client.as_ref().map(|c| c.host.clone()) else {
+            return;
+        };
+        let Some(session) = self.pve.begin_node() else {
+            return;
+        };
+        let first = self.pve.node.latest.is_none() || self.pve.node.expired();
+        let guard = session.clone();
+        let work = cx.background_executor().spawn(async move {
+            if guard.upgrade().is_none() {
+                return Err("본체 조회를 중단했습니다.");
+            }
+            node::read(&host, first)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |m, cx| {
+                if m.pve.finish_node(&session, result) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn pve_save(&mut self, profile: keychain::Profile, cx: &mut Context<Self>) {
         if !self.pve.active || self.pve.busy.is_some() {
             return;
@@ -165,14 +262,14 @@ impl Monitor {
                 keychain::save(&profile)?;
                 Ok::<_, &'static str>((client, items))
             },
-            |m, result, _| match result {
+            |m, result, cx| match result {
                 Ok((client, items)) => {
                     m.pve = State {
                         active: true,
                         client: Some(Arc::new(client)),
                         ..Default::default()
                     };
-                    m.pve.accept(Ok(items));
+                    m.pve_inventory(Ok(items), cx);
                     m.pve.notice = Some("기본 서버로 저장했습니다.".into());
                 }
                 Err(e) => m.pve.notice = Some(format!("저장 실패 · {e}")),

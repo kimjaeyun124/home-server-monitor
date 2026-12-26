@@ -115,6 +115,13 @@ fn run_command(command: Command, cx: &mut App) {
             let monitor = cx.global::<Session>().monitor.clone();
             monitor.update(cx, |model, cx| {
                 model.paused = !model.paused;
+                if model.pve.active {
+                    if model.paused {
+                        model.pve.stop_node();
+                    } else {
+                        model.pve_refresh(cx);
+                    }
+                }
                 if model.paused
                     && let Some(live) = &mut model.live
                 {
