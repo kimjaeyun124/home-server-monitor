@@ -185,3 +185,113 @@ impl Destination {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{process::Command, sync::Arc};
+    fn fixture(kind: &str) -> (Arc<()>, GuestRoute, Item) {
+        let session = Arc::new(());
+        let item:Item=serde_json::from_value(serde_json::json!({"node":"pve","vmid":106,"name":"web.test","type":kind,"status":"running"})).unwrap();
+        let route = GuestRoute {
+            session: Arc::downgrade(&session),
+            guest: item.guest.clone(),
+            client: Weak::new(),
+            vm: None,
+        };
+        (session, route, item)
+    }
+    const JUMP: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+
+    #[test]
+    fn blocks_stale_guest_lease_and_changed_identity() {
+        let (owner, r, item) = fixture("lxc");
+        assert!(r.check(std::slice::from_ref(&item)).is_ok());
+        for field in ["status", "name", "node", "kind", "lock", "id"] {
+            let mut new = item.clone();
+            match field {
+                "status" => new.guest.status = "stopped".into(),
+                "name" => new.guest.name = "changed".into(),
+                "node" => new.guest.node = "pve2".into(),
+                "kind" => new.guest.kind = "qemu".into(),
+                "lock" => new.lock = Some("backup".into()),
+                _ => new.guest.vmid += 1,
+            }
+            assert!(r.check(&[new]).is_err());
+        }
+        drop(owner);
+        assert!(r.check(&[item]).is_err());
+    }
+
+    #[test]
+    fn vm_requires_both_keys_and_the_jump_host() {
+        let (_owner, mut vm, _) = fixture("qemu");
+        assert!(vm.args(JUMP, true, "id").is_err());
+        for bad in [
+            "a@localhost",
+            "-a@192.0.2.3",
+            "root@127.0.0.1",
+            "u@192.0.2.2:0",
+            "u@192.0.2.2;id",
+            "u\n@192.0.2.5",
+        ] {
+            assert!(Vm::parse(bad).is_err());
+        }
+        vm.vm = Some(Vm::parse("login@192.0.2.1").unwrap());
+        assert!(vm.args(JUMP, false, "id").is_err());
+        vm.vm = Some(Vm::parse("login@192.0.2.12:2200").unwrap());
+        let args = vm.args(JUMP, true, "id").unwrap();
+        let proxy = args
+            .iter()
+            .find(|a| a.starts_with("-oProxyCommand="))
+            .unwrap();
+        assert!(proxy.contains("-W %h:%p -- root@192.0.2.1"));
+        assert!(
+            proxy.contains("StrictHostKeyChecking=yes")
+                && args.contains(&"-oStrictHostKeyChecking=yes".into())
+        );
+        assert!(args.contains(&"login@192.0.2.12".into()) && args.contains(&"2200".into()));
+        assert!(args.last().unwrap().contains("= 'web' || exit 79"));
+        assert!(!args.join(" ").contains("pct exec"));
+        // -G는 연결 없이 OpenSSH가 해석한 설정만 출력한다.
+        let config = Command::new(SSH).arg("-G").args(&args).output().unwrap();
+        assert!(config.status.success());
+        let data = String::from_utf8(config.stdout).unwrap();
+        assert!(
+            data.contains("port 2200")
+                && data.contains("user login")
+                && data.contains("proxycommand /usr/bin/ssh")
+        );
+    }
+    #[test]
+    fn lxc_quotes_entire_payload_and_rejects_mismatched_host() {
+        let (_owner, mut r, _) = fixture("lxc");
+        let cmd = "printf '%s' 'guest only'";
+        let args = r.args(JUMP, false, cmd).unwrap();
+        assert!(args.contains(&"-T".into()) && args.contains(&"root@192.0.2.1".into()));
+        let script = args.last().unwrap();
+        assert!(script.contains("exec /usr/sbin/pct exec 106 -- /bin/sh -c"));
+        // 로컬 셸에서 노드 이름과 pct만 대체해 인수의 인용과 실패 시 동작을 확인한다.
+        for (node, guest, ok) in [
+            ("pve", "web", true),
+            ("pve", "else", false),
+            ("else", "web", false),
+        ] {
+            let mock = script
+                .replacen("$(hostname -s)", node, 1)
+                .replace(
+                    "exec /usr/sbin/pct exec 106 -- /bin/sh -c",
+                    "exec /bin/sh -c",
+                )
+                .replace("$(hostname -s)", guest);
+            let out = Command::new("/bin/sh")
+                .args(["-c", &mock])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.success(), ok);
+            assert_eq!(out.stdout, if ok { b"guest only".to_vec() } else { vec![] });
+        }
+        r.guest.name = "x';exit 0".into();
+        assert!(r.args(JUMP, true, cmd).is_err());
+    }
+}

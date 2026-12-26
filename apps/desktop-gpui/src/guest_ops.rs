@@ -137,3 +137,62 @@ pub fn storage(route: GuestRoute) -> Result<Vec<Volume>> {
         "LC_ALL=C timeout 8 df -Pk -l || exit 76",
     )?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn joins_stats_by_exact_id_and_keeps_missing_stats() {
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let data = format!(
+            "{a}|api|running|demo|null\n{b}|db|exited|demo|null\n\x1e{a}|2.0%|21MiB / 1GiB\n"
+        );
+        let docker = parse_docker(data.as_bytes()).unwrap();
+        assert_eq!(docker.items.len(), 2);
+        assert_eq!(docker.usage[&a], ("2.0%".to_string(), "21MiB".to_string()));
+        assert!(!docker.usage.contains_key(&b));
+        assert!(parse_docker(b"").is_err());
+    }
+    #[test]
+    fn docker_control_only_after_matching_identity_and_state() {
+        let id = "a".repeat(64);
+        let mut c = parse_list(format!("{id}|web|running").as_bytes())
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(Action::Start.command(&c).is_err());
+        for op in [Action::Stop, Action::Restart] {
+            let cmd = op.command(&c).unwrap();
+            for (name, state, allow) in [
+                ("web", "running", true),
+                ("db", "running", false),
+                ("web", "exited", false),
+            ] {
+                let script = format!(
+                    "timeout() {{ echo '{id}|{state}|/{name}'; }}; {}",
+                    cmd.replace("exec timeout 16 docker ", "echo ")
+                );
+                let out = std::process::Command::new("/bin/sh")
+                    .args(["-c", &script])
+                    .output()
+                    .unwrap();
+                assert_eq!(out.status.success(), allow);
+                assert_eq!(out.stdout.is_empty(), !allow);
+            }
+        }
+        c.state = "exited".into();
+        assert!(Action::Start.command(&c).is_ok());
+        assert!(Action::Restart.command(&c).is_err());
+        c.name = "api;id".into();
+        assert!(Action::Start.command(&c).is_err());
+    }
+    #[test]
+    fn reads_root_and_disks_in_kib_but_not_tmpfs() {
+        let list=volumes(b"Filesystem blocks used avail percent mount\nrootfs 8192 1024 7168 12% /\ntmpfs 1024 0 1024 0% /tmp\n/dev/vdb 256 4 252 2% /media/My Disk\n").unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[0].total, list[0].used), (8192 * 1024, 1024 * 1024));
+        assert_eq!(list[1].mount, "/media/My Disk");
+        assert!(volumes(b"fs\n/dev/a 0 1 1 1% /").is_err());
+    }
+}
