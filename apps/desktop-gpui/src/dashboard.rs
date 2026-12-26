@@ -17,6 +17,8 @@ mod console;
 mod deployment_page;
 #[path = "dns_page.rs"]
 mod dns_page;
+#[path = "dokploy_page.rs"]
+mod dokploy_page;
 #[path = "guest_tools.rs"]
 mod guest_tools;
 #[path = "live_docker.rs"]
@@ -182,6 +184,7 @@ pub struct Dashboard {
     codex_return: Option<FocusHandle>,
     pve: proxmox_page::Panel,
     guest_tools: guest_tools::Tools,
+    dokploy: dokploy_page::Panel,
     cloud: dns_page::State,
     deployment: deployment_page::Selection,
     projects: live_projects::State,
@@ -205,7 +208,11 @@ impl Dashboard {
                 this.reset_inside(cx);
                 if matches!(
                     this.page,
-                    Page::Terminal | Page::Docker | Page::Storage | Page::Overview
+                    Page::Terminal
+                        | Page::Docker
+                        | Page::Storage
+                        | Page::Overview
+                        | Page::Deployments
                 ) {
                     this.navigate(
                         if this.pve.current(model.read(cx)).is_some() {
@@ -221,6 +228,7 @@ impl Dashboard {
             }
             if state.pve.active {
                 this.refresh_finished_snapshot(cx);
+                this.follow_dokploy(cx);
                 this.refresh_guest_tools(false, cx);
                 cx.notify();
                 return;
@@ -269,6 +277,7 @@ impl Dashboard {
             page: Page::Hosts,
             pve: proxmox_page::Panel::new(cx),
             guest_tools: Default::default(),
+            dokploy: dokploy_page::Panel::new(cx),
             range: 60,
             chart: Chart::default(),
             selected: None,
@@ -306,6 +315,7 @@ impl Dashboard {
 
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
         self.pve.dismiss(cx);
+        self.dokploy.dismiss(cx);
         self.guest_tools.cancel();
         self.projects.cancel_confirmation();
         self.codex_open = false;
@@ -376,7 +386,11 @@ impl Dashboard {
                 if is_pve { "전체 개요" } else { "서버" },
                 "M3 4h18v6H3z M3 14h18v6H3z M6 7h1M6 17h1",
             ),
-            (Page::Deployments, "배포 관리", deployment_page::CLOUD),
+            (
+                Page::Deployments,
+                if is_pve { "Dokploy" } else { "배포 관리" },
+                deployment_page::CLOUD,
+            ),
             (Page::Docker, "Docker", BOX),
             (Page::Terminal, "터미널", "M4 5l7 7-7 7 M13 18h7"),
             (Page::Storage, "저장 공간", DRIVE),
@@ -419,7 +433,11 @@ impl Dashboard {
                     || (self.pve.current(model).is_some()
                         && matches!(
                             page,
-                            Page::Overview | Page::Storage | Page::Terminal | Page::Docker
+                            Page::Overview
+                                | Page::Storage
+                                | Page::Terminal
+                                | Page::Docker
+                                | Page::Deployments
                         ));
             }
             if *page == Page::Hosts {

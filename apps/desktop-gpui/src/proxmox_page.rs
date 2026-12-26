@@ -592,7 +592,7 @@ impl Dashboard {
         let current = self.pve.current(m).filter(|_| {
             matches!(
                 self.page,
-                Page::Overview | Page::Storage | Page::Terminal | Page::Docker
+                Page::Overview | Page::Storage | Page::Terminal | Page::Docker | Page::Deployments
             )
         });
         let dns = self.page == Page::Dns;
@@ -628,8 +628,13 @@ impl Dashboard {
                         .child(div().flex_1().min_h_0().child(space.clone())),
                 );
         }
+        let scroll_area = if self.page == Page::Deployments && self.dokploy.viewing_service() {
+            "dokploy-detail"
+        } else {
+            "pve-body"
+        };
         let mut body = col()
-            .id(("pve-body", self.page as usize))
+            .id((scroll_area, self.page as usize))
             .overflow_y_scroll()
             .min_h_0()
             .flex_1()
@@ -661,6 +666,8 @@ impl Dashboard {
                                 "전체 개요"
                             } else if settings {
                                 "설정"
+                            } else if current.is_some() && self.page == Page::Deployments {
+                                "Dokploy"
                             } else if current.is_some() && self.page == Page::Docker {
                                 "Docker"
                             } else if current.is_some() && self.page == Page::Terminal {
@@ -703,6 +710,9 @@ impl Dashboard {
                                 r.child(button("pve-refresh", "새로고침", false).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.monitor.update(cx, |m, c| m.pve_refresh(c));
+                                        if this.page == Page::Deployments {
+                                            this.reload_dokploy(cx);
+                                        }
                                         this.refresh_guest_tools(true, cx)
                                     }),
                                 ))
@@ -762,6 +772,12 @@ impl Dashboard {
             } else if let Some(item) = current {
                 body = if self.page == Page::Terminal {
                     body.child(self.guest_access(m, item, cx))
+                } else if self.page == Page::Deployments {
+                    if self.pve.route(m).is_some() {
+                        body.child(self.dokploy_page(&item.guest, cx))
+                    } else {
+                        body.child(self.guest_access(m, item, cx))
+                    }
                 } else if self.page == Page::Docker {
                     body.child(self.guest_access(m, item, cx))
                         .when(self.pve.route(m).is_some(), |r| {
@@ -797,6 +813,7 @@ impl Dashboard {
                 if e.keystroke.key == "escape" {
                     this.pve.pending = None;
                     this.pve.cancel_snapshot();
+                    this.dokploy.dismiss(cx);
                     this.pve.forget = false;
                     this.guest_tools.cancel();
                     w.focus(&this.focus, cx);
