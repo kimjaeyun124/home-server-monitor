@@ -218,6 +218,10 @@ fn decode(mut response: ureq::http::Response<ureq::Body>) -> Result<Value> {
 }
 
 #[cfg(test)]
+#[path = "guest_snapshot_tests.rs"]
+mod snapshot_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -226,7 +230,7 @@ mod tests {
         net::TcpListener,
         thread,
     };
-    fn sample(kind: &str, status: &str) -> Value {
+    pub(super) fn sample(kind: &str, status: &str) -> Value {
         json!({"vmid":202,"node":"pve","type":kind,"status":status,"name":"api","maxmem":4294967296u64,"mem":2048,"cpu":0.15})
     }
     fn rights() -> Value {
@@ -251,7 +255,13 @@ mod tests {
         lxc["node"] = json!("../../pve");
         assert!(inventory(json!([lxc]), &permissions).is_err());
     }
-    fn simulate(expected: Vec<(String, Value)>) -> (Client, thread::JoinHandle<()>) {
+    pub(super) fn simulate(expected: Vec<(String, Value)>) -> (Client, thread::JoinHandle<()>) {
+        simulate_with_form(expected, None)
+    }
+    pub(super) fn simulate_with_form(
+        expected: Vec<(String, Value)>,
+        form: Option<&'static str>,
+    ) -> (Client, thread::JoinHandle<()>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut client = Client::new(&Profile::new(
             "https://pve.test:8006",
@@ -268,7 +278,7 @@ mod tests {
                     .unwrap();
                 let mut req = Vec::new();
                 while !req.ends_with(b"\r\n\r\n") {
-                    let mut buf = [0; 2048];
+                    let mut buf = [0; 1];
                     let n = socket.read(&mut buf).unwrap();
                     assert!(n > 0);
                     req.extend_from_slice(&buf[..n]);
@@ -276,13 +286,23 @@ mod tests {
                 let req = String::from_utf8(req).unwrap();
                 assert!(req.starts_with(&format!("{path} HTTP/")));
                 assert!(req.contains("PVEAPIToken=user@pve!check="));
+                if path.starts_with("POST ")
+                    && let Some(form) = form
+                {
+                    let headers = req.to_ascii_lowercase();
+                    assert!(headers.contains("application/x-www-form-urlencoded"));
+                    assert!(headers.contains(&format!("content-length: {}\r\n", form.len())));
+                    let mut data = vec![0; form.len()];
+                    socket.read_exact(&mut data).unwrap();
+                    assert_eq!(data, form.as_bytes());
+                }
                 let body = json!({"data":data}).to_string();
                 write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
             }
         });
         (client, handle)
     }
-    fn queries(g: Value, permissions: Value) -> Vec<(String, Value)> {
+    pub(super) fn queries(g: Value, permissions: Value) -> Vec<(String, Value)> {
         vec![
             (
                 "GET /api2/json/cluster/resources?type=vm".into(),
