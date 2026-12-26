@@ -1,4 +1,6 @@
-//! Tunnel의 원본 서비스 선택 전용. 토큰은 DNS 창의 세션에 귀속되며 GET만 사용한다.
+//! Tunnel용 읽기 전용 클라이언트와 Proxmox 게스트의 공통 형식.
+#[path = "proxmox_client.rs"]
+pub mod management;
 use crate::lab::Result;
 use serde::Deserialize;
 use serde_json::Value;

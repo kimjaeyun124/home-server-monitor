@@ -9,6 +9,8 @@ mod dns;
 mod input;
 mod lab;
 mod monitor;
+mod proxmox;
+mod proxmox_keychain;
 mod proxmox_targets;
 mod shell;
 mod ssh;
@@ -346,6 +348,7 @@ fn main() {
         if auto_connect {
             connect_ubuntu(cx);
         }
+        proxmox::restore(&monitor, cx);
         let (sender, commands) = async_channel::unbounded();
         match StatusBar::new(sender) {
             Ok(mut bar) => {
@@ -400,7 +403,8 @@ fn main() {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 monitor.update(cx, |model, cx| {
-                    if model.live.is_none() && !model.paused {
+                    model.pve_tick(cx);
+                    if model.live.is_none() && !model.pve.active && !model.paused {
                         model.advance();
                         if let Some(body) = model.check_alerts() {
                             notify_resources(cx, model, body, false);

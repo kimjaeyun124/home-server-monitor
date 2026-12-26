@@ -190,7 +190,9 @@ impl Dashboard {
                 .gap(px(14.))
                 .pb(px(8.));
             if self.page == Page::Hosts {
-                body = body.child(self.live_hosts(live, m.paused, cx));
+                body = body
+                    .child(self.pve_entry(cx))
+                    .child(self.live_hosts(live, m.paused, cx));
             }
             if self.page == Page::Settings {
                 body = body.child(self.preferences(m, cx)).child(label(

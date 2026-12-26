@@ -23,6 +23,8 @@ mod live_docker;
 mod live_projects;
 #[path = "pages.rs"]
 mod pages;
+#[path = "proxmox_page.rs"]
+mod proxmox_page;
 #[path = "ssh_pane.rs"]
 mod ssh_pane;
 #[path = "ssh_workspace.rs"]
@@ -174,6 +176,7 @@ pub struct Dashboard {
     codex: Entity<codex_panel::Panel>,
     codex_open: bool,
     codex_return: Option<FocusHandle>,
+    pve: proxmox_page::Panel,
     cloud: dns_page::State,
     deployment: deployment_page::Selection,
     projects: live_projects::State,
@@ -192,6 +195,7 @@ impl Dashboard {
         .detach();
         cx.observe(&monitor, |this, model, cx| {
             let state = model.read(cx);
+            this.pve.check_pending(state);
             if let Some(live) = &state.live {
                 if state.paused
                     || this.pending_action.as_ref().is_some_and(|request| {
@@ -234,6 +238,7 @@ impl Dashboard {
             )),
             focus,
             page: Page::Hosts,
+            pve: proxmox_page::Panel::new(cx),
             range: 60,
             chart: Chart::default(),
             selected: None,
@@ -270,6 +275,7 @@ impl Dashboard {
     }
 
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.pve.dismiss(cx);
         self.projects.cancel_confirmation();
         self.codex_open = false;
         self.codex_return = None;
@@ -322,10 +328,11 @@ impl Dashboard {
     }
 
     fn navigation(&self, narrow: bool, colors: &'static Palette, cx: &Context<Self>) -> Div {
+        let is_pve = self.monitor.read(cx).pve.active;
         let links = [
             (
                 Page::Hosts,
-                "서버 관리",
+                if is_pve { "서버" } else { "서버 관리" },
                 "M12 3 2 8l10 5 10-5z M2 12l10 5 10-5 M2 16l10 5 10-5",
             ),
             (Page::Overview, "개요", PULSE),
@@ -364,6 +371,9 @@ impl Dashboard {
         };
         let links = links.into_iter().filter(|(page, _, _)| {
             // 사이드바가 숨겨진 창에서만 상단 서버 카드를 메뉴로 대체한다.
+            if is_pve {
+                return matches!(page, Page::Hosts | Page::Dns | Page::Settings);
+            }
             if *page == Page::Hosts {
                 return narrow;
             }
@@ -439,27 +449,43 @@ impl Dashboard {
         let model = self.monitor.read(cx);
         let h = model.lab.current();
         let live = model.live.as_ref();
-        let (name, kind, status, footer, detail) = match live {
-            Some(l) => (
-                "G10",
-                "Ubuntu Server",
-                l.status(model.paused),
-                "G10 · Ubuntu",
+        let (name, kind, status, footer, detail) = if model.pve.active {
+            (
+                model.pve.name(),
+                PVE,
+                model.pve.status(model.paused),
+                "Proxmox VE",
                 if model.paused {
                     "갱신 일시 정지"
-                } else if l.latest.is_some() {
+                } else if model.pve.updated.is_some() && model.pve.error.is_none() {
                     "5초마다 실시간 갱신"
                 } else {
-                    l.status(false)
+                    model.pve.status(false)
                 },
-            ),
-            None => (
-                h.name.as_str(),
-                h.kind,
-                "데모",
-                "로컬 미리보기",
-                "모의 데이터 사용 중",
-            ),
+            )
+        } else {
+            match live {
+                Some(l) => (
+                    "G10",
+                    "Ubuntu Server",
+                    l.status(model.paused),
+                    "G10 · Ubuntu",
+                    if model.paused {
+                        "갱신 일시 정지"
+                    } else if l.latest.is_some() {
+                        "5초마다 실시간 갱신"
+                    } else {
+                        l.status(false)
+                    },
+                ),
+                None => (
+                    h.name.as_str(),
+                    h.kind,
+                    "데모",
+                    "로컬 미리보기",
+                    "모의 데이터 사용 중",
+                ),
+            }
         };
         let dark = self.page == Page::Terminal && colors.dark;
         let muted = if dark { colors.muted } else { MUTED };
@@ -501,7 +527,14 @@ impl Dashboard {
                             .cursor_pointer()
                             .hover(|s| s.border_color(rgb(accent)))
                             .on_click(cx.listener(|this, _, w, cx| {
-                                this.navigate(Page::Hosts, cx);
+                                this.navigate(
+                                    if this.monitor.read(cx).pve.active {
+                                        Page::Settings
+                                    } else {
+                                        Page::Hosts
+                                    },
+                                    cx,
+                                );
                                 w.focus(&this.focus, cx);
                             }))
                             .p(px(12.))
@@ -509,17 +542,23 @@ impl Dashboard {
                             .child(
                                 row()
                                     .gap(px(7.))
-                                    .child(dot(
-                                        if live.is_some_and(|l| model.paused || l.error.is_some()) {
-                                            ORANGE
-                                        } else if live.is_some_and(|l| l.latest.is_none()) {
-                                            CPU
-                                        } else if dark {
-                                            colors.success
-                                        } else {
-                                            GREEN
-                                        },
-                                    ))
+                                    .child(dot(if model.pve.active {
+                                        match status {
+                                            "연결됨" => GREEN,
+                                            "연결 중" => CPU,
+                                            _ => ORANGE,
+                                        }
+                                    } else if live
+                                        .is_some_and(|l| model.paused || l.error.is_some())
+                                    {
+                                        ORANGE
+                                    } else if live.is_some_and(|l| l.latest.is_none()) {
+                                        CPU
+                                    } else if dark {
+                                        colors.success
+                                    } else {
+                                        GREEN
+                                    }))
                                     .child(title(name.to_string().into(), 15.).truncate().flex_1())
                                     .child(
                                         label(status, 11., accent)
@@ -1174,6 +1213,9 @@ impl Render for Dashboard {
 impl Dashboard {
     fn dashboard_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let m = self.monitor.read(cx);
+        if m.pve.active {
+            return self.pve_dashboard(m, window, cx);
+        }
         if let Some(live) = &m.live {
             return self.live_dashboard(m, live, window, cx);
         }
@@ -1354,6 +1396,7 @@ impl Dashboard {
                     .child(self.storage(m))
                     .child(self.docker(s, cx)),
                 Page::Hosts => scroll
+                    .child(self.pve_entry(cx))
                     .child(self.ubuntu_connection(cx))
                     .child(self.hosts(m, cx)),
                 Page::Proxmox => scroll.child(self.proxmox(m, cx)),

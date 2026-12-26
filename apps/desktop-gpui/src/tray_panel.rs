@@ -64,6 +64,9 @@ fn metrics_height(disks: usize, issues: usize) -> f32 {
 }
 
 fn panel_height(m: &Monitor) -> Pixels {
+    if m.pve.active {
+        return px(HEADER + CONNECTION_ROW + FOOTER);
+    }
     if let Some(live) = &m.live {
         let Some(snapshot) = &live.latest else {
             return px(HEADER + CONNECTION_ROW + FOOTER);
@@ -792,13 +795,18 @@ impl Render for TrayPanel {
                     if active { colors.orange } else { colors.muted },
                 ))
         };
-        let live = monitor.live.as_ref();
-        let name = if live.is_some() {
+        let pve = monitor.pve.active.then_some(&monitor.pve);
+        let live = monitor.live.as_ref().filter(|_| pve.is_none());
+        let name = if let Some(p) = pve {
+            p.name().to_string()
+        } else if live.is_some() {
             "G10".to_string()
         } else {
             host.name.clone()
         };
-        let detail = if live.is_some() {
+        let detail = if pve.is_some() {
+            "Proxmox VE".to_owned()
+        } else if live.is_some() {
             "Ubuntu Server".to_owned()
         } else {
             format!("{name} · {}", host.kind)
@@ -810,9 +818,14 @@ impl Render for TrayPanel {
             .id("host-name")
             .tooltip(move |_, cx| cx.new(|_| Hint(detail.clone().into())).into())
             .child(div().flex_shrink_0().size(px(7.)).rounded_full().bg(rgb(
-                if paused || live.is_some_and(|l| l.error.is_some()) {
+                if paused
+                    || pve.is_some_and(|p| p.error.is_some())
+                    || live.is_some_and(|l| l.error.is_some())
+                {
                     colors.orange
-                } else if live.is_some_and(|l| l.latest.is_none()) {
+                } else if pve.is_some_and(|p| p.updated.is_none())
+                    || live.is_some_and(|l| l.latest.is_none())
+                {
                     colors.blue
                 } else {
                     colors.green
@@ -826,8 +839,17 @@ impl Render for TrayPanel {
                     .child(name),
             )
             .child(
-                caption(if live.is_some() { "Ubuntu" } else { "데모" }, colors.muted)
-                    .flex_shrink_0(),
+                caption(
+                    if pve.is_some() {
+                        "Proxmox"
+                    } else if live.is_some() {
+                        "Ubuntu"
+                    } else {
+                        "데모"
+                    },
+                    colors.muted,
+                )
+                .flex_shrink_0(),
             );
         let refresh = if paused {
             tool("갱신 재개", Command::Pause, "M7 4v16l13-8z", true)
@@ -866,14 +888,19 @@ impl Render for TrayPanel {
             .child(title.mr(px(8.)))
             .child(
                 caption(
-                    if let Some(live) = live {
+                    if let Some(p) = pve {
+                        p.status(paused)
+                    } else if let Some(live) = live {
                         live.status(paused)
                     } else if paused {
                         "일시 정지됨"
                     } else {
                         "최근 1분"
                     },
-                    if paused || live.is_some_and(|l| l.error.is_some()) {
+                    if paused
+                        || pve.is_some_and(|p| p.error.is_some())
+                        || live.is_some_and(|l| l.error.is_some())
+                    {
                         colors.orange
                     } else {
                         colors.muted
@@ -915,7 +942,30 @@ impl Render for TrayPanel {
                     .flex_shrink_0()
                     .font_features(gpui::FontFeatures(vec![("tnum".into(), 1)].into()))
                     .map(|v| {
-                        if let Some(live) = live {
+                        if let Some(p) = pve {
+                            v.child(
+                                div()
+                                    .h(px(CONNECTION_ROW))
+                                    .flex()
+                                    .flex_col()
+                                    .justify_center()
+                                    .gap(px(5.))
+                                    .child(caption(
+                                        if p.updated.is_some() {
+                                            p.summary()
+                                        } else {
+                                            "서버에서 게스트 목록을 확인하세요.".into()
+                                        },
+                                        colors.text,
+                                    ))
+                                    .child(caption(
+                                        p.updated.as_ref().map_or("Proxmox VE".to_string(), |t| {
+                                            format!("마지막 조회 · {t}")
+                                        }),
+                                        colors.muted,
+                                    )),
+                            )
+                        } else if let Some(live) = live {
                             v.child(live_panel(live, monitor, colors))
                         } else {
                             v.child(metrics(monitor, colors))

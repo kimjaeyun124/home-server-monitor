@@ -228,6 +228,33 @@ impl StatusBar {
                 "갱신 일시 정지"
             });
         }
+        let pve = &monitor.pve;
+        if pve.active {
+            let status = pve.status(monitor.paused);
+            let name = pve.name();
+            let (vm, lxc, running) = pve.counts();
+            self.paused = monitor.paused;
+            self.next_title = 0;
+            self.last_title.clear();
+            self.server.set_text(format!("{name} · Proxmox VE"));
+            let summary = if pve.updated.is_some() && pve.error.is_none() && !monitor.paused {
+                format!("{running}/{} 실행", pve.items.len())
+            } else {
+                status.to_string()
+            };
+            self.tray.set_title(Some(format!("{name} · {summary}")));
+            self.cpu.set_text(format!("VM · {vm}대"));
+            self.memory.set_text(format!("LXC · {lxc}대"));
+            self.traffic.set_text(format!("실행 중 · {running}대"));
+            self.disks.set_text(format!("상태 · {status}"));
+            self.docker.set_text(format!(
+                "마지막 조회 · {}",
+                pve.updated.as_deref().unwrap_or("—")
+            ));
+            self.issue
+                .set_text(pve.error.unwrap_or("대시보드에서 게스트 관리"));
+            return;
+        }
         if let Some(live) = &monitor.live {
             self.paused = monitor.paused;
             self.next_title = 0;
