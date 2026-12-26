@@ -29,6 +29,8 @@ pub struct Item {
     pub uptime: Option<u64>,
     #[serde(default)]
     pub lock: Option<String>,
+    #[serde(default)]
+    pub tags: Option<String>,
     #[serde(skip)]
     pub power: bool,
 }

@@ -1,0 +1,145 @@
+//! 원본 인벤토리와 선택 상태를 유지하고 표시할 행만 필터링한다.
+use super::Item;
+use std::cmp::Ordering;
+
+#[derive(Copy, Clone, Default, PartialEq)]
+pub(super) enum StatusFilter {
+    #[default]
+    All,
+    Running,
+    Stopped,
+    Locked,
+}
+impl StatusFilter {
+    pub const OPTIONS: [(Self, &'static str); 4] = [
+        (Self::All, "모든 상태"),
+        (Self::Running, "실행 중"),
+        (Self::Stopped, "정지"),
+        (Self::Locked, "잠금"),
+    ];
+
+    fn matches(self, i: &Item) -> bool {
+        match self {
+            Self::All => true,
+            Self::Running => i.guest.status == "running",
+            Self::Stopped => i.guest.status == "stopped",
+            Self::Locked => i.lock.is_some(),
+        }
+    }
+}
+
+#[derive(Copy, Clone, Default, PartialEq)]
+pub(super) enum Order {
+    #[default]
+    Id,
+    Cpu,
+    Memory,
+}
+impl Order {
+    pub const OPTIONS: [(Self, &'static str); 3] = [
+        (Self::Id, "번호 ↑"),
+        (Self::Cpu, "CPU ↓"),
+        (Self::Memory, "메모리 ↓"),
+    ];
+}
+
+pub(super) fn cpu(i: &Item) -> Option<f64> {
+    i.cpu
+        .filter(|v| i.guest.status == "running" && v.is_finite() && *v >= 0.)
+}
+
+pub(super) fn ram(i: &Item) -> Option<u64> {
+    i.mem.filter(|_| i.guest.status == "running")
+}
+
+#[derive(Default)]
+pub(super) struct GuestList {
+    pub kind: &'static str,
+    pub state: StatusFilter,
+    pub order: Order,
+}
+
+impl GuestList {
+    pub fn select<'a>(&self, items: &'a [Item], query: &str) -> Vec<&'a Item> {
+        let query = query.trim().to_lowercase();
+        let mut shown: Vec<_> = items
+            .iter()
+            .filter(|i| {
+                (self.kind.is_empty() || i.guest.kind == self.kind)
+                    && self.state.matches(i)
+                    && (query.is_empty()
+                        || i.guest.label().to_lowercase().contains(&query)
+                        || i.tags
+                            .as_deref()
+                            .is_some_and(|tags| tags.to_lowercase().contains(&query)))
+            })
+            .collect();
+        // 실제 0과 미측정을 구분하고, 갱신 시 동률인 행이 뒤섞이지 않도록 한다.
+        shown.sort_unstable_by(|a, b| {
+            match self.order {
+                Order::Id => Ordering::Equal,
+                Order::Cpu => cpu(b).partial_cmp(&cpu(a)).unwrap_or(Ordering::Equal),
+                Order::Memory => ram(b).cmp(&ram(a)),
+            }
+            .then_with(|| a.guest.vmid.cmp(&b.guest.vmid))
+        });
+        shown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn inventory() -> Vec<Item> {
+        serde_json::from_value(json!([
+            {"node":"first","name":"cache","vmid":4,"type":"lxc","status":"running","tags":"prod;cache","cpu":0.6,"mem":300,"lock":"backup"},
+            {"node":"first","name":"db","vmid":2,"type":"qemu","status":"running","tags":"prod","cpu":0.6,"mem":500},
+            {"node":"other","name":"idle","vmid":3,"type":"qemu","status":"running","cpu":0.0,"mem":0},
+            {"node":"first","name":"db","vmid":1,"type":"lxc","status":"stopped","tags":"dev","cpu":1.0,"mem":700},
+            {"node":"other","name":"worker","vmid":5,"type":"lxc","status":"running"}
+        ])).unwrap()
+    }
+
+    fn ids(list: &GuestList, items: &[Item], query: &str) -> Vec<u32> {
+        list.select(items, query)
+            .iter()
+            .map(|i| i.guest.vmid)
+            .collect()
+    }
+
+    #[test]
+    fn combines_type_status_tag_and_node_with_an_empty_result() {
+        let mut list = GuestList::default();
+        let items = inventory();
+        assert_eq!(ids(&list, &items, ""), [1, 2, 3, 4, 5]);
+        assert_eq!(ids(&list, &items, " PROd "), [2, 4]);
+        list.kind = "lxc";
+        list.state = StatusFilter::Running;
+        assert_eq!(ids(&list, &items, "prod"), [4]);
+        list.state = StatusFilter::Locked;
+        assert_eq!(ids(&list, &items, "first"), [4]);
+        assert!(ids(&list, &items, "other").is_empty());
+        list.state = StatusFilter::Stopped;
+        assert_eq!(ids(&list, &items, "DB"), [1]);
+    }
+
+    #[test]
+    fn compares_only_current_measurements_and_keeps_guest_identity() {
+        let mut list = GuestList {
+            order: Order::Cpu,
+            ..Default::default()
+        };
+        let mut items = inventory();
+        let selected = items[0].guest.clone();
+        assert_eq!(ids(&list, &items, ""), [2, 4, 3, 1, 5]);
+        items[0].cpu = Some(0.8);
+        assert!(list.select(&items, "")[0].guest == selected);
+        items[0].cpu = Some(-1.);
+        assert_eq!(ids(&list, &items, ""), [2, 3, 1, 4, 5]);
+        list.order = Order::Memory;
+        assert_eq!(ids(&list, &items, ""), [2, 4, 3, 1, 5]);
+        assert!(items[0].guest == selected);
+    }
+}
