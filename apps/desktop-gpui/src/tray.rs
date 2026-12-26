@@ -356,6 +356,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn node_title_keeps_low_cpu_visible_and_distinguishes_absent_readings() {
+        let readings = Some([Some(0.6), Some(54.6), Some(7.3)]);
+        assert_eq!(
+            node_title("pve", "연결됨", readings),
+            "pve · 0.6% · 55° · 7.3%"
+        );
+        assert_eq!(
+            node_title("pve", "연결됨", Some([Some(0.), None, Some(25.)])),
+            "pve · 0.0% · — · 25.0%"
+        );
+        for state in ["일시 정지", "연결 실패", "측정 중", "SSH 조회 실패"] {
+            assert_eq!(node_title("pve", state, None), format!("pve · {state}"));
+        }
+    }
+
+    #[test]
     fn reset_clock_refreshes_immediately_without_changing_normal_intervals() {
         for interval in [1, 5, 10] {
             let settings = TitleSettings {

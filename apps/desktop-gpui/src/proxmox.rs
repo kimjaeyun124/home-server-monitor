@@ -328,3 +328,85 @@ impl Monitor {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn connected() -> State {
+        let mut p = State {
+            active: true,
+            ..Default::default()
+        };
+        p.accept(Ok(Vec::new()));
+        p
+    }
+
+    fn sample(temp: Option<f32>) -> node::Snapshot {
+        serde_json::from_value(json!({
+            "node":"pve", "uptime":120, "cores":4, "load":[1,2,1],
+            "ram":1024, "available":768, "swap":0, "swap_free":0, "temperature":temp,
+            "initial":{"at":1.0,"ticks":50,"idle":40,"network":{}},
+            "counters":{"at":2.0,"ticks":150,"idle":130,"network":{}},
+            "disks":[8000], "filesystems":[], "stores":[]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn dashboard_and_menu_share_measurements_and_clear_missing_sensors() {
+        let mut p = connected();
+        assert_eq!(p.node_status(false), "측정 중");
+        let first = p.begin_node().unwrap();
+        assert!(p.begin_node().is_none());
+        assert!(p.finish_node(&first, Ok(sample(Some(53.)))));
+        assert_eq!(p.node.metrics(), Some([Some(10.), Some(53.), Some(25.)]));
+        assert!(p.node.updated.is_some());
+        let second = p.begin_node().unwrap();
+        assert!(p.finish_node(&second, Ok(sample(None))));
+        assert_eq!(p.node.metrics(), Some([Some(10.), None, Some(25.)]));
+        assert_eq!(p.node.series.each_ref().map(|v| v.len()), [2, 0, 2]);
+    }
+
+    #[test]
+    fn pause_discards_pending_read_and_replacement_preserves_new_request() {
+        let mut p = connected();
+        let old = p.begin_node().unwrap();
+        p.stop_node();
+        assert_eq!(p.node_status(true), "일시 정지");
+        assert!(p.begin_node().is_none());
+        assert!(!p.finish_node(&old, Ok(sample(Some(81.)))));
+        assert!(p.node.metrics().is_none());
+        let previous = p.begin_node().unwrap();
+        p = connected();
+        let current = p.begin_node().unwrap();
+        assert!(!p.finish_node(&previous, Err("이전 서버")));
+        assert!(p.finish_node(&current, Ok(sample(Some(42.)))));
+        assert_eq!(p.node_status(false), "연결됨");
+    }
+
+    #[test]
+    fn ssh_failure_keeps_inventory_and_api_failure_invalidates_pending_measurement() {
+        let mut p = connected();
+        let first = p.begin_node().unwrap();
+        p.finish_node(&first, Ok(sample(Some(55.))));
+        let failed = p.begin_node().unwrap();
+        p.finish_node(&failed, Err("시간 초과"));
+        assert_eq!(p.node_status(false), "SSH 조회 실패");
+        assert_eq!(p.status(false), "연결됨");
+        assert!(p.node.metrics().is_none() && p.node.updated.is_none());
+        let pending = p.begin_node().unwrap();
+        p.accept(Err("연결 끊김"));
+        assert!(!p.finish_node(&pending, Ok(sample(Some(55.)))));
+        assert_eq!(p.node_status(false), "연결 실패");
+        assert!(p.begin_node().is_none());
+        p.accept(Ok(Vec::new()));
+        let recovered = p.begin_node().unwrap();
+        p.finish_node(&recovered, Ok(sample(Some(60.))));
+        assert_eq!(p.node.metrics(), Some([Some(10.), Some(60.), Some(25.)]));
+        p.active = false;
+        p.stop_node();
+        assert!(p.begin_node().is_none() && p.node.metrics().is_none());
+    }
+}
