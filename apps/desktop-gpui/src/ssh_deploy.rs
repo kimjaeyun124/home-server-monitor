@@ -1,0 +1,138 @@
+//! 게스트 SSH 연결이 확인될 때까지 배포 설정을 보내지 않는다. 작업 결과가 불명확하면 재시도하지 않는다.
+use super::{CONNECTION, Destination, Result, SSH, guest::GuestRoute};
+use crate::deploy_client::{Request, Response};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    process::{Command, Stdio},
+    sync::Weak,
+};
+
+const CHANGED: &str = "배포 대상이 변경됐습니다. 게스트를 다시 선택하세요.";
+const INVALID: &str = "게스트의 배포 응답을 확인할 수 없습니다.";
+const UNKNOWN: &str =
+    "실행 결과를 확인하지 못했습니다. 다시 실행하기 전에 배포 이력과 Docker 상태를 확인하세요.";
+
+fn program(host: &str) -> Result<String> {
+    // 호스트 이름은 GuestRoute에서도 검사한다. 타이머가 같은 대상을 검사하도록 실행 파일에 고정한다.
+    let expected = host.split('.').next().ok_or(CHANGED)?;
+    if expected.is_empty()
+        || expected.len() > 63
+        || !expected
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+    {
+        return Err(CHANGED);
+    }
+    Ok(format!(
+        "GUEST_HOST = \"{expected}\"\n{}\n{}",
+        include_str!("deploy_guest.py"),
+        include_str!("deploy_g10.py")
+    ))
+}
+
+pub fn send(route: GuestRoute, req: Request) -> Result<Response> {
+    let session = route.session.clone();
+    let source = program(&route.guest.name)?;
+    let script = source.replace('\'', "'\\''");
+    let limit = if req.change().is_some() { 1800 } else { 120 };
+    let cmd = format!("exec timeout {limit} python3 -I -c '{script}'");
+    let args = Destination::Guest(route).args(false, &cmd)?;
+    exchange(Command::new(SSH).args(args), &session, &source, req)
+}
+
+fn line(reader: &mut impl BufRead, limit: u64) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    reader
+        .take(limit + 1)
+        .read_until(b'\n', &mut out)
+        .map_err(|_| CONNECTION)?;
+    if out.is_empty() {
+        return Err(CONNECTION);
+    }
+    if out.len() as u64 > limit || out.last() != Some(&b'\n') {
+        return Err(INVALID);
+    }
+    Ok(out)
+}
+
+fn exchange(
+    command: &mut Command,
+    session: &Weak<()>,
+    source: &str,
+    req: Request,
+) -> Result<Response> {
+    let writing = req.change().is_some();
+    let mut payload = serde_json::to_value(&req).map_err(|_| INVALID)?;
+    if matches!(
+        req,
+        Request::Publish { .. } | Request::Update { .. } | Request::Rollback { .. }
+    ) {
+        payload["engine"] = source.into();
+    }
+    let mut data = serde_json::to_vec(&payload).map_err(|_| INVALID)?;
+    data.push(b'\n');
+    if data.len() > 1024 * 1024 {
+        return Err("요청 크기가 1 MiB를 초과했습니다. 배포 설정을 줄이세요.");
+    }
+    session.upgrade().ok_or(CHANGED)?;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| CONNECTION)?;
+    let mut committed = false;
+    let reply = (|| {
+        let mut input = child.stdin.take().ok_or(CONNECTION)?;
+        let mut output = BufReader::new(child.stdout.take().ok_or(CONNECTION)?);
+        if line(&mut output, 64)? != b"HSM-DEPLOY/1\n" {
+            return Err(INVALID);
+        }
+        session.upgrade().ok_or(CHANGED)?;
+        input.write_all(&data).map_err(|_| CONNECTION)?;
+        if writing {
+            if line(&mut output, 64)? != b"CONFIRM\n" {
+                return Err(INVALID);
+            }
+            session.upgrade().ok_or(CHANGED)?;
+            committed = true;
+            input.write_all(b"OK\n").map_err(|_| UNKNOWN)?;
+        }
+        drop(input);
+        let bytes = line(&mut output, 4 * 1024 * 1024)?;
+        let result: Response = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+        if !result.error.is_empty() {
+            return Ok(result);
+        }
+        match req {
+            Request::Branches { .. } if result.branches.is_some() => Ok(result),
+            Request::Log { .. } if !result.log.is_empty() => Ok(result),
+            Request::Check { .. } | Request::Inspect { .. } if !result.message.is_empty() => {
+                Ok(result)
+            }
+            _ if (writing || matches!(req, Request::List))
+                && result
+                    .projects
+                    .as_ref()
+                    .is_some_and(|p| p.iter().all(|v| v.runtime.is_some())) =>
+            {
+                Ok(result)
+            }
+            _ => Err(INVALID),
+        }
+    })();
+    if reply.is_err() && child.try_wait().ok().flatten().is_none() {
+        let _ = child.kill();
+    }
+    let code = child.wait().ok().and_then(|s| s.code());
+    if committed && (code != Some(0) || reply.is_err()) {
+        return Err(UNKNOWN);
+    }
+    match code {
+        Some(0) => reply,
+        Some(79) => Err("선택한 게스트와 호스트 이름이 일치하지 않습니다."),
+        Some(127) => Err("게스트에 Python 3와 timeout이 필요합니다."),
+        Some(124) => Err("게스트 배포 응답 시간이 초과됐습니다."),
+        _ => Err(reply.err().unwrap_or(CONNECTION)),
+    }
+}

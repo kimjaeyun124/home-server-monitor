@@ -1,4 +1,6 @@
 //! Ubuntu와 Proxmox 게스트의 OpenSSH 전송 계층. 파일 경로와 배포 설정은 표준 입력으로만 보낸다.
+#[path = "ssh_deploy.rs"]
+pub mod deploy;
 #[path = "dokploy.rs"]
 pub mod dokploy;
 #[path = "ssh_files.rs"]
