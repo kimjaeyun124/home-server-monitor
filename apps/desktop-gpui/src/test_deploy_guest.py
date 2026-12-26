@@ -150,6 +150,21 @@ class GuestDeploy(unittest.TestCase):
         self.assertEqual(len(rolled["history"]), 7)
         self.assertIn("완료", self.call(dict(op="log", name="web", target=first))["log"])
 
+    def test_missing_timer_blocks_before_service_replacement(self):
+        self.change("publish", spec=spec())
+        before = self.current()["generation"]
+
+        def no_timer(args, *rest, **kw):
+            if args[0] == "systemctl":
+                raise self.failure("missing bus")
+            return self.run_cmd(args, *rest, **kw)
+
+        with patch.dict(self.g, run=no_timer):
+            with self.assertRaisesRegex(self.failure, "systemd"):
+                self.change("publish", spec=spec("git") | {"auto": True})
+        self.assertEqual(self.current()["generation"], before)
+        self.assertEqual(len(self.actions), 1)
+
     def test_timer_reuses_host_guard_and_pauses_before_stop(self):
         self.change("publish", spec=spec("git") | {"auto": True})
         self.assertEqual((self.base / "watch.py").read_text(), source())
