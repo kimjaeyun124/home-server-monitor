@@ -121,6 +121,14 @@ class GuestDeploy(unittest.TestCase):
         self.assertEqual(result["history"][0]["status"], "실패")
         self.assertEqual(self.actions, [])
 
+    def test_history_orders_actions_by_write_time_even_in_the_same_second(self):
+        for idx, suffix in enumerate(["ffffffff", "aaaaaaaa"]):
+            path = self.base / ("20260101000000-" + suffix) / "event.json"
+            self.g["write"](path, {"action": ["중지", "시작"][idx]})
+            os.utime(path, (1700000000, 1700000000 + idx * 0.5))
+        history = self.call(dict(op="list"))["projects"][0]["history"]
+        self.assertEqual([item["action"] for item in history], ["시작", "중지"])
+
     def test_project_lifecycle_keeps_images_and_secrets_on_guest(self):
         project = self.change("publish", spec=spec())
         first = project["config"]["release"]
