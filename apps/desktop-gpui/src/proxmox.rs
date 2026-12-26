@@ -5,7 +5,7 @@ use crate::{
     proxmox_keychain as keychain,
     proxmox_targets::{
         Guest,
-        management::{Client, Item, Power},
+        management::{Client, Item, Power, snapshots::Create},
     },
     ssh::node,
 };
@@ -22,6 +22,7 @@ pub struct State {
     pub items: Vec<Item>,
     pub busy: Option<&'static str>,
     pub notice: Option<String>,
+    pub snapshot_job: Option<Guest>,
     pub error: Option<&'static str>,
     pub updated: Option<String>,
     next: Option<Instant>,
@@ -115,7 +116,10 @@ impl State {
         format!("VM {vm}대   ·   LXC {lxc}대   ·   실행 {running}대")
     }
     pub fn valid(&self, target: &Guest, power: Power) -> bool {
-        self.error.is_none()
+        self.snapshot_job
+            .as_ref()
+            .is_none_or(|g| g.vmid != target.vmid)
+            && self.error.is_none()
             && self.active
             && self
                 .items
@@ -248,7 +252,7 @@ impl Monitor {
     }
 
     pub fn pve_save(&mut self, profile: keychain::Profile, cx: &mut Context<Self>) {
-        if !self.pve.active || self.pve.busy.is_some() {
+        if !self.pve.active || self.pve.busy.is_some() || self.pve.snapshot_job.is_some() {
             return;
         }
         self.pve.notice = None;
@@ -277,7 +281,7 @@ impl Monitor {
         )
     }
     pub fn pve_forget(&mut self, cx: &mut Context<Self>) {
-        if !self.pve.active {
+        if !self.pve.active || self.pve.snapshot_job.is_some() {
             return;
         }
         task(
@@ -295,6 +299,48 @@ impl Monitor {
                 Err(e) => m.pve.notice = Some(e.into()),
             },
         );
+    }
+    // 백그라운드 확인이 길어져도 본체와 인벤토리를 계속 갱신한다.
+    pub fn pve_snapshot(
+        &mut self,
+        target: Guest,
+        create: Create,
+        selected: Weak<()>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.pve.client.clone() else {
+            return;
+        };
+        if !self.pve.active
+            || self.paused
+            || self.pve.error.is_some()
+            || self.pve.busy.is_some()
+            || self.pve.snapshot_job.is_some()
+            || !self
+                .pve
+                .items
+                .iter()
+                .any(|i| i.guest == target && i.snapshot_allowed())
+        {
+            return;
+        }
+        self.pve.snapshot_job = Some(target.clone());
+        self.pve.notice = None;
+        cx.notify();
+        let title = format!("{} · 스냅샷 {}", target.vmid, create.name);
+        let work = cx
+            .background_executor()
+            .spawn(async move { client.snapshot(&target, &create, &selected) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |m, cx| {
+                m.pve.snapshot_job = None;
+                m.pve.notice = Some(format!("{title} · {}", result.err().unwrap_or("생성 완료")));
+                m.pve_refresh(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
     pub fn pve_power(
         &mut self,

@@ -166,6 +166,7 @@ impl Dashboard {
                     )),
             )
             .child(self.pve_detail(m, item, cx))
+            .child(self.recovery_card(m, item, cx))
     }
 }
 
@@ -192,6 +193,9 @@ impl Panel {
         };
         let active = inside_allowed(m, &i.guest);
         let selected = self.selected.as_mut().unwrap();
+        selected
+            .recovery
+            .sync(m, i, selected.guest.status != i.guest.status);
         selected.guest.status.clone_from(&i.guest.status);
         if selected.enabled == active {
             return false;

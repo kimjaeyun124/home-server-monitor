@@ -220,6 +220,7 @@ impl Dashboard {
                 return;
             }
             if state.pve.active {
+                this.refresh_finished_snapshot(cx);
                 this.refresh_guest_tools(false, cx);
                 cx.notify();
                 return;
