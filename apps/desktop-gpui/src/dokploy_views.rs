@@ -1,0 +1,450 @@
+use super::*;
+use crate::{proxmox_targets::Guest, ssh::dokploy::Deployment};
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+
+fn control(id: impl Into<gpui::ElementId>, title: &'static str, active: bool) -> Stateful<Div> {
+    button(id, title, active)
+        .border_1()
+        .border_color(rgb(if active { 0xc7d9ff } else { LINE }))
+}
+
+fn status(value: &str, history: bool) -> Div {
+    let (name, color) = match value {
+        "done" if history => ("성공", GREEN),
+        "done" => ("배포 완료", GREEN),
+        "running" => ("배포 중", CPU),
+        "pending" | "queued" => ("대기열", CPU),
+        "error" => ("실패", ORANGE),
+        "cancelled" | "canceled" => ("취소", MUTED),
+        "idle" => ("대기", MUTED),
+        _ => ("확인 필요", MUTED),
+    };
+    row()
+        .gap(px(6.))
+        .child(dot(color))
+        .child(label(name, 12., color))
+}
+
+fn timestamp(raw: &str) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(raw, &Rfc3339).ok()
+}
+
+fn timing(item: &Deployment) -> String {
+    let Some(t) = timestamp(&item.created) else {
+        return "시각 정보 없음".into();
+    };
+    let t = t.to_offset(UtcOffset::from_hms(9, 0, 0).unwrap());
+    let mut text = format!(
+        "{:04}.{:02}.{:02}  {:02}:{:02}:{:02} KST",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second()
+    );
+    if let Some(start) = item.started.as_deref().and_then(timestamp)
+        && let Some(end) = item.finished.as_deref().and_then(timestamp)
+        && end >= start
+    {
+        let seconds = (end - start).whole_seconds();
+        text.push_str(&format!("   ·   {}분 {}초", seconds / 60, seconds % 60));
+    }
+    text
+}
+
+impl Dashboard {
+    pub(in crate::dashboard) fn dokploy_page(&self, g: &Guest, cx: &Context<Self>) -> Div {
+        let panel = &self.dokploy;
+        let data = &panel.data;
+        let mut body = col().gap(px(12.)).flex_shrink_0();
+        let mut heading = row()
+            .gap(px(8.))
+            .child(icon(deployment_page::CLOUD, CPU, 20.))
+            .child(bold(g.label(), 15.).truncate().min_w_0())
+            .child(div().ml_auto());
+        if let Some(session) = &panel.session {
+            heading = heading
+                .child(label(format!("SSH  ·  포트 {}", session.port), 12., MUTED))
+                .child(
+                    control("dk-disconnect", "연결 해제", false).on_click(cx.listener(
+                        |this, _, w, cx| {
+                            this.dokploy.disconnect(cx);
+                            w.focus(&this.focus, cx);
+                            cx.notify();
+                        },
+                    )),
+                );
+        }
+        let mut top = card().p(px(16.)).gap(px(12.)).child(heading);
+        if panel.session.is_none() {
+            let port = col()
+                .gap(px(4.))
+                .w(px(90.))
+                .child(label("포트", 12., MUTED))
+                .child(panel.port.clone());
+            let key = col()
+                .gap(px(4.))
+                .min_w_0()
+                .flex_1()
+                .child(label("Dokploy API 키", 12., MUTED))
+                .child(panel.key.clone());
+            let connect = control("dk-connect", "프로젝트 조회", true).on_click(cx.listener(
+                |this, _, w, cx| {
+                    w.focus(&this.focus, cx);
+                    this.connect_dokploy(cx);
+                },
+            ));
+            top = top
+                .child(bold("Dokploy 연결", 17.))
+                .child(label(
+                    "선택한 게스트의 SSH를 통해 내부 Dokploy에 연결합니다. Dokploy가 수신하는 포트를 확인하세요.",
+                    13., MUTED,
+                ))
+                .child(row().gap(px(10.)).items_end().child(port).child(key).child(connect))
+                .child(label(
+                    "키는 이 창에서만 사용합니다. 연결을 해제하거나 게스트를 바꾸면 다시 입력해야 합니다.",
+                    12., MUTED,
+                ));
+        }
+        if let Some(busy) = data.busy {
+            top = top.child(label(busy, 13., CPU));
+        }
+        if let Some(msg) = &data.notice {
+            top = top.child(label(msg.clone(), 13., INK));
+        }
+        if let Some(error) = data.error {
+            top = top.child(label(error, 13., ORANGE));
+        }
+        body = body.child(top);
+        if panel.session.is_none() || data.updated.is_none() {
+            return body;
+        }
+        if let Some(target) = &data.selected {
+            body.child(self.dokploy_service(g, target, cx))
+        } else {
+            body.child(self.dokploy_catalog(cx))
+        }
+    }
+
+    fn dokploy_catalog(&self, cx: &Context<Self>) -> Div {
+        let data = &self.dokploy.data;
+        let query = self.dokploy.search.read(cx).text.trim().to_lowercase();
+        let mut count = 0usize;
+        let mut results = col().gap(px(12.)).flex_shrink_0();
+        let mut shown = 0;
+        for p in &data.projects {
+            let project_match = p.name.to_lowercase().contains(&query);
+            let mut project = card()
+                .p(px(16.))
+                .gap(px(8.))
+                .child(bold(p.name.clone(), 15.).truncate());
+            let mut matched = false;
+            for e in &p.environments {
+                let env_match = project_match || e.name.to_lowercase().contains(&query);
+                let services: Vec<_> = e
+                    .services
+                    .iter()
+                    .filter(|s| {
+                        data.filter.is_none_or(|f| s.kind == f)
+                            && (env_match || s.name.to_lowercase().contains(&query))
+                    })
+                    .collect();
+                if services.is_empty()
+                    && (!e.services.is_empty() || !env_match || data.filter.is_some())
+                {
+                    continue;
+                }
+                matched = true;
+                project = project.child(
+                    row()
+                        .gap(px(8.))
+                        .pt(px(6.))
+                        .child(label(e.name.clone(), 13., MUTED).truncate())
+                        .child(label(format!("{}개", services.len()), 12., MUTED)),
+                );
+                if services.is_empty() {
+                    project = project.child(label(
+                        "이 환경에 조회할 앱 또는 Compose가 없습니다.",
+                        12.,
+                        MUTED,
+                    ));
+                }
+                for s in services {
+                    let target = Target::new(p, e, s);
+                    let mut r = row()
+                        .id(("dk-service", count))
+                        .h(px(46.))
+                        .px(px(10.))
+                        .gap(px(10.))
+                        .rounded(px(7.))
+                        .bg(rgb(0xf6f8fc))
+                        .child(label(s.kind.label(), 12., CPU).w(px(72.)))
+                        .child(bold(s.name.clone(), 14.).flex_1().min_w_0().truncate())
+                        .child(status(&s.status, false))
+                        .child(label("배포 이력  ›", 12., CPU).ml(px(16.)));
+                    if data.busy.is_none() {
+                        r = r
+                            .cursor_pointer()
+                            .hover(|r| r.bg(rgb(BLUE_BG)))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                w.focus(&this.focus, cx);
+                                this.request_dokploy(
+                                    Request::Read {
+                                        target: target.clone(),
+                                    },
+                                    cx,
+                                );
+                            }));
+                    }
+                    count += 1;
+                    project = project.child(r);
+                }
+            }
+            if p.environments.is_empty() && project_match && data.filter.is_none() {
+                matched = true;
+                project = project.child(label("조회 가능한 환경이 없습니다.", 12., MUTED));
+            }
+            if matched {
+                shown += 1;
+                results = results.child(project);
+            }
+        }
+        let kinds = [
+            (None, "전체"),
+            (Some(Kind::Application), "앱"),
+            (Some(Kind::Compose), "Compose"),
+        ];
+        let title = row()
+            .gap(px(8.))
+            .child(bold("프로젝트", 16.))
+            .child(label(
+                format!("{shown}개   ·   서비스 {count}개"),
+                12.,
+                MUTED,
+            ))
+            .when_some(data.updated.as_ref(), |r, v| {
+                r.child(label(format!("마지막 조회  {v}"), 12., MUTED).ml_auto())
+            });
+        let filters = row()
+            .gap(px(6.))
+            .children(kinds.into_iter().map(|(kind, title)| {
+                button(title, title, data.filter == kind).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.dokploy.data.filter = kind;
+                        cx.notify();
+                    },
+                ))
+            }))
+            .child(
+                div()
+                    .ml_auto()
+                    .w(px(255.))
+                    .child(self.dokploy.search.clone()),
+            );
+        col()
+            .gap(px(12.))
+            .child(card().p(px(16.)).gap(px(10.)).child(title).child(filters))
+            .child(results)
+            .when(shown == 0, |v| {
+                v.child(card().p(px(16.)).child(label(
+                    if data.projects.is_empty() {
+                        "이 키로 조회할 수 있는 프로젝트가 없습니다."
+                    } else {
+                        "조건에 맞는 프로젝트가 없습니다."
+                    },
+                    13.,
+                    MUTED,
+                )))
+            })
+    }
+
+    fn dokploy_service(&self, g: &Guest, target: &Target, cx: &Context<Self>) -> Div {
+        let data = &self.dokploy.data;
+        let mut head = row().gap(px(8.));
+        if data.busy.is_none() && data.pending.is_none() {
+            head = head.child(
+                control("dk-list", "‹ 프로젝트", false).on_click(cx.listener(|this, _, _, cx| {
+                    this.request_dokploy(Request::List, cx);
+                })),
+            );
+        }
+        let mut content = card().p(px(16.)).gap(px(12.)).child(
+            head.child(bold(target.label(), 14.).truncate().min_w_0())
+                .child(label(target.kind.label(), 12., CPU).ml_auto()),
+        );
+        let Some(detail) = &data.details else {
+            return content.child(label(
+                if data.error.is_some() {
+                    "새로고침하거나 프로젝트 목록에서 다시 선택하세요."
+                } else {
+                    "서비스 상태를 조회하고 있습니다."
+                },
+                12.,
+                MUTED,
+            ));
+        };
+        let rev = &detail.revision;
+        let mut actions = row()
+            .gap(px(8.))
+            .child(status(&rev.status, false))
+            .child(label(rev.app_name.clone(), 12., MUTED).min_w_0().truncate())
+            .child(div().ml_auto());
+        if !rev.local {
+            content = content.child(label(
+                "실행 또는 빌드 대상이 이 게스트로 확인되지 않아 조회만 가능합니다.",
+                12.,
+                ORANGE,
+            ));
+        } else if rev.in_progress || rev.status == "running" {
+            content = content.child(label(
+                "기존 배포가 끝나면 서비스 작업을 할 수 있습니다.",
+                12.,
+                MUTED,
+            ));
+        }
+        if let Some(op) = data.pending {
+            let warning = match op {
+                Operation::Start => "서비스가 시작되고 요청을 받을 수 있습니다.",
+                Operation::Stop => "서비스와 연결된 사용자의 접속이 끊길 수 있습니다.",
+                Operation::Redeploy => {
+                    "기존 배포 설정으로 다시 빌드합니다. 서비스가 일시 중단될 수 있습니다."
+                }
+            };
+            let confirmation = col()
+                .p(px(12.))
+                .gap(px(8.))
+                .bg(rgb(0xfff4e7))
+                .rounded(px(8.))
+                .child(bold(format!("{}  ·  {} 확인", g.label(), op.title()), 14.))
+                .child(label(
+                    format!(
+                        "{}  ·  {}  ·  {}",
+                        target.label(),
+                        target.kind.label(),
+                        rev.app_name
+                    ),
+                    13.,
+                    INK,
+                ))
+                .child(label(format!("서비스 ID   {}", target.id), 12., MUTED))
+                .child(label(warning, 12., ORANGE))
+                .child(
+                    row()
+                        .justify_end()
+                        .gap(px(6.))
+                        .child(control("dk-cancel", "취소", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.dokploy.data.pending = None;
+                                cx.notify();
+                            },
+                        )))
+                        .child(
+                            control("dk-confirm", "실행 확인", true).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    if let Some(req) = this.dokploy.data.confirmed() {
+                                        this.request_dokploy(req, cx);
+                                    }
+                                },
+                            )),
+                        ),
+                );
+            content = content.child(confirmation);
+        } else {
+            for op in [Operation::Start, Operation::Stop, Operation::Redeploy] {
+                if data.can_review(op) {
+                    let reviewed = target.clone();
+                    let version = rev.clone();
+                    actions = actions.child(
+                        control(op.title(), op.title(), op == Operation::Redeploy).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                let d = &mut this.dokploy.data;
+                                if d.selected.as_ref() == Some(&reviewed)
+                                    && d.details.as_ref().is_some_and(|v| v.revision == version)
+                                    && d.can_review(op)
+                                {
+                                    d.pending = Some(op);
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    );
+                }
+            }
+            content = content.child(actions);
+        }
+        content = content.child(
+            row()
+                .gap(px(9.))
+                .border_t_1()
+                .border_color(rgb(LINE))
+                .pt(px(12.))
+                .child(bold("배포 이력", 15.))
+                .child(label(
+                    format!(
+                        "최근 {}개  /  전체 {}개",
+                        detail.history.len(),
+                        detail.total
+                    ),
+                    12.,
+                    MUTED,
+                ))
+                .when_some(data.updated.as_ref(), |r, t| {
+                    r.child(label(format!("{t} 조회"), 12., MUTED).ml_auto())
+                }),
+        );
+        if detail.history.is_empty() {
+            return content.child(label("아직 배포 이력이 없습니다.", 13., MUTED));
+        }
+        for job in &detail.history {
+            let title = if job.title.is_empty() {
+                "제목 없음".to_owned()
+            } else {
+                job.title.clone()
+            };
+            content = content.child(
+                row()
+                    .py(px(5.))
+                    .gap(px(12.))
+                    .child(
+                        col()
+                            .gap(px(4.))
+                            .flex_1()
+                            .min_w_0()
+                            .child(bold(title, 13.).truncate())
+                            .child(
+                                label(format!("{}   ·   {}", timing(job), job.id), 12., MUTED)
+                                    .truncate(),
+                            ),
+                    )
+                    .child(status(&job.status, true)),
+            );
+        }
+        content
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn history_display_handles_day_boundaries_and_incomplete_durations() {
+        let mut item = Deployment {
+            id: "test".into(),
+            title: String::new(),
+            status: "done".into(),
+            created: "2026-02-03T21:56:00.010Z".into(),
+            started: Some("2026-02-03T21:56:08.001Z".into()),
+            finished: Some("2026-02-03T21:57:18.020Z".into()),
+        };
+        let stamp = timing(&item);
+        assert!(stamp.starts_with("2026.02.04  06:56:00 KST"));
+        assert!(stamp.ends_with("1분 10초"));
+        item.finished = Some(item.created.clone());
+        assert!(!timing(&item).contains("초"));
+        item.finished = None;
+        assert!(!timing(&item).contains("초"));
+        item.created.clear();
+        assert_eq!(timing(&item), "시각 정보 없음");
+    }
+}
