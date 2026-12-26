@@ -12,6 +12,8 @@ use crate::ssh::{
 
 #[path = "guest_page.rs"]
 mod guest_page;
+#[path = "guest_recovery.rs"]
+mod guest_recovery;
 use guest_page::inside_allowed;
 #[path = "guest_list.rs"]
 mod guest_list;
@@ -23,6 +25,7 @@ struct Selection {
     session: Arc<()>,
     vm: Option<Vm>,
     enabled: bool,
+    recovery: guest_recovery::Recovery,
 }
 
 pub(super) struct Panel {
@@ -101,6 +104,7 @@ impl Panel {
 
     pub fn dismiss(&mut self, cx: &mut gpui::App) {
         self.pending = None;
+        self.cancel_snapshot();
         self.forget = false;
         self.secret
             .update(cx, |input, c| input.set(String::new(), c));
@@ -200,7 +204,7 @@ impl Dashboard {
             .child(field("Proxmox 주소", &fields.address))
             .child(field("토큰 ID", &fields.id))
             .child(field("비밀 값", &fields.secret));
-        if p.busy.is_none() {
+        if p.busy.is_none() && p.snapshot_job.is_none() {
             view = view.child(
                 row()
                     .gap(px(8.))
@@ -475,6 +479,7 @@ impl Dashboard {
                                 session: Arc::new(()),
                                 vm: None,
                                 enabled,
+                                recovery: guest_recovery::Recovery::new(cx),
                             });
                         }
                         this.navigate(Page::Overview, cx);
@@ -488,6 +493,16 @@ impl Dashboard {
         let p = &m.pve;
         let guest = &item.guest;
         let body = card().p(px(16.)).gap(px(13.));
+        if p.snapshot_job
+            .as_ref()
+            .is_some_and(|g| g.vmid == guest.vmid)
+        {
+            return body.child(label(
+                "스냅샷 작업 중에는 전원 관리가 잠깐 중지됩니다.",
+                12.,
+                MUTED,
+            ));
+        }
         if let Some(lock) = &item.lock {
             return body.child(label(format!("작업 중 · {lock}"), 12., ORANGE));
         }
@@ -559,6 +574,7 @@ impl Dashboard {
                 actions = actions.child(
                     button(power.title(), power.title(), power == Power::Start).on_click(
                         cx.listener(move |this, _, _, cx| {
+                            this.pve.cancel_snapshot();
                             this.pve.pending = Some((session.clone(), target.clone(), power));
                             cx.notify();
                         }),
@@ -696,6 +712,16 @@ impl Dashboard {
             if let Some(busy) = p.busy.filter(|s| *s != "목록 갱신 중") {
                 body = body.child(label(busy, 13., CPU))
             }
+            if let Some(guest) = &p.snapshot_job {
+                body = body.child(
+                    label(
+                        format!("{} · 스냅샷 생성 결과 확인 중", guest.label()),
+                        13.,
+                        CPU,
+                    )
+                    .truncate(),
+                )
+            }
             if let Some(error) = p.error {
                 body = body.child(label(error, 13., ORANGE))
             }
@@ -717,7 +743,7 @@ impl Dashboard {
                                 14.,
                             ))
                             .child(label("현재 창에서 전환", 12., MUTED))
-                            .when(p.busy.is_none(), |r| {
+                            .when(p.busy.is_none() && p.snapshot_job.is_none(), |r| {
                                 r.child(button("back-ubuntu", "전환", false).ml_auto().on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.monitor.update(cx, |m, c| {
@@ -770,6 +796,7 @@ impl Dashboard {
                 }
                 if e.keystroke.key == "escape" {
                     this.pve.pending = None;
+                    this.pve.cancel_snapshot();
                     this.pve.forget = false;
                     this.guest_tools.cancel();
                     w.focus(&this.focus, cx);
