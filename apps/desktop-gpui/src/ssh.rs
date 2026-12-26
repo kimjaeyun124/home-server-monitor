@@ -318,7 +318,7 @@ impl Transport {
         let mut remote = target.command()?;
         if matches!(endpoint, Destination::Guest(_)) && matches!(target, Target::Host) {
             // 최소 설치 게스트는 LANG에 지정된 로케일이 없을 수 있다. 이 셸에서만 지원되는 UTF-8을 쓴다.
-            let locale = r#"if [ "$(locale charmap 2>/dev/null)" != UTF-8 ] && [ "$(LC_ALL=C.UTF-8 locale charmap 2>/dev/null)" = UTF-8 ]; then export LC_ALL=C.UTF-8; fi"#;
+            let locale = r#"if [ "$(locale charmap 2>/dev/null)" != UTF-8 ] && [ "$(LC_ALL=C.UTF-8 locale charmap 2>/dev/null)" = UTF-8 ]; then export LANG=C.UTF-8 LC_ALL=C.UTF-8; fi"#;
             remote = format!("{locale}; {remote}");
         }
         command.args(endpoint.args(true, &remote)?);
