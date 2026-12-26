@@ -3,6 +3,8 @@
 pub mod files;
 #[path = "ssh_guest.rs"]
 pub mod guest;
+#[path = "node_metrics.rs"]
+pub mod node;
 #[path = "guest_ops.rs"]
 pub mod ops;
 pub use guest::Destination;
@@ -209,9 +211,16 @@ pub fn inventory_on(destination: &Destination) -> Result<Vec<Container>> {
 
 const LIST: &str = r#"command -v docker >/dev/null 2>&1 || exit 78; timeout 12 docker ps -a --no-trunc --format '{{.ID}}|{{.Names}}|{{.State}}|{{.Image}}|{{json (.Label "com.docker.compose.project")}}'"#;
 fn run_query(destination: &Destination, command: &str) -> Result<Vec<u8>> {
+    query_args(
+        destination.args(false, command)?,
+        "Docker 요청을 확인할 수 없습니다. 권한과 실행 상태를 확인하세요.",
+    )
+}
+
+fn query_args(args: Vec<String>, failure: &'static str) -> Result<Vec<u8>> {
     const LIMIT: u64 = 1024 * 1024;
     let mut child = Command::new(SSH)
-        .args(destination.args(false, command)?)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -245,7 +254,7 @@ fn run_query(destination: &Destination, command: &str) -> Result<Vec<u8>> {
         Some(78) => Err("Docker 명령을 찾을 수 없습니다. 설치 여부와 실행 경로를 확인하세요."),
         Some(79) => Err("선택한 대상과 호스트 이름이 일치하지 않습니다."),
         Some(255) => Err(CONNECTION),
-        _ => Err("Docker 요청을 확인할 수 없습니다. 권한과 실행 상태를 확인하세요."),
+        _ => Err(failure),
     }
 }
 
