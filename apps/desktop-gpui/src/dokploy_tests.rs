@@ -115,6 +115,9 @@ fn run(req: Request, steps: Vec<Step>, deselect: bool) -> Result<Reply> {
             }
             Err(e) => panic!("모의 HTTP 수신 실패 {e}"),
         };
+        // macOS에서는 수신한 연결도 리스너의 비차단 모드를 상속할 수 있다.
+        // 요청이 분할되어 도착해도 헤더와 본문은 아래 제한 시간까지 기다린다.
+        socket.set_nonblocking(false).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(4)))
             .unwrap();
