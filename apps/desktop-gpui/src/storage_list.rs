@@ -1,4 +1,4 @@
-//! G10 저장 공간에서만 사용하는 파일 목록과 전송 확인 화면.
+//! 저장 공간에서 사용하는 파일 목록과 전송 확인 화면.
 use super::*;
 use time::{OffsetDateTime, UtcOffset};
 
@@ -48,14 +48,19 @@ fn modified(seconds: i64) -> String {
 impl Dashboard {
     pub(in crate::dashboard) fn storage_files(&self, cx: &Context<Self>) -> Div {
         let f = &self.files;
-        let ready = self.file_connection(cx).is_some();
+        let connection = self.file_connection(cx);
+        let name = connection
+            .as_ref()
+            .map(|c| c.destination.label())
+            .unwrap_or_else(|| "서버".into());
+        let ready = connection.is_some();
         let idle = f.busy.is_none();
         let normal = matches!(f.mode, Mode::Browse);
         let mut header = row()
             .gap(px(7.))
             .child(icon(FOLDER, CPU, 18.))
             .child(bold("파일 관리", 15.))
-            .child(label("G10", 12., MUTED))
+            .child(label(name, 12., MUTED))
             .child(div().flex_1());
         if let Some(busy) = f.busy {
             header = header.child(label(busy, 12., CPU));
@@ -112,7 +117,7 @@ impl Dashboard {
             }));
         if !ready {
             panel = panel.child(label(
-                "파일을 관리하려면 G10 연결과 실시간 갱신을 확인하세요.",
+                "파일을 관리하려면 서버 연결과 실시간 갱신을 확인하세요.",
                 12.,
                 ORANGE,
             ));
@@ -134,13 +139,13 @@ impl Dashboard {
         if matches!(f.mode, Mode::Open) {
             return panel.child(
                 col().p(px(16.)).rounded(px(9.)).bg(rgb(0xf6f8fc)).gap(px(9.))
-                    .child(bold("G10에서 관리할 폴더 열기", 14.))
+                    .child(bold("관리할 폴더 열기", 14.))
                     .child(label("기존 폴더의 경로를 입력하세요. 이 폴더 안에서 파일을 올리고 정리할 수 있습니다.", 12., MUTED))
                     .child(row().gap(px(8.))
                         .child(div().flex_1().min_w_0().child(f.root.clone()))
                         .when(idle && f.listing.is_some(), |r| r.child(cancel()))
                         .when(idle && ready, |r| r.child(submit("폴더 열기"))))
-                    .child(label("~는 G10 SSH 계정의 홈 폴더입니다. 폴더 선택은 현재 창에서만 유지됩니다.", 11.5, MUTED)));
+                    .child(label("~는 접속한 계정의 홈 폴더입니다. 폴더 선택은 현재 창에서만 유지됩니다.", 11.5, MUTED)));
         }
         let Some(list) = &f.listing else { return panel };
         let folder = &list.folder;

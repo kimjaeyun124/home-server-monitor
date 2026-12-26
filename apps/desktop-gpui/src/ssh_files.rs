@@ -1,5 +1,5 @@
-//! G10 파일 작업은 대화형 셸과 분리한다. 경로는 JSON으로, 본문은 크기만큼 순차 전송한다.
-use super::{CHECK, CONNECTION, HOST, OPTIONS, SSH};
+//! 파일 작업은 대화형 셸과 분리한다. 경로는 JSON으로, 본문은 크기만큼 순차 전송한다.
+use super::{CONNECTION, Destination, SSH};
 use crate::ubuntu::Profile;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -14,7 +14,7 @@ use std::{
     },
 };
 
-const CHANGED: &str = "G10 연결이 바뀌었습니다. 폴더를 다시 여세요.";
+const CHANGED: &str = "서버 연결이 바뀌었습니다. 폴더를 다시 여세요.";
 const VERIFY: &str = "작업 결과를 확인하지 못했습니다. 다시 시도하기 전에 목록을 새로고침하세요.";
 const LOCAL: &str = "Mac 원본을 읽을 수 없거나 선택 후 변경되었습니다. 파일을 다시 선택하세요.";
 
@@ -180,7 +180,8 @@ struct Reply {
 
 #[derive(Clone)]
 pub struct Connection {
-    pub profile: Profile,
+    pub profile: Option<Profile>,
+    pub destination: Destination,
     pub session: Weak<()>,
     pub owner: Weak<()>,
 }
@@ -191,7 +192,12 @@ impl Connection {
     }
 
     fn check(&self) -> Result<(), String> {
-        if !self.active() || Profile::load().as_ref() != Some(&self.profile) {
+        let valid = match (&self.destination, &self.profile) {
+            (Destination::Ubuntu, Some(profile)) => Profile::load().as_ref() == Some(profile),
+            (Destination::Guest(route), None) => route.session.ptr_eq(&self.session),
+            _ => false,
+        };
+        if !self.active() || !valid {
             return Err(CHANGED.into());
         }
         Ok(())
@@ -211,12 +217,13 @@ impl Connection {
         } else {
             45
         };
+        let args = self.destination.args(
+            false,
+            &format!("exec timeout {timeout} python3 -I -c '{script}'"),
+        )?;
+        self.check()?;
         let mut child = Command::new(SSH)
-            .args(OPTIONS)
-            .args(["-T", "--", HOST])
-            .arg(format!(
-                "{CHECK}exec timeout {timeout} python3 -I -c '{script}'"
-            ))
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -253,11 +260,11 @@ impl Connection {
         }
         match child.wait().map_err(|_| VERIFY)?.code() {
             Some(0) => {}
-            Some(79) => return Err("G10 호스트 이름이 일치하지 않습니다.".into()),
+            Some(79) => return Err("선택한 호스트 이름이 일치하지 않습니다.".into()),
             Some(124) => {
                 return Err("파일 작업 시간이 초과되었습니다. 목록을 새로고침하세요.".into());
             }
-            Some(127) => return Err("G10에 Python 3와 timeout 명령이 필요합니다.".into()),
+            Some(127) => return Err("대상에 Python 3와 timeout 명령이 필요합니다.".into()),
             Some(255) => return Err(CONNECTION.into()),
             _ => return Err(VERIFY.into()),
         }

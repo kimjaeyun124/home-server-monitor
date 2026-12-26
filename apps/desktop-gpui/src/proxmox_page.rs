@@ -674,6 +674,9 @@ impl Dashboard {
                     body.child(self.guest_access(m, item, cx))
                 } else if self.page == Page::Storage {
                     body.child(self.guest_storage(item))
+                        .when(self.pve.route(m).is_some(), |r| {
+                            r.child(self.storage_files(cx))
+                        })
                         .child(self.guest_access(m, item, cx))
                 } else {
                     body.child(self.guest_overview(m, item, cx))
