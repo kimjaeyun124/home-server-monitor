@@ -1,4 +1,4 @@
-//! 파일 목록과 업로드 대기열은 이 창과 현재 G10 세션에만 속한다.
+//! 파일 목록과 업로드 대기열은 이 창과 현재 서버 세션에만 속한다.
 use super::*;
 use crate::ssh::files::{Connection, Entry, Folder, Kind, Listing, LocalFile, Request, valid_name};
 use gpui::{ExternalPaths, PathPromptOptions};
@@ -119,13 +119,23 @@ impl State {
 impl Dashboard {
     fn file_connection(&self, cx: &Context<Self>) -> Option<Connection> {
         let m = self.monitor.read(cx);
+        if m.pve.active {
+            let route = self.pve.route(m)?;
+            return Some(Connection {
+                profile: None,
+                session: route.session.clone(),
+                destination: crate::ssh::Destination::Guest(route),
+                owner: Arc::downgrade(&self.files.owner),
+            });
+        }
         let live = m.live.as_ref()?;
         if m.paused || live.error.is_some() || live.latest.as_ref()?.system.hostname != "g10-server"
         {
             return None;
         }
         Some(Connection {
-            profile: cx.global::<crate::Session>().ubuntu.clone()?,
+            profile: Some(cx.global::<crate::Session>().ubuntu.clone()?),
+            destination: crate::ssh::Destination::Ubuntu,
             session: Arc::downgrade(&live.session),
             owner: Arc::downgrade(&self.files.owner),
         })
@@ -136,7 +146,7 @@ impl Dashboard {
             return;
         }
         let Some(connection) = self.file_connection(cx) else {
-            self.files.error = "G10 연결과 갱신 상태를 확인하세요.".into();
+            self.files.error = "서버 연결과 갱신 상태를 확인하세요.".into();
             cx.notify();
             return;
         };
@@ -167,7 +177,13 @@ impl Dashboard {
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |this, cx| {
-                if session.upgrade().is_none() {
+                if session.upgrade().is_none()
+                    || this
+                        .files
+                        .session
+                        .as_ref()
+                        .is_none_or(|active| !active.ptr_eq(&session))
+                {
                     return;
                 }
                 let files = &mut this.files;
@@ -296,7 +312,7 @@ impl Dashboard {
                 let root = files.root.read(cx).text.clone();
                 if !(root == "~" || root.starts_with("~/") || root.starts_with('/')) {
                     self.files.error =
-                        "G10의 기존 폴더를 ~/ 또는 /로 시작하는 경로로 입력하세요.".into();
+                        "서버의 기존 폴더를 ~/ 또는 /로 시작하는 경로로 입력하세요.".into();
                     return;
                 }
                 Request::Open { root }
@@ -364,7 +380,13 @@ impl Dashboard {
         cx.spawn(async move |view, cx| {
             let result = paths.await;
             let _ = view.update(cx, |this, cx| {
-                if session.upgrade().is_none() {
+                if session.upgrade().is_none()
+                    || this
+                        .files
+                        .session
+                        .as_ref()
+                        .is_none_or(|active| !active.ptr_eq(&session))
+                {
                     return;
                 }
                 this.files.busy = None;
@@ -404,7 +426,13 @@ impl Dashboard {
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |this, cx| {
-                if session.upgrade().is_none() {
+                if session.upgrade().is_none()
+                    || this
+                        .files
+                        .session
+                        .as_ref()
+                        .is_none_or(|active| !active.ptr_eq(&session))
+                {
                     return;
                 }
                 this.files.busy = None;

@@ -1,4 +1,4 @@
-"""G10에서 SSH 요청 한 건을 처리한다. 서버에 스크립트나 설정을 설치하지 않는다."""
+"""선택한 서버에서 SSH 요청 한 건을 처리한다. 서버에 스크립트나 설정을 설치하지 않는다."""
 import ctypes
 import errno
 import json
@@ -49,7 +49,7 @@ def root_path(path):
     require(path.startswith("/") or path == "~" or path.startswith("~/"),
             "절대 경로나 ~/로 시작하는 기존 폴더를 지정하세요.")
     path = os.path.expanduser(path)
-    require(path.startswith("/"), "G10의 홈 폴더를 찾을 수 없습니다.")
+    require(path.startswith("/"), "서버의 홈 폴더를 찾을 수 없습니다.")
     return "/" + "/".join(p for p in path.split("/") if p)
 
 
@@ -176,7 +176,7 @@ except FileExistsError:
 except FileNotFoundError:
     reply = {"error": "파일이나 폴더를 찾지 못했습니다. 경로를 확인하세요."}
 except PermissionError:
-    reply = {"error": "G10 SSH 계정에 이 작업을 수행할 권한이 없습니다."}
+    reply = {"error": "접속한 계정에 이 작업을 수행할 권한이 없습니다."}
 except OSError as exc:
     reply = {"error": {
         errno.ENOSPC: "저장 공간이 부족합니다.",
@@ -186,7 +186,7 @@ except OSError as exc:
         errno.ELOOP: "심볼릭 링크를 따라갈 수 없습니다.",
         errno.ENOTDIR: "실제 폴더 경로를 지정하세요. 심볼릭 링크는 열 수 없습니다.",
         errno.EINVAL: "이 경로나 파일시스템에서는 안전하게 이동할 수 없습니다.",
-    }.get(exc.errno, "G10 파일 작업을 완료하지 못했습니다. 목록을 새로고침하세요.")}
+    }.get(exc.errno, "파일 작업을 완료하지 못했습니다. 목록을 새로고침하세요.")}
 except (KeyError, ValueError, TypeError):
     reply = {"error": "파일 작업 요청 형식이 올바르지 않습니다."}
 print(json.dumps(reply, ensure_ascii=False), flush=True)

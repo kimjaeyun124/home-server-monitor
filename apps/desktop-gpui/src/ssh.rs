@@ -1,6 +1,11 @@
-//! G10 전용 OpenSSH 전송 계층. 파일 경로와 배포 설정은 표준 입력으로만 보낸다.
+//! Ubuntu와 Proxmox 게스트의 OpenSSH 전송 계층. 파일 경로와 배포 설정은 표준 입력으로만 보낸다.
 #[path = "ssh_files.rs"]
 pub mod files;
+#[path = "ssh_guest.rs"]
+pub mod guest;
+#[path = "guest_ops.rs"]
+pub mod ops;
+pub use guest::Destination;
 
 use async_channel::{Receiver, Sender};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -81,7 +86,7 @@ impl Container {
 
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Docker 목록 형식을 확인할 수 없습니다.";
-const CONNECTION: &str = "G10 SSH 키와 등록된 호스트 키, 네트워크를 확인하세요.";
+const CONNECTION: &str = "SSH 키와 등록된 호스트 키, 네트워크를 확인하세요.";
 
 pub fn valid_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
@@ -194,13 +199,19 @@ fn parse_list(bytes: &[u8]) -> Result<Vec<Container>> {
 }
 
 // 에이전트나 키체인 연결과 독립적으로 SSH에서 대상 ID와 실행 상태를 함께 확인한다.
+#[cfg(test)]
 pub fn inventory() -> Result<Vec<Container>> {
+    inventory_on(&Destination::Ubuntu)
+}
+pub fn inventory_on(destination: &Destination) -> Result<Vec<Container>> {
+    parse_list(&run_query(destination, LIST)?)
+}
+
+const LIST: &str = r#"command -v docker >/dev/null 2>&1 || exit 78; timeout 12 docker ps -a --no-trunc --format '{{.ID}}|{{.Names}}|{{.State}}|{{.Image}}|{{json (.Label "com.docker.compose.project")}}'"#;
+fn run_query(destination: &Destination, command: &str) -> Result<Vec<u8>> {
     const LIMIT: u64 = 1024 * 1024;
-    let list = r#"exec timeout 12 docker ps -a --no-trunc --format '{{.ID}}|{{.Names}}|{{.State}}|{{.Image}}|{{json (.Label "com.docker.compose.project")}}'"#;
     let mut child = Command::new(SSH)
-        .args(OPTIONS)
-        .args(["-T", "--", HOST])
-        .arg(format!("{CHECK}{list}"))
+        .args(destination.args(false, command)?)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -219,7 +230,7 @@ pub fn inventory() -> Result<Vec<Container>> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("Docker 목록 조회 시간이 초과되었습니다.");
+                return Err("SSH 작업 시간이 초과됐습니다. 재시도 전에 상태를 확인하세요.");
             }
         }
     };
@@ -228,10 +239,13 @@ pub fn inventory() -> Result<Vec<Container>> {
         return Err(INVALID);
     }
     match status.code() {
-        Some(0) => parse_list(&bytes),
-        Some(79) => Err("원격 호스트 이름이 G10과 달라 중단했습니다."),
+        Some(0) => Ok(bytes),
+        Some(76) => Err("파일시스템 정보를 읽을 수 없습니다. df와 timeout을 확인하세요."),
+        Some(77) => Err("컨테이너의 이름이나 상태가 바뀌었습니다. 다시 조회하세요."),
+        Some(78) => Err("Docker 명령을 찾을 수 없습니다. 설치 여부와 실행 경로를 확인하세요."),
+        Some(79) => Err("선택한 대상과 호스트 이름이 일치하지 않습니다."),
         Some(255) => Err(CONNECTION),
-        _ => Err("Docker 조회에 실패했습니다. 사용자 권한과 Docker 실행 상태를 확인하세요."),
+        _ => Err("Docker 요청을 확인할 수 없습니다. 권한과 실행 상태를 확인하세요."),
     }
 }
 
@@ -257,11 +271,11 @@ impl Target {
     }
     fn command(&self) -> Result<String> {
         let command = match self {
-            Self::Host => r#"exec "$SHELL" -l"#.to_string(),
+            Self::Host => r#"exec "${SHELL:-/bin/sh}" -l"#.to_string(),
             // 컨테이너 안의 sh가 실제로 실행된 다음에만 키 입력을 허용한다.
             Self::Shell(c) if c.running() => {
                 return Ok(format!(
-                    r#"{CHECK}exec docker exec -it -e TERM=xterm-256color {} sh -c 'printf "\036G10\037"; if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'"#,
+                    r#"exec docker exec -it -e TERM=xterm-256color {} sh -c 'printf "\036G10\037"; if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'"#,
                     c.id
                 ));
             }
@@ -272,7 +286,7 @@ impl Target {
                 c.id
             ),
         };
-        Ok(format!("{CHECK}printf '\\036G10\\037'; {command}"))
+        Ok(format!("printf '\\036G10\\037'; {command}"))
     }
 }
 
@@ -291,11 +305,23 @@ pub struct Transport {
 }
 
 impl Transport {
+    #[cfg(test)]
     pub fn open(target: &Target, size: PtySize) -> Result<(Self, Receiver<Event>)> {
+        Self::open_on(&Destination::Ubuntu, target, size)
+    }
+    pub fn open_on(
+        endpoint: &Destination,
+        target: &Target,
+        size: PtySize,
+    ) -> Result<(Self, Receiver<Event>)> {
         let mut command = CommandBuilder::new(SSH);
-        command.args(OPTIONS.iter().copied());
-        command.args(["-tt", "--", HOST]);
-        command.arg(target.command()?);
+        let mut remote = target.command()?;
+        if matches!(endpoint, Destination::Guest(_)) && matches!(target, Target::Host) {
+            // 최소 설치 게스트는 LANG에 지정된 로케일이 없을 수 있다. 이 셸에서만 지원되는 UTF-8을 쓴다.
+            let locale = r#"if [ "$(locale charmap 2>/dev/null)" != UTF-8 ] && [ "$(LC_ALL=C.UTF-8 locale charmap 2>/dev/null)" = UTF-8 ]; then export LANG=C.UTF-8 LC_ALL=C.UTF-8; fi"#;
+            remote = format!("{locale}; {remote}");
+        }
+        command.args(endpoint.args(true, &remote)?);
         command.env("TERM", "xterm-256color");
         let pair = native_pty_system()
             .openpty(size)

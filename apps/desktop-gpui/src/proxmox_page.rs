@@ -5,14 +5,32 @@ use crate::proxmox_targets::{
     Guest,
     management::{Client, Item, Power},
 };
+use crate::ssh::{
+    Destination,
+    guest::{GuestRoute, Vm},
+};
+
+#[path = "guest_page.rs"]
+mod guest_page;
+use guest_page::inside_allowed;
+
+struct Selection {
+    client: std::sync::Weak<Client>,
+    guest: Guest,
+    session: Arc<()>,
+    vm: Option<Vm>,
+    enabled: bool,
+}
 
 pub(super) struct Panel {
     address: Entity<Input>,
     id: Entity<Input>,
     secret: Entity<Input>,
     search: Entity<Input>,
+    vm_input: Entity<Input>,
+    vm_error: Option<&'static str>,
     filter: &'static str,
-    selected: Option<u32>,
+    selected: Option<Selection>,
     pending: Option<(Arc<Client>, Guest, Power)>,
     forget: bool,
 }
@@ -30,14 +48,37 @@ impl Panel {
             id: Input::new(cx, "user@realm!token", "", false),
             secret: Input::secret(cx, "API 토큰 비밀 값"),
             search,
+            vm_input: Input::new(cx, "사용자@IPv4 또는 사용자@IPv4:포트", "", false),
+            vm_error: None,
             filter: "",
             selected: None,
             pending: None,
             forget: false,
         }
     }
+    // 같은 번호가 다른 서버나 노드에서 다시 사용돼도 선택을 넘기지 않는다.
+    pub(super) fn current<'a>(&self, m: &'a Monitor) -> Option<&'a Item> {
+        let selected = self.selected.as_ref()?;
+        if !m.pve.active
+            || !selected
+                .client
+                .ptr_eq(&Arc::downgrade(m.pve.client.as_ref()?))
+        {
+            return None;
+        }
+        let target = &selected.guest;
+        m.pve.items.iter().find(|i| {
+            let g = &i.guest;
+            (g.vmid, &g.kind, &g.node, &g.name)
+                == (target.vmid, &target.kind, &target.node, &target.name)
+        })
+    }
+
     // 끊긴 뒤 같은 ID와 상태가 돌아와도 이전 확인을 되살리지 않는다.
     pub fn check_pending(&mut self, m: &Monitor) {
+        if self.current(m).is_none() {
+            self.pending = None;
+        }
         if self
             .pending
             .as_ref()
@@ -119,6 +160,7 @@ impl Dashboard {
                     )
                     .ml_auto()
                     .on_click(cx.listener(|this, _, w, cx| {
+                        this.reset_inside(cx);
                         this.monitor.update(cx, |m, c| {
                             m.pve.active = true;
                             m.pve_refresh(c);
@@ -266,7 +308,6 @@ impl Dashboard {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pve.filter = kind;
                                 this.pve.pending = None;
-                                this.pve.selected = None;
                                 cx.notify();
                             }))
                     }))
@@ -286,10 +327,12 @@ impl Dashboard {
             };
             return body.child(label(message, 13., MUTED).py(px(18.)));
         }
+        let current_id = self.pve.current(m).map(|i| i.guest.vmid);
         for item in items {
             let guest = &item.guest;
             let id = guest.vmid;
-            let selected = self.pve.selected == Some(id);
+            let selected = current_id == Some(id);
+            let target = guest.clone();
             let running = guest.status == "running";
             let color = if running { GREEN } else { MUTED };
             let state = match guest.status.as_str() {
@@ -354,53 +397,52 @@ impl Dashboard {
                     })
                     .child(label(
                         if selected {
-                            "접기  ⌃"
+                            "선택됨  ›"
                         } else {
                             "관리  ›"
                         },
                         12.,
                         CPU,
                     ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pve.selected = (!selected).then_some(id);
-                        this.pve.pending = None;
-                        cx.notify()
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        let m = this.monitor.read(cx);
+                        let Some(client) = m.pve.client.as_ref() else {
+                            return;
+                        };
+                        if !m.pve.items.iter().any(|i| i.guest == target) {
+                            return;
+                        }
+                        let client = Arc::downgrade(client);
+                        if this
+                            .pve
+                            .current(m)
+                            .is_none_or(|i| i.guest.vmid != target.vmid)
+                        {
+                            let enabled = inside_allowed(m, &target);
+                            this.reset_inside(cx);
+                            this.pve
+                                .vm_input
+                                .update(cx, |input, c| input.set(String::new(), c));
+                            this.pve.vm_error = None;
+                            this.pve.selected = Some(Selection {
+                                client,
+                                guest: target.clone(),
+                                session: Arc::new(()),
+                                vm: None,
+                                enabled,
+                            });
+                        }
+                        this.navigate(Page::Overview, cx);
+                        w.focus(&this.focus, cx);
                     })),
             );
-            if selected {
-                body = body.child(self.pve_detail(m, item, cx))
-            }
         }
         body
     }
     fn pve_detail(&self, m: &Monitor, item: &Item, cx: &Context<Self>) -> Div {
         let p = &m.pve;
         let guest = &item.guest;
-        let config = |v: Option<u64>| v.map(memory).unwrap_or_else(|| "—".into());
-        let uptime = item
-            .uptime
-            .filter(|_| guest.status == "running")
-            .map_or("—".into(), |s| {
-                format!("{}일 {}시간 {}분", s / 86400, s / 3600 % 24, s / 60 % 60)
-            });
-        let body = col()
-            .gap(px(13.))
-            .p(px(13.))
-            .rounded(px(8.))
-            .bg(rgb(0xf6f8fc))
-            .child(bold(guest.label(), 13.))
-            .child(
-                row()
-                    .gap(px(12.))
-                    .child(metric(
-                        "가상 CPU",
-                        item.maxcpu.map_or("—".into(), |n| format!("{n}코어")),
-                        false,
-                    ))
-                    .child(metric("할당 메모리", config(item.maxmem), false))
-                    .child(metric("사용 메모리", config(item.mem), false))
-                    .child(metric("가동 시간", uptime, true)),
-            );
+        let body = card().p(px(16.)).gap(px(13.));
         if let Some(lock) = &item.lock {
             return body.child(label(format!("작업 중 · {lock}"), 12., ORANGE));
         }
@@ -485,6 +527,12 @@ impl Dashboard {
     pub(super) fn pve_dashboard(&self, m: &Monitor, w: &Window, cx: &Context<Self>) -> Div {
         let p = &m.pve;
         let settings = self.page == Page::Settings;
+        let current = self.pve.current(m).filter(|_| {
+            matches!(
+                self.page,
+                Page::Overview | Page::Storage | Page::Terminal | Page::Docker
+            )
+        });
         let dns = self.page == Page::Dns;
         let colors = terminal_theme::colors(w, cx);
         let narrow = w.viewport_size().width < px(865.);
@@ -495,6 +543,29 @@ impl Dashboard {
             .h_full()
             .p(px(18.))
             .when(narrow, |v| v.child(self.navigation(true, colors, cx)));
+        if current.is_some()
+            && self.page == Page::Terminal
+            && let Some(space) = &self.ssh
+        {
+            return row()
+                .size_full()
+                .bg(rgb(colors.surface))
+                .when(!narrow, |r| r.child(self.sidebar(colors, cx)))
+                .child(
+                    col()
+                        .h_full()
+                        .flex_1()
+                        .min_w_0()
+                        .when(narrow, |r| {
+                            r.child(
+                                self.navigation(true, colors, cx)
+                                    .p(px(8.))
+                                    .bg(rgb(colors.bar)),
+                            )
+                        })
+                        .child(div().flex_1().min_h_0().child(space.clone())),
+                );
+        }
         let mut body = col()
             .id("pve-body")
             .overflow_y_scroll()
@@ -518,7 +589,22 @@ impl Dashboard {
                 content.child(
                     row()
                         .gap(px(10.))
-                        .child(bold(if settings { "설정" } else { "서버" }, 21.))
+                        .child(bold(
+                            if settings {
+                                "설정"
+                            } else if current.is_some() && self.page == Page::Docker {
+                                "Docker"
+                            } else if current.is_some() && self.page == Page::Terminal {
+                                "터미널"
+                            } else if current.is_some() && self.page == Page::Storage {
+                                "저장 공간"
+                            } else if current.is_some() {
+                                "개요"
+                            } else {
+                                "서버"
+                            },
+                            21.,
+                        ))
                         .child(label(p.name().to_owned(), 14., MUTED).truncate())
                         .child(dot(color))
                         .child(label(status, 12., color))
@@ -544,7 +630,8 @@ impl Dashboard {
                             .when(!m.paused, |r| {
                                 r.child(button("pve-refresh", "새로고침", false).on_click(
                                     cx.listener(|this, _, _, cx| {
-                                        this.monitor.update(cx, |m, c| m.pve_refresh(c))
+                                        this.monitor.update(cx, |m, c| m.pve_refresh(c));
+                                        this.refresh_guest_tools(true, cx)
                                     }),
                                 ))
                             })
@@ -587,6 +674,25 @@ impl Dashboard {
                             }),
                     ),
                 );
+            } else if let Some(item) = current {
+                body = if self.page == Page::Terminal {
+                    body.child(self.guest_access(m, item, cx))
+                } else if self.page == Page::Docker {
+                    body.child(self.guest_access(m, item, cx))
+                        .when(self.pve.route(m).is_some(), |r| {
+                            r.child(self.guest_docker(m, w.viewport_size().width < px(1010.), cx))
+                        })
+                } else if self.page == Page::Storage {
+                    body.child(self.guest_storage(item))
+                        .when(self.pve.route(m).is_some(), |r| {
+                            r.child(self.guest_volumes(cx))
+                                .child(self.storage_files(cx))
+                        })
+                        .child(self.guest_access(m, item, cx))
+                } else {
+                    body.child(self.guest_overview(m, item, cx))
+                        .child(self.guest_access(m, item, cx))
+                };
             } else {
                 body =
                     body.child(self.pve_list(m, w.viewport_size().width >= px(970.) || narrow, cx))
@@ -607,6 +713,7 @@ impl Dashboard {
                 if e.keystroke.key == "escape" {
                     this.pve.pending = None;
                     this.pve.forget = false;
+                    this.guest_tools.cancel();
                     w.focus(&this.focus, cx);
                     cx.notify()
                 }

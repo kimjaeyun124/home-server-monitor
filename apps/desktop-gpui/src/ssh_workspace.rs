@@ -16,6 +16,7 @@ struct ShellSplit {
 }
 
 pub(super) struct Workspace {
+    endpoint: ssh::Destination,
     focus: FocusHandle,
     items: Vec<Container>,
     filter: Option<String>,
@@ -41,16 +42,39 @@ impl Dashboard {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.monitor.read(cx).live.is_none() {
+        if self.monitor.read(cx).pve.active || self.monitor.read(cx).live.is_none() {
             return;
         }
         if cx.global::<crate::Session>().ubuntu.is_none() {
             self.navigate(Page::Hosts, cx);
             return;
         }
+        self.start_workspace(ssh::Destination::Ubuntu, target, w, cx)
+    }
+
+    pub(super) fn start_workspace(
+        &mut self,
+        endpoint: ssh::Destination,
+        target: Option<Target>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.navigate(Page::Terminal, cx);
+        if self
+            .ssh
+            .as_ref()
+            .is_some_and(|space| match (&space.read(cx).endpoint, &endpoint) {
+                (ssh::Destination::Ubuntu, ssh::Destination::Ubuntu) => false,
+                (ssh::Destination::Guest(a), ssh::Destination::Guest(b)) => {
+                    !a.session.ptr_eq(&b.session)
+                }
+                _ => true,
+            })
+        {
+            self.ssh = None;
+        }
         if self.ssh.is_none() {
-            self.open_ssh(None, w, cx);
+            self.create_workspace(endpoint, None, w, cx);
         }
         if let Some(space) = &self.ssh {
             space.update(cx, |workspace,cx| {
@@ -77,10 +101,23 @@ impl Dashboard {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.monitor.read(cx).pve.active {
+            return;
+        }
+        self.create_workspace(ssh::Destination::Ubuntu, filter, w, cx);
+    }
+    fn create_workspace(
+        &mut self,
+        endpoint: ssh::Destination,
+        filter: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
         let space = cx.new(|cx| {
             let mut space = Workspace {
+                endpoint,
                 focus,
                 items: vec![],
                 filter,
@@ -99,7 +136,9 @@ impl Dashboard {
         });
         cx.subscribe_in(&space, w, |this, _, _: &Exit, w, cx| {
             this.ssh = None;
-            if this.monitor.read(cx).live.is_some() {
+            if this.monitor.read(cx).pve.active {
+                this.navigate(Page::Overview, cx);
+            } else if this.monitor.read(cx).live.is_some() {
                 this.navigate(Page::Docker, cx);
             }
             let focus = if this.page == Page::Terminal
@@ -147,13 +186,23 @@ fn action(
 }
 
 impl Workspace {
+    fn tab_name(&self, target: &Target) -> String {
+        if matches!(target, Target::Host) {
+            self.endpoint.label()
+        } else {
+            target.name().to_string()
+        }
+    }
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
         self.busy = true;
         self.error = None;
-        let server = cx.background_executor().spawn(async { ssh::inventory() });
+        let endpoint = self.endpoint.clone();
+        let server = cx
+            .background_executor()
+            .spawn(async move { ssh::inventory_on(&endpoint) });
         cx.spawn(async move |view, cx| {
             let result = server.await;
             let _ = view.update(cx, |this, cx| {
@@ -206,7 +255,7 @@ impl Workspace {
             return;
         }
         if found.is_none() || !self.tabs[index].read(cx).active() {
-            let pane = Pane::open(target, cx);
+            let pane = Pane::open(self.endpoint.clone(), target, cx);
             cx.subscribe(&pane, |_, _, _: &ssh_pane::Closed, cx| cx.notify())
                 .detach();
             if found.is_none() {
@@ -272,7 +321,8 @@ impl Workspace {
     }
 
     fn ask_shell(&self, command: bool, cx: &mut Context<Self>) {
-        if !self.tree.open
+        if matches!(self.endpoint, ssh::Destination::Ubuntu)
+            && !self.tree.open
             && let Some(tab) = self.active.and_then(|i| self.tabs.get(i))
         {
             cx.emit(Prompt::terminal(tab.read(cx), command));
@@ -345,7 +395,11 @@ impl Workspace {
                             .bg(rgb(colors.bar))
                             .child(
                                 label(
-                                    format!("{}  ·  {}", i + 1, pane.read(cx).target.name()),
+                                    format!(
+                                        "{}  ·  {}",
+                                        i + 1,
+                                        self.tab_name(&pane.read(cx).target)
+                                    ),
                                     12.,
                                     if i == active {
                                         colors.accent
@@ -372,7 +426,7 @@ impl Workspace {
             .as_ref()
             .is_none_or(|p| p.read(cx).target != target || !p.read(cx).active())
         {
-            let pane = Pane::open(target, cx);
+            let pane = Pane::open(self.endpoint.clone(), target, cx);
             cx.subscribe(&pane, |_, _, _: &ssh_pane::Closed, cx| cx.notify())
                 .detach();
             self.logs[slot] = Some(pane);
@@ -561,14 +615,16 @@ impl Workspace {
                                 .flex_shrink_0(),
                             )
                             .child(label(title, 12., colors.text).truncate().min_w_0().flex_1())
-                            .child(
-                                action(colors, ("log-analysis", slot), "로그 분석", false)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(pane) = &this.logs[slot] {
-                                            cx.emit(Prompt::terminal(pane.read(cx), false));
-                                        }
-                                    })),
-                            )
+                            .when(matches!(self.endpoint, ssh::Destination::Ubuntu), |r| {
+                                r.child(
+                                    action(colors, ("log-analysis", slot), "로그 분석", false)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(pane) = &this.logs[slot] {
+                                                cx.emit(Prompt::terminal(pane.read(cx), false));
+                                            }
+                                        })),
+                                )
+                            })
                             .when(c.running() && !self.no_shell(&c, cx), |r| {
                                 r.child(
                                     action(colors, ("shell-from-log", slot), "셸 열기", true)
@@ -654,7 +710,7 @@ impl Render for Workspace {
             .h_full();
         for (i, p) in self.tabs.iter().enumerate() {
             let pane = p.read(cx);
-            let name = pane.target.name();
+            let name = self.tab_name(&pane.target);
             tabs = tabs.child(
                 row()
                     .h_full()
@@ -706,7 +762,7 @@ impl Render for Workspace {
             .border_b_1()
             .border_color(rgb(colors.rule))
             .child(icon(TERM, colors.accent, 18.))
-            .child(label("G10", 15., colors.text).font_weight(FontWeight::BOLD))
+            .child(label(self.endpoint.label(), 15., colors.text).font_weight(FontWeight::BOLD))
             .child(label("실제 SSH", 12., colors.warning))
             .child(div().flex_1())
             .when(self.active.is_some(), |v| {
