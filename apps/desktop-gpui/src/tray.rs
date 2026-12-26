@@ -33,6 +33,19 @@ impl TitleSettings {
     }
 }
 
+// 낮은 부하에서도 0%로 보이지 않게 사용률은 소수 첫째 자리까지 표시한다.
+fn node_title(name: &str, status: &str, metrics: Option<[Option<f32>; 3]>) -> String {
+    let Some([cpu, temperature, ram]) = metrics else {
+        return format!("{name} · {status}");
+    };
+    let temp = temperature.map_or_else(|| "—".to_owned(), |t| format!("{t:.0}°"));
+    format!(
+        "{name} · {} · {temp} · {}",
+        value(cpu, "%"),
+        value(ram, "%")
+    )
+}
+
 pub struct StatusBar {
     tray: TrayIcon,
     server: MenuItem,
@@ -230,29 +243,41 @@ impl StatusBar {
         }
         let pve = &monitor.pve;
         if pve.active {
-            let status = pve.status(monitor.paused);
+            let status = pve.node_status(monitor.paused);
             let name = pve.name();
-            let (vm, lxc, running) = pve.counts();
+            let metrics = pve.node.metrics();
             self.paused = monitor.paused;
             self.next_title = 0;
-            self.last_title.clear();
+            let title = node_title(name, status, metrics);
+            if self.last_title != title {
+                self.tray.set_title(Some(&title));
+                self.last_title = title;
+            }
             self.server.set_text(format!("{name} · Proxmox VE"));
-            let summary = if pve.updated.is_some() && pve.error.is_none() && !monitor.paused {
-                format!("{running}/{} 실행", pve.items.len())
-            } else {
-                status.to_string()
-            };
-            self.tray.set_title(Some(format!("{name} · {summary}")));
-            self.cpu.set_text(format!("VM · {vm}대"));
-            self.memory.set_text(format!("LXC · {lxc}대"));
-            self.traffic.set_text(format!("실행 중 · {running}대"));
+            let [cpu, temp, ram] = metrics.unwrap_or([None; 3]);
+            self.cpu.set_text(format!(
+                "CPU   {}     온도   {}",
+                value(cpu, "%"),
+                value(temp, "°C")
+            ));
+            self.memory
+                .set_text(format!("메모리   {}", value(ram, "%")));
+            self.traffic
+                .set_text(if pve.updated.is_some() && pve.error.is_none() {
+                    pve.summary()
+                } else {
+                    "게스트 · —".into()
+                });
             self.disks.set_text(format!("상태 · {status}"));
             self.docker.set_text(format!(
-                "마지막 조회 · {}",
-                pve.updated.as_deref().unwrap_or("—")
+                "마지막 측정 · {}",
+                pve.node.updated.as_deref().unwrap_or("—")
             ));
-            self.issue
-                .set_text(pve.error.unwrap_or("대시보드에서 게스트 관리"));
+            self.issue.set_text(
+                pve.error
+                    .or(pve.node.error)
+                    .unwrap_or("대시보드에서 게스트 관리"),
+            );
             return;
         }
         if let Some(live) = &monitor.live {
@@ -329,6 +354,22 @@ impl StatusBar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_title_keeps_low_cpu_visible_and_distinguishes_absent_readings() {
+        let readings = Some([Some(0.6), Some(54.6), Some(7.3)]);
+        assert_eq!(
+            node_title("pve", "연결됨", readings),
+            "pve · 0.6% · 55° · 7.3%"
+        );
+        assert_eq!(
+            node_title("pve", "연결됨", Some([Some(0.), None, Some(25.)])),
+            "pve · 0.0% · — · 25.0%"
+        );
+        for state in ["일시 정지", "연결 실패", "측정 중", "SSH 조회 실패"] {
+            assert_eq!(node_title("pve", state, None), format!("pve · {state}"));
+        }
+    }
 
     #[test]
     fn reset_clock_refreshes_immediately_without_changing_normal_intervals() {

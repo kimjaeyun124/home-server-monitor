@@ -581,10 +581,9 @@ impl Dashboard {
             content = content.child(bold("도메인 · DNS", 21.));
             body = body.child(self.dns_page(m, cx));
         } else {
-            let ssh_error =
-                node && !m.paused && p.error.is_none() && self.guest_tools.node.error.is_some();
-            let status = if ssh_error {
-                "SSH 조회 실패"
+            let ssh_error = node && !m.paused && p.error.is_none() && p.node.error.is_some();
+            let status = if node {
+                p.node_status(m.paused)
             } else {
                 p.status(m.paused)
             };
@@ -623,7 +622,7 @@ impl Dashboard {
                         .child(
                             label(
                                 (if node {
-                                    self.guest_tools.node.updated.as_ref()
+                                    p.node.updated.as_ref()
                                 } else {
                                     p.updated.as_ref()
                                 })
@@ -681,6 +680,7 @@ impl Dashboard {
                                     cx.listener(|this, _, _, cx| {
                                         this.monitor.update(cx, |m, c| {
                                             m.pve.active = false;
+                                            m.pve.stop_node();
                                             c.notify()
                                         });
                                         this.navigate(Page::Hosts, cx)

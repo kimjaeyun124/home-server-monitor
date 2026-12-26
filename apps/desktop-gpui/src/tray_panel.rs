@@ -17,6 +17,7 @@ const SAMPLES: usize = 60;
 const HEADER: f32 = 42.;
 const CONNECTION_ROW: f32 = 76.;
 const METRICS: f32 = 86.;
+const GUEST_SUMMARY: f32 = 34.;
 const LABEL: f32 = 90.;
 const VALUE: f32 = 48.;
 const DISK_ROW: f32 = 24.;
@@ -65,7 +66,12 @@ fn metrics_height(disks: usize, issues: usize) -> f32 {
 
 fn panel_height(m: &Monitor) -> Pixels {
     if m.pve.active {
-        return px(HEADER + CONNECTION_ROW + FOOTER);
+        let content = if m.pve.node.metrics().is_some() {
+            METRICS + GUEST_SUMMARY
+        } else {
+            CONNECTION_ROW
+        };
+        return px(HEADER + content + FOOTER);
     }
     if let Some(live) = &m.live {
         let Some(snapshot) = &live.latest else {
@@ -651,17 +657,18 @@ fn connection_row(error: Option<Failure>, paused: bool, colors: Palette) -> Div 
         )
 }
 
-fn live_panel(live: &Live, m: &Monitor, colors: Palette) -> Div {
-    let Some(s) = &live.latest else {
-        return connection_row(live.error, m.paused, colors);
-    };
-    let metrics = s.metrics();
+fn resource_graphs(
+    m: &Monitor,
+    colors: Palette,
+    metrics: [Option<f32>; 3],
+    series: impl Fn(usize) -> Vec<f32>,
+) -> Div {
     let tiles = [
         ("CPU", "%", 45., m.cpu_alert),
         ("온도", "°C", 22., m.temperature_alert),
         ("메모리", "%", 20., m.memory_alert),
     ];
-    let graphs = row()
+    row()
         .h(px(METRICS))
         .gap(px(15.))
         .border_b_1()
@@ -685,9 +692,57 @@ fn live_panel(live: &Live, m: &Monitor, colors: Palette) -> Div {
                                 .text_color(rgb(if high { colors.orange } else { colors.text }))
                                 .child(value(metrics[i], unit)),
                         )
-                        .child(sparkline(live.series(i), span, colors.blue))
+                        .child(sparkline(series(i), span, colors.blue))
                 }),
-        );
+        )
+}
+
+fn node_panel(m: &Monitor, colors: Palette) -> Div {
+    let p = &m.pve;
+    let Some(metrics) = p.node.metrics() else {
+        let hint = if m.paused {
+            "갱신을 재개하면 본체를 다시 측정합니다."
+        } else if let Some(error) = p.error.or(p.node.error) {
+            error
+        } else if p.client.is_some() {
+            "본체 사용량을 조회하고 있습니다…"
+        } else {
+            "설정에서 Proxmox 서버를 연결하세요."
+        };
+        return div()
+            .h(px(CONNECTION_ROW))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(5.))
+            .child(caption(hint, colors.text).truncate())
+            .when(p.updated.is_some() && p.error.is_none(), |v| {
+                v.child(caption(p.summary(), colors.muted))
+            });
+    };
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .child(resource_graphs(m, colors, metrics, |i| {
+            p.node.series[i].iter().copied().collect()
+        }))
+        .child(
+            row()
+                .h(px(GUEST_SUMMARY))
+                .justify_between()
+                .child(caption(p.summary(), colors.text))
+                .when_some(p.node.updated.clone(), |r, time| {
+                    r.child(caption(format!("{time} 측정"), colors.muted))
+                }),
+        )
+}
+
+fn live_panel(live: &Live, m: &Monitor, colors: Palette) -> Div {
+    let Some(s) = &live.latest else {
+        return connection_row(live.error, m.paused, colors);
+    };
+    let graphs = resource_graphs(m, colors, s.metrics(), |i| live.series(i));
     let [rx, tx] = s.traffic();
     div()
         .flex()
@@ -819,11 +874,11 @@ impl Render for TrayPanel {
             .tooltip(move |_, cx| cx.new(|_| Hint(detail.clone().into())).into())
             .child(div().flex_shrink_0().size(px(7.)).rounded_full().bg(rgb(
                 if paused
-                    || pve.is_some_and(|p| p.error.is_some())
+                    || pve.is_some_and(|p| p.error.is_some() || p.node.error.is_some())
                     || live.is_some_and(|l| l.error.is_some())
                 {
                     colors.orange
-                } else if pve.is_some_and(|p| p.updated.is_none())
+                } else if pve.is_some_and(|p| p.node.latest.is_none())
                     || live.is_some_and(|l| l.latest.is_none())
                 {
                     colors.blue
@@ -889,7 +944,7 @@ impl Render for TrayPanel {
             .child(
                 caption(
                     if let Some(p) = pve {
-                        p.status(paused)
+                        p.node_status(paused)
                     } else if let Some(live) = live {
                         live.status(paused)
                     } else if paused {
@@ -898,7 +953,7 @@ impl Render for TrayPanel {
                         "최근 1분"
                     },
                     if paused
-                        || pve.is_some_and(|p| p.error.is_some())
+                        || pve.is_some_and(|p| p.error.is_some() || p.node.error.is_some())
                         || live.is_some_and(|l| l.error.is_some())
                     {
                         colors.orange
@@ -942,29 +997,8 @@ impl Render for TrayPanel {
                     .flex_shrink_0()
                     .font_features(gpui::FontFeatures(vec![("tnum".into(), 1)].into()))
                     .map(|v| {
-                        if let Some(p) = pve {
-                            v.child(
-                                div()
-                                    .h(px(CONNECTION_ROW))
-                                    .flex()
-                                    .flex_col()
-                                    .justify_center()
-                                    .gap(px(5.))
-                                    .child(caption(
-                                        if p.updated.is_some() {
-                                            p.summary()
-                                        } else {
-                                            "서버에서 게스트 목록을 확인하세요.".into()
-                                        },
-                                        colors.text,
-                                    ))
-                                    .child(caption(
-                                        p.updated.as_ref().map_or("Proxmox VE".to_string(), |t| {
-                                            format!("마지막 조회 · {t}")
-                                        }),
-                                        colors.muted,
-                                    )),
-                            )
+                        if pve.is_some() {
+                            v.child(node_panel(monitor, colors))
                         } else if let Some(live) = live {
                             v.child(live_panel(live, monitor, colors))
                         } else {

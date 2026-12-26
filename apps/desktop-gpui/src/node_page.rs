@@ -2,75 +2,9 @@
 use super::proxmox_page::memory;
 use super::*;
 use crate::{
-    proxmox_targets::management::Client,
-    ssh::node::{Rates, Snapshot, Space},
-    ubuntu::{clock, value},
+    ssh::node::{Overview, Snapshot, Space},
+    ubuntu::value,
 };
-use std::{collections::VecDeque, sync::Weak, time::Instant};
-
-#[derive(Default)]
-pub(super) struct Overview {
-    client: Option<Weak<Client>>,
-    pub(super) session: Arc<()>,
-    latest: Option<Box<Snapshot>>,
-    last: Option<Instant>,
-    pub(super) updated: Option<String>,
-    pub(super) error: Option<&'static str>,
-    traffic: Option<[f64; 2]>,
-    series: [VecDeque<f32>; 3],
-}
-
-impl Overview {
-    pub(super) fn belongs_to(&self, m: &Monitor) -> bool {
-        self.client.as_ref().is_none_or(|client| {
-            m.pve.active
-                && m.pve
-                    .client
-                    .as_ref()
-                    .is_some_and(|c| client.ptr_eq(&Arc::downgrade(c)))
-        })
-    }
-
-    pub(super) fn begin(&mut self, client: &Arc<Client>) -> bool {
-        self.client = Some(Arc::downgrade(client));
-        self.last.is_none_or(|at| at.elapsed().as_secs() >= 15) || self.error.is_some()
-    }
-
-    pub(super) fn accept(&mut self, sample: Box<Snapshot>) {
-        let Rates { cpu, traffic } = sample.rates(self.latest.as_deref());
-        let ram = (sample.ram - sample.available) as f32 / sample.ram as f32 * 100.;
-        let reset = self.should_reset_series(&sample);
-        for (history, reading) in self
-            .series
-            .iter_mut()
-            .zip([cpu, sample.temperature, Some(ram)])
-        {
-            if reset || reading.is_none() {
-                history.clear();
-            }
-            if let Some(v) = reading {
-                if history.len() >= 60 {
-                    history.pop_front();
-                }
-                history.push_back(v);
-            }
-        }
-        self.latest = Some(sample);
-        self.traffic = traffic;
-        self.last = Some(Instant::now());
-        self.updated = Some(clock(time::OffsetDateTime::now_utc()));
-        self.error = None;
-    }
-
-    fn should_reset_series(&self, sample: &Snapshot) -> bool {
-        self.error.is_some()
-            || self.last.is_some_and(|at| at.elapsed().as_secs() >= 15)
-            || self
-                .latest
-                .as_ref()
-                .is_some_and(|s| s.node != sample.node || s.uptime > sample.uptime)
-    }
-}
 
 fn speed(n: f64) -> String {
     if n >= 1_000_000. {
@@ -263,7 +197,7 @@ fn storage(s: &Snapshot) -> Div {
 
 impl Dashboard {
     pub(super) fn node_overview(&self, m: &Monitor, cx: &Context<Self>) -> Div {
-        let summary = &self.guest_tools.node;
+        let summary = &m.pve.node;
         let mut body = col().gap(px(12.)).flex_shrink_0();
         if let Some(message) = summary.error {
             return body.child(

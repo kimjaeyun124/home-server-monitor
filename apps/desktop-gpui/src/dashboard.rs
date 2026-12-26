@@ -201,7 +201,6 @@ impl Dashboard {
         cx.observe(&monitor, |this, model, cx| {
             let state = model.read(cx);
             this.pve.check_pending(state);
-            this.guest_tools.check_node(state);
             if this.pve.sync_guest(state) {
                 this.reset_inside(cx);
                 if matches!(

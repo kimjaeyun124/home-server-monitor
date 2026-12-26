@@ -2,8 +2,9 @@
 use super::{OPTIONS, Result, query_args};
 use serde::Deserialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     net::{Ipv4Addr, ToSocketAddrs},
+    time::Instant,
 };
 
 const INVALID: &str = "본체 측정값을 읽지 못했습니다. Proxmox와 Python 3 상태를 확인하세요.";
@@ -45,6 +46,63 @@ pub struct Snapshot {
 pub struct Rates {
     pub cpu: Option<f32>,
     pub traffic: Option<[f64; 2]>,
+}
+
+// 메뉴 막대와 전체 개요가 동일한 시점과 카운터 차이를 사용한다.
+#[derive(Default)]
+pub struct Overview {
+    pub latest: Option<Box<Snapshot>>,
+    last: Option<Instant>,
+    pub updated: Option<String>,
+    pub error: Option<&'static str>,
+    pub traffic: Option<[f64; 2]>,
+    pub series: [VecDeque<f32>; 3],
+}
+
+impl Overview {
+    pub fn expired(&self) -> bool {
+        self.last.is_some_and(|at| at.elapsed().as_secs() >= 15)
+    }
+
+    pub fn metrics(&self) -> Option<[Option<f32>; 3]> {
+        self.latest.as_ref()?;
+        Some(self.series.each_ref().map(|s| s.back().copied()))
+    }
+
+    pub fn accept(&mut self, sample: Snapshot) {
+        let Rates { cpu, traffic } = sample.rates(self.latest.as_deref());
+        let ram = (sample.ram - sample.available) as f32 / sample.ram as f32 * 100.;
+        let reset = self.should_reset_series(&sample);
+        for (history, reading) in self
+            .series
+            .iter_mut()
+            .zip([cpu, sample.temperature, Some(ram)])
+        {
+            if reset || reading.is_none() {
+                history.clear();
+            }
+            if let Some(v) = reading {
+                if history.len() >= 60 {
+                    history.pop_front();
+                }
+                history.push_back(v);
+            }
+        }
+        self.latest = Some(Box::new(sample));
+        self.traffic = traffic;
+        self.last = Some(Instant::now());
+        self.updated = Some(crate::ubuntu::clock(time::OffsetDateTime::now_utc()));
+        self.error = None;
+    }
+
+    fn should_reset_series(&self, sample: &Snapshot) -> bool {
+        self.error.is_some()
+            || self.expired()
+            || self
+                .latest
+                .as_ref()
+                .is_some_and(|s| s.node != sample.node || s.uptime > sample.uptime)
+    }
 }
 
 impl Counters {
