@@ -5,6 +5,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::time::Duration;
 
+#[path = "guest_snapshots.rs"]
+pub mod snapshots;
+
 #[derive(Deserialize, Clone)]
 pub struct Item {
     #[serde(flatten)]
@@ -33,6 +36,8 @@ pub struct Item {
     pub tags: Option<String>,
     #[serde(skip)]
     pub power: bool,
+    #[serde(skip)]
+    pub snapshot: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -93,6 +98,11 @@ fn inventory(data: Value, permissions: &Value) -> Result<Vec<Item>> {
         }
         let path = format!("/vms/{}", g.vmid);
         item.power = permitted(permissions.get(&path).unwrap_or(&permissions["/vms"]));
+        let grant = permissions
+            .get(&path)
+            .or_else(|| permissions.get("/vms"))
+            .unwrap_or(&permissions["/"]);
+        item.snapshot = grant["VM.Snapshot"] == 1 || grant["VM.Snapshot"] == true;
     }
     Ok(items)
 }
