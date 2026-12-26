@@ -1,4 +1,4 @@
-//! 게스트별 Docker와 파일시스템 조회. 같은 세션에서만 비동기 결과를 반영한다.
+//! 전체 개요와 게스트별 Docker 및 파일시스템 조회. 같은 세션에서만 비동기 결과를 반영한다.
 use super::*;
 use crate::ssh::{
     Container, Destination, Target,
@@ -9,10 +9,12 @@ use std::time::{Duration, Instant};
 enum Reading {
     Containers(Docker),
     Storage(Vec<Volume>),
+    Node(Box<crate::ssh::node::Snapshot>),
 }
 
 #[derive(Default)]
 pub(super) struct Tools {
+    pub(super) node: node_page::Overview,
     docker: Docker,
     volumes: Vec<Volume>,
     busy: Option<Page>,
@@ -23,6 +25,17 @@ pub(super) struct Tools {
 }
 
 impl Tools {
+    pub(super) fn check_node(&mut self, m: &Monitor) {
+        if !self.node.belongs_to(m) {
+            self.node = Default::default();
+            if self.busy == Some(Page::Proxmox) {
+                self.busy = None;
+            }
+            if self.last.is_some_and(|(p, _)| p == Page::Proxmox) {
+                self.last = None;
+            }
+        }
+    }
     pub fn cancel(&mut self) {
         self.pending = None;
     }
@@ -39,29 +52,54 @@ impl Dashboard {
     pub(super) fn refresh_guest_tools(&mut self, force: bool, cx: &mut Context<Self>) {
         let page = self.page;
         let tools = &mut self.guest_tools;
-        if !matches!(page, Page::Storage | Page::Docker)
+        let node = page == Page::Proxmox;
+        let interval = if node { crate::ubuntu::INTERVAL } else { 10 };
+        if !matches!(page, Page::Storage | Page::Docker | Page::Proxmox)
             || tools.busy.is_some()
             || tools.pending.is_some()
             || (!force
                 && tools
                     .last
-                    .is_some_and(|(p, t)| p == page && t.elapsed() < Duration::from_secs(10)))
+                    .is_some_and(|(p, t)| p == page && t.elapsed() < Duration::from_secs(interval)))
         {
             return;
         }
-        let Some(route) = self.pve.route(self.monitor.read(cx)) else {
-            return;
+        let model = self.monitor.read(cx);
+        let started = Instant::now();
+        let session;
+        let query: Box<dyn FnOnce() -> crate::lab::Result<Reading> + Send> = if node {
+            let Some(client) = model.pve.client.as_ref().filter(|_| {
+                model.pve.active
+                    && !model.paused
+                    && model.pve.error.is_none()
+                    && model.pve.updated.is_some()
+            }) else {
+                return;
+            };
+            let host = client.host.clone();
+            let initial = tools.node.begin(client);
+            session = Arc::downgrade(&tools.node.session);
+            Box::new(move || {
+                crate::ssh::node::read(&host, initial)
+                    .map(Box::new)
+                    .map(Reading::Node)
+            })
+        } else {
+            let Some(route) = self.pve.route(model) else {
+                return;
+            };
+            session = route.session.clone();
+            Box::new(move || {
+                if page == Page::Docker {
+                    ops::containers(route).map(Reading::Containers)
+                } else {
+                    ops::storage(route).map(Reading::Storage)
+                }
+            })
         };
-        let session = route.session.clone();
         tools.busy = Some(page);
         cx.notify();
-        let work = cx.background_executor().spawn(async move {
-            if page == Page::Docker {
-                ops::containers(route).map(Reading::Containers)
-            } else {
-                ops::storage(route).map(Reading::Storage)
-            }
-        });
+        let work = cx.background_executor().spawn(async move { query() });
         cx.spawn(async move |view, cx| {
             let result = work.await;
             let _ = view.update(cx, |this, cx| {
@@ -70,11 +108,24 @@ impl Dashboard {
                 }
                 let tools = &mut this.guest_tools;
                 tools.busy = None;
-                tools.last = Some((page, Instant::now()));
+                if page == Page::Proxmox
+                    && (this.page != page
+                        || this.monitor.read(cx).paused
+                        || this.monitor.read(cx).pve.error.is_some())
+                {
+                    tools.last = None;
+                    cx.notify();
+                    this.refresh_guest_tools(false, cx);
+                    return;
+                }
+                // 본체는 기존 목록 갱신 주기에 맞춰 조회한다. SSH 왕복 시간으로 한 주기를 건너뛰지 않는다.
+                tools.last = Some((page, if node { started } else { Instant::now() }));
                 tools.error = None;
                 match result {
                     Ok(Reading::Containers(docker)) => tools.docker = docker,
                     Ok(Reading::Storage(volumes)) => tools.volumes = volumes,
+                    Ok(Reading::Node(sample)) => tools.node.accept(sample),
+                    Err(e) if page == Page::Proxmox => tools.node.error = Some(e),
                     Err(e) => {
                         if page == Page::Docker {
                             tools.docker = Docker::default()

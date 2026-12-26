@@ -112,7 +112,7 @@ fn field(title: &'static str, input: &Entity<Input>) -> Div {
         .child(label(title, 12., MUTED))
         .child(input.clone())
 }
-fn memory(bytes: u64) -> String {
+pub(super) fn memory(bytes: u64) -> String {
     let mib = bytes as f64 / 1048576.;
     if mib >= 1024. {
         format!("{:.1} GiB", mib / 1024.)
@@ -292,6 +292,9 @@ impl Dashboard {
                         format!("{}대 중 {running}대 실행 중", p.items.len()),
                         12.,
                         MUTED,
+                    ))
+                    .child(button("open-node", "전체 개요", true).ml_auto().on_click(
+                        cx.listener(|this, _, w, cx| this.guest_navigate(Page::Proxmox, w, cx)),
                     )),
             )
             .child(
@@ -527,6 +530,7 @@ impl Dashboard {
     pub(super) fn pve_dashboard(&self, m: &Monitor, w: &Window, cx: &Context<Self>) -> Div {
         let p = &m.pve;
         let settings = self.page == Page::Settings;
+        let node = self.page == Page::Proxmox && p.client.is_some();
         let current = self.pve.current(m).filter(|_| {
             matches!(
                 self.page,
@@ -567,7 +571,7 @@ impl Dashboard {
                 );
         }
         let mut body = col()
-            .id("pve-body")
+            .id(("pve-body", self.page as usize))
             .overflow_y_scroll()
             .min_h_0()
             .flex_1()
@@ -577,8 +581,14 @@ impl Dashboard {
             content = content.child(bold("도메인 · DNS", 21.));
             body = body.child(self.dns_page(m, cx));
         } else {
-            let status = p.status(m.paused);
-            let color = if p.error.is_some() || m.paused {
+            let ssh_error =
+                node && !m.paused && p.error.is_none() && self.guest_tools.node.error.is_some();
+            let status = if ssh_error {
+                "SSH 조회 실패"
+            } else {
+                p.status(m.paused)
+            };
+            let color = if p.error.is_some() || m.paused || ssh_error {
                 ORANGE
             } else if p.updated.is_some() {
                 GREEN
@@ -590,7 +600,9 @@ impl Dashboard {
                     row()
                         .gap(px(10.))
                         .child(bold(
-                            if settings {
+                            if node {
+                                "전체 개요"
+                            } else if settings {
                                 "설정"
                             } else if current.is_some() && self.page == Page::Docker {
                                 "Docker"
@@ -610,9 +622,12 @@ impl Dashboard {
                         .child(label(status, 12., color))
                         .child(
                             label(
-                                p.updated
-                                    .as_ref()
-                                    .map_or(String::new(), |v| format!("{v} 갱신")),
+                                (if node {
+                                    self.guest_tools.node.updated.as_ref()
+                                } else {
+                                    p.updated.as_ref()
+                                })
+                                .map_or(String::new(), |v| format!("{v} 갱신")),
                                 12.,
                                 MUTED,
                             )
@@ -674,6 +689,8 @@ impl Dashboard {
                             }),
                     ),
                 );
+            } else if node {
+                body = body.child(self.node_overview(m, cx));
             } else if let Some(item) = current {
                 body = if self.page == Page::Terminal {
                     body.child(self.guest_access(m, item, cx))

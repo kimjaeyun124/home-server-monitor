@@ -23,6 +23,8 @@ mod guest_tools;
 mod live_docker;
 #[path = "live_projects.rs"]
 mod live_projects;
+#[path = "node_page.rs"]
+mod node_page;
 #[path = "pages.rs"]
 mod pages;
 #[path = "proxmox_page.rs"]
@@ -199,6 +201,7 @@ impl Dashboard {
         cx.observe(&monitor, |this, model, cx| {
             let state = model.read(cx);
             this.pve.check_pending(state);
+            this.guest_tools.check_node(state);
             if this.pve.sync_guest(state) {
                 this.reset_inside(cx);
                 if matches!(
@@ -357,16 +360,20 @@ impl Dashboard {
 
     fn navigation(&self, narrow: bool, colors: &'static Palette, cx: &Context<Self>) -> Div {
         let is_pve = self.monitor.read(cx).pve.active;
-        let links = [
+        let mut links = [
             (
                 Page::Hosts,
                 if is_pve { "서버" } else { "서버 관리" },
                 "M12 3 2 8l10 5 10-5z M2 12l10 5 10-5 M2 16l10 5 10-5",
             ),
-            (Page::Overview, "개요", PULSE),
+            (
+                Page::Overview,
+                if is_pve { "게스트 개요" } else { "개요" },
+                PULSE,
+            ),
             (
                 Page::Proxmox,
-                "서버",
+                if is_pve { "전체 개요" } else { "서버" },
                 "M3 4h18v6H3z M3 14h18v6H3z M6 7h1M6 17h1",
             ),
             (Page::Deployments, "배포 관리", deployment_page::CLOUD),
@@ -401,10 +408,14 @@ impl Dashboard {
                 None => host.docker.then_some(host.containers.len()),
             }
         };
+        if is_pve {
+            links[..3].rotate_right(1);
+        }
         let links = links.into_iter().filter(|(page, _, _)| {
             // 사이드바가 숨겨진 창에서만 상단 서버 카드를 메뉴로 대체한다.
             if is_pve {
                 return matches!(page, Page::Hosts | Page::Dns | Page::Settings)
+                    || (*page == Page::Proxmox && model.pve.client.is_some())
                     || (self.pve.current(model).is_some()
                         && matches!(
                             page,
