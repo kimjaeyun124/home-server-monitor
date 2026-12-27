@@ -2,6 +2,9 @@
 use super::*;
 use crate::proxmox_targets::management::snapshots::{Create, Details, Point, Tree};
 
+#[path = "snapshot_browser.rs"]
+mod snapshot_browser;
+
 pub(super) struct Recovery {
     name: Entity<Input>,
     description: Entity<Input>,
@@ -11,13 +14,13 @@ pub(super) struct Recovery {
     details: Option<Details>,
     measured: Option<String>,
     error: Option<&'static str>,
-    page: usize,
+    browser: snapshot_browser::Browser,
     editing: bool,
     confirm: Option<Create>,
 }
 
 impl Recovery {
-    pub(super) fn new(cx: &mut gpui::App) -> Self {
+    pub(super) fn new(cx: &mut Context<Dashboard>) -> Self {
         Self {
             name: Input::new(cx, "예) before-update", "", false),
             description: Input::new(cx, "선택 사항 · 최대 200자", "", false),
@@ -27,7 +30,7 @@ impl Recovery {
             details: None,
             measured: None,
             error: None,
-            page: 0,
+            browser: snapshot_browser::Browser::new(cx),
             editing: false,
             confirm: None,
         }
@@ -39,7 +42,7 @@ impl Recovery {
         self.details = None;
         self.measured = None;
         self.error = None;
-        self.page = 0;
+        self.browser.first_page();
         self.editing = false;
         self.confirm = None;
     }
@@ -307,7 +310,7 @@ impl Dashboard {
         if r.editing {
             card = card.child(self.snapshot_form(item, r, m, cx));
         }
-        card.child(snapshot_rows(snapshots, r.page, cx))
+        card.child(r.browser.render(snapshots, cx))
     }
 
     fn snapshot_form(&self, item: &Item, r: &Recovery, m: &Monitor, cx: &Context<Self>) -> Div {
@@ -383,61 +386,4 @@ fn time_text(point: &Point) -> String {
         t.hour(),
         t.minute()
     )
-}
-fn snapshot_rows(tree: &Tree, page: usize, cx: &Context<Dashboard>) -> Div {
-    const SIZE: usize = 6;
-    if tree.points.is_empty() {
-        return label("저장된 스냅샷이 없습니다.", 13., MUTED);
-    }
-    let mut rows = col().gap(px(9.));
-    for p in tree.points.iter().skip(page * SIZE).take(SIZE) {
-        let mut info = time_text(p);
-        if let Some(parent) = &p.parent {
-            info.push_str(&format!("  ·  부모 {parent}"));
-        }
-        if p.ram {
-            info.push_str("  ·  메모리 포함");
-        }
-        rows = rows.child(
-            col()
-                .gap(px(3.))
-                .child(
-                    row()
-                        .gap(px(8.))
-                        .child(bold(p.name.clone(), 13.).truncate())
-                        .when(tree.parent.as_ref() == Some(&p.name), |v| {
-                            v.child(label("현재 기준", 11., CPU))
-                        })
-                        .when_some(p.state.as_ref(), |v, state| {
-                            v.child(label(state.clone(), 12., ORANGE))
-                        })
-                        .child(label(info, 12., MUTED).ml_auto().truncate()),
-                )
-                .when(!p.description.is_empty(), |v| {
-                    v.child(label(p.description.clone(), 12., MUTED).truncate())
-                }),
-        );
-    }
-    let pages = tree.points.len().div_ceil(SIZE);
-    if pages > 1 {
-        let turn = |id, title, index| {
-            button(id, title, false).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(s) = &mut this.pve.selected {
-                    s.recovery.page = index;
-                }
-                cx.notify();
-            }))
-        };
-        rows = rows.child(
-            row()
-                .gap(px(5.))
-                .justify_end()
-                .when(page > 0, |v| v.child(turn("snap-prev", "이전", page - 1)))
-                .child(label(format!("{} / {pages}", page + 1), 12., MUTED))
-                .when(page + 1 < pages, |v| {
-                    v.child(turn("snap-next", "다음", page + 1))
-                }),
-        );
-    }
-    rows
 }
