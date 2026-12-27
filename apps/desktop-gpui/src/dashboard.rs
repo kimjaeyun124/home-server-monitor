@@ -279,7 +279,7 @@ impl Dashboard {
             focus,
             page: Page::Hosts,
             pve: proxmox_page::Panel::new(cx),
-            guest_tools: Default::default(),
+            guest_tools: guest_tools::Tools::new(cx),
             delivery: guest_deployments::Panel::new(cx),
             dokploy: dokploy_page::Panel::new(cx),
             range: 60,

@@ -639,6 +639,9 @@ impl Dashboard {
         let mut body = col()
             .id((scroll_area, self.page as usize))
             .overflow_y_scroll()
+            .when(self.page == Page::Docker, |v| {
+                v.track_scroll(&self.guest_tools.scroll)
+            })
             .when(
                 self.page == Page::Deployments && self.delivery.native(),
                 |v| v.track_scroll(&self.projects.scroll),
@@ -786,10 +789,11 @@ impl Dashboard {
                         body.child(self.guest_access(m, item, cx))
                     }
                 } else if self.page == Page::Docker {
-                    body.child(self.guest_access(m, item, cx))
-                        .when(self.pve.route(m).is_some(), |r| {
-                            r.child(self.guest_docker(m, w.viewport_size().width < px(1010.), cx))
-                        })
+                    if self.pve.route(m).is_some() {
+                        body.child(self.guest_docker(m, w.viewport_size().width < px(1010.), cx))
+                    } else {
+                        body.child(self.guest_access(m, item, cx))
+                    }
                 } else if self.page == Page::Storage {
                     body.child(self.guest_storage(item))
                         .when(self.pve.route(m).is_some(), |r| {
@@ -815,6 +819,13 @@ impl Dashboard {
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                 if this.form.is_some() {
                     this.handle_key(e, w, cx);
+                    return;
+                }
+                if this.page == Page::Docker
+                    && this.pve.route(this.monitor.read(cx)).is_some()
+                    && this.guest_tools.search_key(e, w, cx)
+                {
+                    cx.stop_propagation();
                     return;
                 }
                 if e.keystroke.key == "escape" {

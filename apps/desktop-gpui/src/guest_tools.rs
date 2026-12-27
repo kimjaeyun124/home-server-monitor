@@ -6,14 +6,21 @@ use crate::ssh::{
 };
 use std::time::{Duration, Instant};
 
+#[path = "guest_docker_list.rs"]
+mod guest_docker_list;
+use guest_docker_list::{List, Order, Scope};
+
 enum Reading {
     Containers(Docker),
     Storage(Vec<Volume>),
 }
 
-#[derive(Default)]
 pub(super) struct Tools {
     docker: Docker,
+    list: List,
+    search: Entity<Input>,
+    expanded: Option<String>,
+    pub scroll: gpui::ScrollHandle,
     volumes: Vec<Volume>,
     busy: Option<Page>,
     last: Option<(Page, Instant)>,
@@ -23,6 +30,73 @@ pub(super) struct Tools {
 }
 
 impl Tools {
+    pub fn new(cx: &mut Context<Dashboard>) -> Self {
+        let search = Input::new(cx, "이름, 이미지, 프로젝트, ID 검색", "", false);
+        cx.observe(&search, |this, _, cx| {
+            this.guest_tools.list_changed();
+            cx.notify();
+        })
+        .detach();
+        Self {
+            docker: Docker::default(),
+            list: List::default(),
+            search,
+            expanded: None,
+            scroll: gpui::ScrollHandle::new(),
+            volumes: vec![],
+            busy: None,
+            last: None,
+            error: None,
+            pending: None,
+            notice: None,
+        }
+    }
+
+    fn list_changed(&mut self) {
+        self.cancel();
+        self.expanded = None;
+        self.scroll.set_offset(Default::default());
+    }
+
+    pub fn search_key(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Dashboard>,
+    ) -> bool {
+        let search = self.search.read(cx);
+        let k = &e.keystroke;
+        if k.modifiers.platform
+            && k.key == "f"
+            && !k.modifiers.shift
+            && !k.modifiers.alt
+            && !k.modifiers.control
+        {
+            self.scroll.set_offset(Default::default());
+            w.focus(&search.focus.clone(), cx);
+            cx.notify();
+            return true;
+        }
+        if k.key != "escape" {
+            return false;
+        }
+        if search.composing() {
+            return true;
+        }
+        if self.pending.is_some() {
+            self.cancel();
+        } else if search.focus.is_focused(w) && !search.text.is_empty() {
+            self.search
+                .update(cx, |input, cx| input.set(String::new(), cx));
+        } else if self.expanded.is_some() {
+            self.expanded = None;
+        } else {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
     pub fn cancel(&mut self) {
         self.pending = None;
     }
@@ -137,8 +211,21 @@ impl Dashboard {
         let mut panel = card().p(px(16.)).gap(px(12.)).child(
             row()
                 .gap(px(8.))
+                .h(px(30.))
                 .child(icon(path, CPU, 18.))
                 .child(bold(title, 15.))
+                .when(self.page == Page::Docker, |r| {
+                    r.when_some(self.pve.current(self.monitor.read(cx)), |r, item| {
+                        r.child(label(item.guest.label(), 12., MUTED).min_w_0().truncate())
+                            .child(
+                                button("guest-docker-overview", "게스트 개요", false)
+                                    .flex_shrink_0()
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.guest_navigate(Page::Overview, w, cx)
+                                    })),
+                            )
+                    })
+                })
                 .when(t.busy.is_some(), |r| {
                     r.child(label("조회 및 작업 중…", 12., MUTED).ml_auto())
                 })
@@ -193,39 +280,156 @@ impl Dashboard {
         panel
     }
 
-    pub(super) fn guest_docker(&self, m: &Monitor, narrow: bool, cx: &Context<Self>) -> Div {
+    fn guest_docker_filters(&self, count: usize, cx: &Context<Self>) -> Div {
         let t = &self.guest_tools;
-        let mut panel = self.tools_card("Docker 컨테이너", BOX, cx);
-        let Some(route) = self.pve.route(m) else {
-            return div();
+        let total = t.docker.items.len();
+        let running = t.docker.items.iter().filter(|c| c.running()).count();
+        let filtering = t.list.scope != Scope::All || !t.search.read(cx).text.trim().is_empty();
+        let active = filtering || t.list.order != Order::Default;
+        let search = row()
+            .flex_1()
+            .min_w_0()
+            .gap(px(7.))
+            .h(px(34.))
+            .child(div().flex_1().min_w_0().child(t.search.clone()))
+            .child(label("⌘F", 11., MUTED));
+        col()
+            .gap(px(9.))
+            .child(
+                row()
+                    .gap(px(12.))
+                    .child(search)
+                    .child(label(
+                        if filtering {
+                            format!("검색 결과 {count} / {total}개")
+                        } else {
+                            format!("전체 {total}개")
+                        },
+                        12.,
+                        INK,
+                    ))
+                    .when(!filtering, |r| {
+                        r.child(row().gap(px(5.)).child(dot(GREEN)).child(label(
+                            format!("실행 중 {running}개"),
+                            12.,
+                            GREEN,
+                        )))
+                    })
+                    .when(active, |r| {
+                        r.child(
+                            button("inside-reset", "초기화", false).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    let t = &mut this.guest_tools;
+                                    t.list = List::default();
+                                    t.search.update(cx, |f, cx| f.set(String::new(), cx));
+                                    t.list_changed();
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    }),
+            )
+            .child(
+                row()
+                    .gap(px(4.))
+                    .flex_wrap()
+                    .children(
+                        Scope::OPTIONS
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (scope, title))| {
+                                button(("inside-scope", i), title, t.list.scope == scope).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        let t = &mut this.guest_tools;
+                                        t.list.scope = scope;
+                                        t.list_changed();
+                                        cx.notify();
+                                    }),
+                                )
+                            }),
+                    )
+                    .child(
+                        row()
+                            .gap(px(3.))
+                            .ml_auto()
+                            .child(label("정렬", 12., MUTED))
+                            .children(Order::OPTIONS.into_iter().enumerate().map(
+                                |(i, (order, title))| {
+                                    button(("inside-order", i), title, t.list.order == order)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let t = &mut this.guest_tools;
+                                            t.list.order = order;
+                                            t.list_changed();
+                                            cx.notify();
+                                        }))
+                                },
+                            )),
+                    ),
+            )
+    }
+
+    fn guest_docker_detail(
+        &self,
+        c: &Container,
+        route: &crate::ssh::guest::GuestRoute,
+        cx: &Context<Self>,
+    ) -> Div {
+        let t = &self.guest_tools;
+        let id = c.identifier().to_string();
+        let image = if c.image.is_empty() {
+            "—"
+        } else {
+            c.image.as_str()
         };
-        if let Some(note) = &t.notice {
-            panel = panel.child(label(note.clone(), 12., INK));
-        }
-        if let Some((c, action)) = &t.pending {
-            panel = panel.child(
+        let mut detail =
+            col()
+                .p(px(12.))
+                .gap(px(8.))
+                .rounded(px(8.))
+                .bg(rgb(0xf6f8fc))
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(bold(c.name.clone(), 13.).flex_1().min_w_0())
+                        .child(label(format!("ID  {}", &id[..12]), 12., MUTED))
+                        .child(button("inside-copy-id", "전체 ID 복사", false).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
+                                this.guest_tools.notice =
+                                    Some("컨테이너 ID를 복사했습니다.".into());
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(label(format!("이미지    {image}"), 12., INK))
+                .when_some(c.project.clone(), |r, p| {
+                    r.child(label(format!("Compose    {p}"), 12., MUTED))
+                });
+        if let Some((item, action)) = &t.pending
+            && item == c
+        {
+            return detail.child(
                 col()
-                    .p(px(12.))
-                    .rounded(px(8.))
+                    .rounded(px(7.))
                     .bg(rgb(0xfff6ea))
+                    .p(px(10.))
                     .gap(px(6.))
                     .child(bold(
-                        format!("{}   /   {}", route.guest.label(), c.name),
+                        format!(
+                            "{}  /  {}  ·  {}",
+                            route.guest.label(),
+                            item.name,
+                            action.label()
+                        ),
                         13.,
                     ))
                     .child(
                         row()
                             .gap(px(8.))
                             .child(
-                                label(
-                                    format!(
-                                        "{} 작업을 실행할까요? 서비스에 영향을 줄 수 있습니다.",
-                                        action.label()
-                                    ),
-                                    12.,
-                                    ORANGE,
-                                )
-                                .flex_1(),
+                                label("실행하면 서비스에 영향을 줄 수 있습니다.", 12., ORANGE)
+                                    .flex_1()
+                                    .min_w_0(),
                             )
                             .child(button("cancel-guest-docker", "취소", false).on_click(
                                 cx.listener(|this, _, _, cx| {
@@ -239,38 +443,106 @@ impl Dashboard {
                     ),
             );
         }
-        if t.docker.items.is_empty() && t.error.is_none() && t.busy.is_none() {
-            return panel.child(label("등록된 컨테이너가 없습니다.", 13., MUTED));
+        if t.busy.is_some() {
+            return detail.child(label("작업이 끝나면 제어할 수 있습니다.", 12., MUTED).h(px(30.)));
         }
-        for (index, c) in t.docker.items.iter().enumerate() {
-            let mut line = row()
-                .id(("inside-docker", index))
-                .gap(px(9.))
-                .py(px(10.))
-                .border_t_1()
-                .border_color(rgb(LINE))
-                .child(icon(BOX, CPU, 17.))
-                .child(
-                    col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(4.))
-                        .child(bold(c.name.clone(), 13.).truncate())
-                        .child(label(c.image.clone(), 12., MUTED).truncate()),
-                )
-                .child(label(
-                    c.label(),
-                    12.,
-                    if c.running() { GREEN } else { MUTED },
+        if t.pending.is_none() {
+            let mut actions = row().gap(px(8.));
+            let mut allowed = false;
+            for op in [Action::Start, Action::Stop, Action::Restart]
+                .into_iter()
+                .filter(|a| a.allowed(c))
+            {
+                allowed = true;
+                let item = c.clone();
+                let session = route.session.clone();
+                actions = actions.child(button(op.label(), op.label(), false).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        let tools = &mut this.guest_tools;
+                        if session.upgrade().is_some()
+                            && tools.expanded.as_deref() == Some(item.identifier())
+                            && tools.busy.is_none()
+                            && tools.pending.is_none()
+                            && tools.docker.items.contains(&item)
+                        {
+                            tools.pending = Some((item.clone(), op));
+                            tools.notice = None;
+                            cx.notify();
+                        }
+                    }),
                 ));
-            if !narrow && let Some((cpu, mem)) = t.docker.usage.get(c.identifier()) {
-                line = line.child(
-                    col()
-                        .w(px(95.))
-                        .child(label(format!("CPU  {cpu}"), 12., INK).truncate())
-                        .child(label(mem.clone(), 12., MUTED).truncate()),
-                );
             }
+            if allowed {
+                detail = detail.child(actions);
+            }
+        }
+        detail
+    }
+
+    pub(super) fn guest_docker(&self, m: &Monitor, narrow: bool, cx: &Context<Self>) -> Div {
+        let t = &self.guest_tools;
+        let Some(route) = self.pve.route(m) else {
+            return div();
+        };
+        let mut panel = self.tools_card("Docker 컨테이너", BOX, cx);
+        if let Some(note) = &t.notice {
+            panel = panel.child(label(note.clone(), 12., INK));
+        }
+        let rows = t.list.select(&t.docker, &t.search.read(cx).text);
+        panel = panel.child(self.guest_docker_filters(rows.len(), cx));
+        if rows.is_empty() {
+            if t.busy.is_some() || matches!(t.error, Some((Page::Docker, _))) {
+                return panel;
+            }
+            let hint = if t.docker.items.is_empty() {
+                "등록된 컨테이너가 없습니다."
+            } else {
+                "일치하는 컨테이너가 없습니다. 검색어나 상태를 변경해 보세요."
+            };
+            return panel.child(label(hint, 13., MUTED).py(px(16.)).text_center());
+        }
+        let mut table = col();
+        if !narrow {
+            table = table.child(
+                row()
+                    .gap(px(9.))
+                    .h(px(32.))
+                    .px(px(10.))
+                    .bg(rgb(0xf5f7fb))
+                    .rounded(px(6.))
+                    .child(label("컨테이너", 12., MUTED).flex_1())
+                    .child(label("상태", 12., MUTED).w(px(80.)))
+                    .child(label("CPU", 12., MUTED).w(px(70.)).text_right())
+                    .child(label("메모리", 12., MUTED).w(px(92.)).text_right())
+                    .child(label("작업", 12., MUTED).w(px(186.)).text_center()),
+            );
+        }
+        for (i, entry) in rows.into_iter().enumerate() {
+            let c = entry.item;
+            let id = c.identifier();
+            let expanded = t.expanded.as_deref() == Some(id);
+            let color = match c.state.as_str() {
+                "running" => GREEN,
+                "restarting" | "dead" => ORANGE,
+                _ => MUTED,
+            };
+            let cpu = entry.cpu.map_or("—", |v| v.0);
+            let memory = entry.memory.map_or("—", |v| v.0);
+            let name = match &c.project {
+                Some(project) => format!("{project}  ·  {}", c.image),
+                None if c.image.is_empty() => format!("ID  {}", &id[..12]),
+                None => c.image.clone(),
+            };
+            let info = col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(4.))
+                .child(bold(c.name.clone(), 13.).truncate())
+                .child(label(name, 12., MUTED).truncate())
+                .when(narrow, |r| {
+                    r.child(label(format!("CPU  {cpu}     메모리  {memory}"), 12., INK).truncate())
+                });
+            let mut actions = row().w(px(186.)).flex_shrink_0().justify_end().gap(px(5.));
             for (title, target) in [
                 ("터미널", Target::Shell(c.clone())),
                 ("로그", Target::Logs(c.clone())),
@@ -279,8 +551,17 @@ impl Dashboard {
                     continue;
                 }
                 let session = route.session.clone();
-                line = line.child(button((title, index), title, false).on_click(cx.listener(
-                    move |this, _, w, cx| {
+                actions = actions.child(
+                    button(
+                        SharedString::from(format!("inside-{id}-{title}")),
+                        title,
+                        false,
+                    )
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("{} {title}", c.name))
+                    .on_click(cx.listener(move |this, _, w, cx| {
                         if let Some(route) = this.pve.route(this.monitor.read(cx))
                             && session.ptr_eq(&route.session)
                         {
@@ -291,32 +572,85 @@ impl Dashboard {
                                 cx,
                             );
                         }
-                    },
-                )));
+                    })),
+                );
             }
-            if t.busy.is_none() && t.pending.is_none() {
-                for op in [Action::Start, Action::Stop, Action::Restart]
-                    .into_iter()
-                    .filter(|a| a.allowed(c))
+            // 펼치기 전 행의 위치를 써야 첫 클릭에도 올바른 위치로 이동한다.
+            let anchor = gpui::ScrollAnchor::for_handle(t.scroll.clone());
+            let target = anchor.clone();
+            let key = id.to_string();
+            let toggle = move |this: &mut Self,
+                               event: &ClickEvent,
+                               w: &mut Window,
+                               cx: &mut Context<Self>| {
+                let tools = &mut this.guest_tools;
+                tools.cancel();
+                tools.expanded = (tools.expanded.as_deref() != Some(&key)).then(|| key.clone());
+                if tools.expanded.is_some()
+                    && tools.scroll.bounds().bottom() - event.position().y < px(225.)
                 {
-                    let item = c.clone();
-                    let session = route.session.clone();
-                    line = line.child(button((op.label(), index), op.label(), true).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if session.upgrade().is_some()
-                                && this.guest_tools.busy.is_none()
-                                && this.guest_tools.docker.items.contains(&item)
-                            {
-                                this.guest_tools.pending = Some((item.clone(), op));
-                                this.guest_tools.notice = None;
-                                cx.notify();
-                            }
-                        }),
-                    ));
+                    target.scroll_to(w, cx);
                 }
-            }
-            panel = panel.child(line);
+                tools.notice = None;
+                cx.notify()
+            };
+            let row_name = row()
+                .id(SharedString::from(format!("inside-name-{id}")))
+                .cursor_pointer()
+                .gap(px(9.))
+                .flex_1()
+                .min_w_0()
+                .on_click(cx.listener(toggle.clone()))
+                .child(icon(BOX, CPU, 16.).flex_shrink_0())
+                .child(info);
+            actions = actions.child(
+                button(
+                    SharedString::from(format!("inside-info-{id}")),
+                    if expanded { "접기" } else { "상세" },
+                    expanded,
+                )
+                .role(gpui::Role::Button)
+                .aria_label(format!("{} 상세 정보", c.name))
+                .on_click(cx.listener(toggle)),
+            );
+            let line = row()
+                .id(SharedString::from(format!("inside-row-{id}")))
+                .gap(px(9.))
+                .px(px(10.))
+                .py(px(11.))
+                .flex_shrink_0()
+                .when(i > 0, |r| r.border_t_1().border_color(rgb(LINE)))
+                .anchor_scroll(Some(anchor))
+                .when(expanded, |r| r.bg(rgb(0xf6f8fc)))
+                .hover(|r| r.bg(rgb(0xf5f8fd)))
+                .child(row_name)
+                .child(
+                    row()
+                        .w(px(80.))
+                        .gap(px(5.))
+                        .flex_shrink_0()
+                        .child(dot(color))
+                        .child(label(c.label(), 12., color)),
+                )
+                .when(!narrow, |r| {
+                    r.child(
+                        label(cpu.to_owned(), 13., INK)
+                            .w(px(70.))
+                            .text_right()
+                            .truncate(),
+                    )
+                    .child(
+                        label(memory.to_owned(), 13., INK)
+                            .w(px(92.))
+                            .text_right()
+                            .truncate(),
+                    )
+                })
+                .child(actions);
+            table = table.child(line).when(expanded, |r| {
+                r.child(self.guest_docker_detail(c, &route, cx))
+            });
         }
-        panel
+        panel.child(table)
     }
 }
