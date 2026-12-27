@@ -142,7 +142,7 @@ impl Dashboard {
             if !m.platform && key.key == "escape" && edit.continue_writing(w, cx) {
                 return true;
             }
-            return self.branch_key(e, w, cx);
+            return self.branch_key(e, w, cx) || self.variable_key(e, w, cx);
         }
         if p.selected.is_some() {
             if key.key == "escape" && !m.platform && !e.is_held {
