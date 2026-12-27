@@ -171,6 +171,60 @@ mod tests {
     }
 
     #[test]
+    fn points_to_a_unique_match_but_never_substitutes_a_different_guest_on_enter() {
+        let mut list = GuestList::default();
+        let mut items = inventory();
+        for query in ["", "db", "missing"] {
+            list.search_changed(&items, query);
+            assert!(list.cursor.is_none());
+        }
+        list.search_changed(&items, "#2");
+        assert_eq!(list.pointed(&list.select(&items, "#2")), Some(0));
+        items[1].guest.name = "replacement".into();
+        assert!(list.pointed(&list.select(&items, "#2")).is_none());
+        list.search_changed(&items, "replacement");
+        items[1].guest.status = "stopped".into();
+        assert!(list.pointed(&list.select(&items, "replacement")).is_none());
+    }
+
+    #[test]
+    fn arrows_cross_both_page_edges_and_clamp_at_the_last_item() {
+        let mut items = vec![inventory()[1].clone(); PAGE_SIZE + 1];
+        for (i, item) in items.iter_mut().enumerate() {
+            item.guest.vmid = i as u32 + 200;
+        }
+        let mut list = GuestList::default();
+        let shown = list.select(&items, "");
+        list.step(&shown, true);
+        assert_eq!(list.pointed(&shown), Some(PAGE_SIZE - 1));
+        list.step(&shown, false);
+        list.step(&shown, false);
+        assert_eq!(list.page, 1);
+        assert_eq!(list.pointed(&shown), Some(PAGE_SIZE));
+        list.step(&shown, true);
+        assert_eq!(list.page, 0);
+        assert_eq!(list.pointed(&shown), Some(PAGE_SIZE - 1));
+        list.step(&[], false);
+        assert!(list.cursor.is_none());
+    }
+
+    #[test]
+    fn keeps_the_candidate_when_only_measurements_change() {
+        let mut items = inventory();
+        let mut list = GuestList {
+            order: Order::Cpu,
+            ..Default::default()
+        };
+        list.step(&list.select(&items, ""), false);
+        assert_eq!(list.cursor.as_ref().unwrap().vmid, 2);
+        items[0].cpu = Some(0.9);
+        let shown = list.select(&items, "");
+        assert_eq!(list.pointed(&shown), Some(1));
+        list.step(&shown, true);
+        assert_eq!(list.cursor.unwrap().vmid, 4);
+    }
+
+    #[test]
     fn exact_number_does_not_match_longer_ids_or_tags() {
         let mut items = inventory();
         items[0].guest.vmid = 20;
