@@ -80,6 +80,19 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 impl LocalFile {
+    // 대기열에서 같은 이름의 원본을 구별한다. 로컬 경로는 직렬화 대상에서 제외한다.
+    pub fn source_folder(&self) -> Option<&str> {
+        self.path
+            .parent()?
+            .file_name()?
+            .to_str()
+            .filter(|s| !s.chars().any(char::is_control))
+    }
+
+    pub fn same_selection(&self, other: &Self) -> bool {
+        self.path == other.path && self.unchanged(&other.original)
+    }
+
     pub fn prepare(path: PathBuf) -> Result<Self, String> {
         let name = path
             .file_name()

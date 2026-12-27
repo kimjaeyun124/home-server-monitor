@@ -32,6 +32,38 @@ fn size_label(size: u64) -> String {
     size.to_string()
 }
 
+// 중복은 이름끼리 모으고, 나머지 행과 실제 전송 큐는 선택한 순서를 보존한다.
+fn upload_order<'a>(
+    names: impl ExactSizeIterator<Item = &'a str>,
+    conflicts: &HashSet<&str>,
+    start: usize,
+) -> (Vec<usize>, usize) {
+    if conflicts.is_empty() {
+        return ((0..names.len()).skip(start).take(PAGE).collect(), 0);
+    }
+    let mut issues = Vec::new();
+    let mut rest = Vec::new();
+    for (index, name) in names.enumerate() {
+        if conflicts.contains(name) {
+            issues.push((name, index));
+        } else {
+            rest.push(index);
+        }
+    }
+    let count = issues.len();
+    issues.sort_unstable();
+    (
+        issues
+            .into_iter()
+            .map(|(_, index)| index)
+            .chain(rest)
+            .skip(start)
+            .take(PAGE)
+            .collect(),
+        count,
+    )
+}
+
 fn modified(seconds: i64) -> String {
     let Ok(t) = OffsetDateTime::from_unix_timestamp(seconds) else {
         return "—".into();
@@ -195,7 +227,11 @@ impl Dashboard {
                 });
             panel = panel.child(path);
         } else {
-            panel = panel.child(label(format!("대상 폴더   {location}"), 12., MUTED));
+            panel = panel.child(
+                label(format!("대상 폴더   {location}"), 12., MUTED)
+                    .id("storage-destination")
+                    .anchor_scroll(Some(f.path_anchor.clone())),
+            );
         }
         match &f.mode {
             Mode::Name(item) => {
@@ -542,6 +578,22 @@ impl Dashboard {
         } else {
             HashSet::new()
         };
+        let nav = row()
+            .gap(px(6.))
+            .when(!conflicts.is_empty() && f.page > 0, |r| {
+                r.child(
+                    control("first-upload-conflict", "첫 중복 보기", false).on_click(cx.listener(
+                        |this, _, w, cx| {
+                            this.files.page = 0;
+                            this.files.path_anchor.scroll_to(w, cx);
+                            cx.notify();
+                        },
+                    )),
+                )
+            });
+        let (pages, start) = self.file_pages(nav, files.len(), cx);
+        let (order, issues) =
+            upload_order(files.iter().map(|f| f.name.as_str()), &conflicts, start);
         let total = files
             .iter()
             .fold(0u64, |sum, item| sum.saturating_add(item.size));
@@ -573,7 +625,7 @@ impl Dashboard {
         );
         if !conflicts.is_empty() {
             view = view.child(label(
-                "이름이 겹치는 항목을 대기열에서 제외하세요. 기존 파일은 유지됩니다.",
+                format!("이름이 겹치는 파일 {issues}개를 목록 맨 앞에 모았습니다. 제외해도 Mac과 서버의 원본은 유지됩니다."),
                 12.,
                 ORANGE,
             ));
@@ -602,45 +654,70 @@ impl Dashboard {
                     ),
                 );
         }
-        let (pages, start) = self.file_pages(row().gap(px(6.)), files.len(), cx);
-        view.when(files.len() > PAGE, |v| v.child(pages)).children(
-            files
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(PAGE)
-                .map(|(i, file)| {
-                    let conflict = conflicts.contains(file.name.as_str());
-                    row()
-                        .h(px(34.))
-                        .gap(px(9.))
-                        .border_t_1()
-                        .border_color(rgb(LINE))
-                        .child(icon(FILE, MUTED, 16.))
-                        .child(
-                            label(file.name.clone(), 13., INK)
-                                .flex_1()
-                                .min_w_0()
-                                .truncate(),
-                        )
-                        .when(conflict, |r| r.child(label("이름 중복", 12., ORANGE)))
-                        .child(label(size_label(file.size), 12., MUTED))
-                        .when(idle, |r| {
-                            r.child(button(("exclude", i), "제외", false).on_click(cx.listener(
-                                move |this, _, w, cx| {
-                                    if this.files.busy.is_none()
-                                        && let Mode::Upload { files, .. } = &mut this.files.mode
-                                    {
-                                        files.remove(i);
-                                        if files.is_empty() {
-                                            this.cancel_files(w, cx);
-                                        }
-                                        cx.notify();
+        view.when(files.len() > PAGE, |v| v.child(pages))
+            .children(order.into_iter().map(|i| {
+                let file = &files[i];
+                let conflict = conflicts.contains(file.name.as_str());
+                let reason = if conflict && f.conflicts(&file.name) {
+                    "서버에 있음"
+                } else {
+                    "대기열 중복"
+                };
+                let source = file.source_folder();
+                let tip = source.map_or_else(
+                    || file.name.clone(),
+                    |name| format!("{name} / {}", file.name),
+                );
+                row()
+                    .h(px(if conflict { 52. } else { 34. }))
+                    .gap(px(9.))
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .child(icon(FILE, if conflict { ORANGE } else { MUTED }, 16.))
+                    .child(
+                        col()
+                            .id(("upload-origin", i))
+                            .flex_1()
+                            .min_w_0()
+                            .child(label(file.name.clone(), 13., INK).truncate())
+                            .when(conflict, |v| {
+                                v.child(
+                                    label(
+                                        format!(
+                                            "대기열 {}번   ·   원본 폴더  {}",
+                                            i + 1,
+                                            source.unwrap_or("—")
+                                        ),
+                                        11.,
+                                        MUTED,
+                                    )
+                                    .truncate(),
+                                )
+                            })
+                            .tooltip(move |_, cx| cx.new(|_| ToolLabel(tip.clone().into())).into()),
+                    )
+                    .when(conflict, |r| r.child(label(reason, 12., ORANGE)))
+                    .child(label(size_label(file.size), 12., MUTED))
+                    .when(idle, |r| {
+                        let expected = file.clone();
+                        r.child(button(("exclude", i), "제외", false).on_click(cx.listener(
+                            move |this, event: &ClickEvent, w, cx| {
+                                if event.click_count() == 1
+                                    && this.files.busy.is_none()
+                                    && let Mode::Upload { files, .. } = &mut this.files.mode
+                                    && files
+                                        .get(i)
+                                        .is_some_and(|item| expected.same_selection(item))
+                                {
+                                    files.remove(i);
+                                    if files.is_empty() {
+                                        this.cancel_files(w, cx);
                                     }
-                                },
-                            )))
-                        })
-                }),
-        )
+                                    cx.notify();
+                                }
+                            },
+                        )))
+                    })
+            }))
     }
 }
