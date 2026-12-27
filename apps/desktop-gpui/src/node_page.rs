@@ -1,6 +1,7 @@
 //! 전체 개요는 선택한 게스트의 할당량과 분리해 본체에서 측정한 값만 표시한다.
 use super::proxmox_page::memory;
 use super::*;
+use crate::proxmox_targets::management::Item;
 use crate::{
     ssh::node::{Overview, Snapshot, Space},
     ubuntu::value,
@@ -198,7 +199,7 @@ fn storage(s: &Snapshot) -> Div {
 impl Dashboard {
     pub(super) fn node_overview(&self, m: &Monitor, cx: &Context<Self>) -> Div {
         let summary = &m.pve.node;
-        let mut body = col().gap(px(12.)).flex_shrink_0();
+        let body = col().gap(px(12.)).flex_shrink_0();
         if let Some(message) = summary.error {
             return body.child(
                 card()
@@ -218,60 +219,211 @@ impl Dashboard {
             };
             return body.child(card().p(px(16.)).child(label(message, 13., MUTED)));
         };
-        body = body
-            .child(metrics(s, summary))
+        body.child(metrics(s, summary))
             .child(system(s))
-            .child(storage(s));
-        let mut items: Vec<_> = m
-            .pve
-            .items
-            .iter()
-            .filter(|i| i.guest.status == "running" && i.guest.node == s.node)
-            .collect();
-        let detail = match items.len() {
-            0 => "실행 중인 게스트가 없습니다.".to_string(),
-            n @ 1..=3 => format!("{n}대  ·  CPU 사용률 순"),
-            n => format!("{n}대 중 CPU 사용률 상위 3대"),
-        };
-        let mut guests = card().p(px(16.)).gap(px(10.)).child(
+            .child(self.node_guest_card(&m.pve.items, &s.node, cx))
+            .child(storage(s))
+    }
+
+    fn node_guest_card(&self, items: &[Item], node: &str, cx: &Context<Self>) -> Div {
+        let ranking = &self.node_guests;
+        let rows = ranking.for_node(items, node);
+        let count = rows.len();
+        let mut panel = card().p(px(16.)).gap(px(10.)).child(
             row()
                 .gap(px(9.))
                 .child(icon(BOX, CPU, 17.))
                 .child(bold("실행 중인 게스트", 15.))
-                .child(label(detail, 12., MUTED))
-                .child(button("node-guests", "전체 보기", true).ml_auto().on_click(
-                    cx.listener(|this, _, w, cx| this.guest_navigate(Page::Hosts, w, cx)),
-                )),
+                .child(label(
+                    if count > 3 && !ranking.expanded {
+                        format!("{count}대 중 상위 3대")
+                    } else {
+                        format!("{count}대")
+                    },
+                    12.,
+                    MUTED,
+                ))
+                .child(
+                    button("node-guests", "서버 목록", false)
+                        .ml_auto()
+                        .on_click(cx.listener(|this, _, w, cx| this.find_node_guest(None, w, cx))),
+                ),
         );
-        items.sort_by(|a, b| {
-            b.cpu
-                .unwrap_or(-1.)
-                .total_cmp(&a.cpu.unwrap_or(-1.))
-                .then_with(|| b.mem.cmp(&a.mem))
-        });
-        for item in items.iter().take(3) {
-            let guest = &item.guest;
-            let kind = if guest.kind == "qemu" { "VM" } else { "LXC" };
-            let cpu = value(item.cpu.map(|v| v as f32 * 100.), "%");
-            let ram = item.mem.map(memory).unwrap_or_else(|| "—".into());
-            guests = guests.child(
-                row()
-                    .gap(px(10.))
-                    .child(dot(GREEN))
-                    .child(label(format!("{kind} {}", guest.vmid), 12., MUTED).w(px(65.)))
-                    .child(bold(guest.name.clone(), 13.).flex_1().min_w_0().truncate())
-                    .child(
-                        label(format!("CPU  {cpu}"), 13., INK)
-                            .w(px(111.))
-                            .text_right(),
-                    )
-                    .child(
-                        label(format!("메모리  {ram}"), 13., INK)
-                            .w(px(155.))
-                            .text_right(),
-                    ),
-            );
+        if count == 0 {
+            return panel.child(label(
+                "이 노드에서 실행 중인 게스트가 없습니다.",
+                13.,
+                MUTED,
+            ));
         }
-        body.child(guests)
+        panel =
+            panel.child(
+                row()
+                    .gap(px(5.))
+                    .flex_wrap()
+                    .children(
+                        [
+                            (Metric::Cpu, "CPU 사용률"),
+                            (Metric::Memory, "메모리 사용량"),
+                            (Metric::Ratio, "메모리 사용률"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (metric, title))| {
+                            button(("rank-by", i), title, ranking.metric == metric)
+                                .child(div().w(px(10.)).when(ranking.metric == metric, |r| {
+                                    r.child(label("↓", 12., CPU))
+                                }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.node_guests.metric = metric;
+                                    cx.notify();
+                                }))
+                        }),
+                    )
+                    .when(count > 3, |r| {
+                        r.child(
+                            button(
+                                "node-expand",
+                                if ranking.expanded {
+                                    "상위 3대만"
+                                } else {
+                                    "모두 펼치기"
+                                },
+                                false,
+                            )
+                            .ml_auto()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.node_guests.expanded = !this.node_guests.expanded;
+                                cx.notify();
+                            })),
+                        )
+                    }),
+            );
+        for item in rows.iter().take(if ranking.expanded { count } else { 3 }) {
+            let guest = item.guest.clone();
+            let kind = if guest.kind == "qemu" { "VM" } else { "LXC" };
+            let name = if guest.name.is_empty() {
+                format!("{kind} {}", guest.vmid)
+            } else {
+                guest.name.clone()
+            };
+            let cpu = Metric::Cpu.read(item);
+            let ratio = Metric::Ratio.read(item);
+            let cpu_text = cpu.map_or_else(|| "—".into(), |c| format!("{:.1}%", c * 100.));
+            let mem_text = item.mem.map(memory).unwrap_or_else(|| "—".into());
+            let ram = match (item.maxmem, ratio) {
+                (Some(max), Some(r)) => {
+                    format!("{mem_text} / {}  ·  {:.1}%", memory(max), r * 100.)
+                }
+                _ => format!("{mem_text}  ·  —"),
+            };
+            let full = guest.label();
+            panel =
+                panel.child(
+                    row()
+                        .id(("node-resource", guest.vmid))
+                        .w_full()
+                        .gap(px(14.))
+                        .p(px(9.))
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .hover(|r| r.bg(rgb(0xf2f6fc)))
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| console::ToolLabel(full.clone().into())).into()
+                        })
+                        .child(icon(
+                            if guest.kind == "qemu" { DRIVE } else { BOX },
+                            MUTED,
+                            17.,
+                        ))
+                        .child(
+                            col()
+                                .gap(px(2.))
+                                .flex_1()
+                                .min_w_0()
+                                .child(bold(name, 13.).truncate())
+                                .child(label(format!("{kind}  {}", guest.vmid), 11., MUTED)),
+                        )
+                        .child(gauge("CPU", cpu_text, cpu, CPU).w(px(112.)))
+                        .child(gauge("메모리", ram, ratio, MEMORY).w(px(242.)))
+                        .child(label("찾기  ›", 12., CPU).flex_shrink_0())
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.find_node_guest(Some(&guest), w, cx)
+                        })),
+                );
+        }
+        panel.child(label(
+            "사용률은 게스트에 할당한 자원 기준입니다. 행을 누르면 서버 목록에서 찾습니다.",
+            12.,
+            MUTED,
+        ))
+    }
+}
+
+fn gauge(title: &'static str, text: String, ratio: Option<f64>, color: u32) -> Div {
+    col()
+        .gap(px(5.))
+        .child(
+            row()
+                .justify_between()
+                .child(label(title, 11., MUTED))
+                .child(label(text, 12., INK).truncate()),
+        )
+        .child(
+            div()
+                .h(px(4.))
+                .w_full()
+                .rounded_full()
+                .bg(rgb(LINE))
+                .when_some(ratio, |bar, r| {
+                    bar.child(
+                        div()
+                            .w(relative(r.clamp(0., 1.) as f32))
+                            .h_full()
+                            .rounded_full()
+                            .bg(rgb(color)),
+                    )
+                }),
+        )
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Metric {
+    #[default]
+    Cpu,
+    Memory,
+    Ratio,
+}
+
+impl Metric {
+    fn read(self, item: &Item) -> Option<f64> {
+        match self {
+            Self::Cpu => item.cpu.filter(|n| n.is_finite() && *n >= 0.),
+            Self::Memory => item.mem.map(|m| m as f64),
+            Self::Ratio => Some(item.mem? as f64 / item.maxmem.filter(|m| *m > 0)? as f64),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Ranking {
+    metric: Metric,
+    expanded: bool,
+}
+
+impl Ranking {
+    fn for_node<'a>(&self, items: &'a [Item], node: &str) -> Vec<&'a Item> {
+        let mut rows: Vec<_> = items
+            .iter()
+            .filter(|i| i.guest.status == "running" && i.guest.node == node)
+            .collect();
+        rows.sort_unstable_by(|a, b| {
+            self.metric
+                .read(b)
+                .partial_cmp(&self.metric.read(a))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.guest.vmid.cmp(&b.guest.vmid))
+        });
+        rows
     }
 }
