@@ -316,3 +316,89 @@ impl Dashboard {
         cx.notify();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn item(id: u32) -> Item {
+        serde_json::from_value(json!({"vmid":id,"type":"lxc","node":"west","name":"archive","status":"running","maxcpu":2,"cpu":0.42,"maxmem":2097152,"mem":1048576,"maxdisk":4294967296_u64,"netin":123,"netout":131072,"uptime":90060})).unwrap()
+    }
+
+    #[test]
+    fn status_changes_follow_the_same_guest_but_reused_numbers_do_not() {
+        let a = item(410).guest;
+        let mut b = a.clone();
+        b.status = "stopped".into();
+        assert!(same(&a, &b));
+        for (node, kind, name) in [
+            ("east", "lxc", "archive"),
+            ("west", "qemu", "archive"),
+            ("west", "lxc", "replacement"),
+        ] {
+            b.node = node.into();
+            b.kind = kind.into();
+            b.name = name.into();
+            assert!(!same(&a, &b));
+        }
+    }
+
+    #[test]
+    fn caps_the_selection_and_keeps_column_order_when_replacing_a_guest() {
+        let mut c = Comparison {
+            client: std::sync::Weak::new(),
+            guests: vec![],
+            viewing: false,
+        };
+        for id in [12, 3, 4, 1] {
+            c.toggle(&item(id).guest)
+        }
+        assert!(c.full());
+        assert!(!c.contains(&item(1).guest));
+        c.toggle(&item(3).guest);
+        c.toggle(&item(1).guest);
+        assert_eq!(
+            c.guests.iter().map(|g| g.vmid).collect::<Vec<_>>(),
+            [12, 4, 1]
+        );
+    }
+
+    #[test]
+    fn stopped_guests_keep_allocations_but_hide_stale_runtime_counters() {
+        let mut i = item(21);
+        assert_eq!(Metric::Cpu.value(&i).as_deref(), Some("42.0%"));
+        assert_eq!(Metric::Ram.value(&i).as_deref(), Some("50.0%"));
+        assert_eq!(Metric::Rx.value(&i).as_deref(), Some("123 B"));
+        assert_eq!(Metric::Tx.value(&i).as_deref(), Some("128.0 KiB"));
+        assert_eq!(Metric::Uptime.value(&i).as_deref(), Some("1일 1시간 1분"));
+        i.guest.status = "stopped".into();
+        for m in [
+            Metric::Cpu,
+            Metric::Ram,
+            Metric::Used,
+            Metric::Rx,
+            Metric::Tx,
+            Metric::Uptime,
+        ] {
+            assert_eq!(m.value(&i), None);
+        }
+        assert_eq!(Metric::Disk.value(&i).as_deref(), Some("4.0 GiB"));
+        assert_eq!(Metric::Allocated.value(&i).as_deref(), Some("2 MiB"));
+        assert_eq!(Metric::Cores.value(&i).as_deref(), Some("2개"));
+    }
+
+    #[test]
+    fn missing_limits_do_not_turn_zero_usage_into_a_percentage() {
+        let mut i = item(22);
+        i.mem = Some(0);
+        i.cpu = Some(0.);
+        assert_eq!(Metric::Ram.ratio(&i), Some(0.));
+        assert_eq!(Metric::Cpu.ratio(&i), Some(0.));
+        i.maxmem = Some(0);
+        i.cpu = Some(f64::NAN);
+        assert_eq!(Metric::Ram.value(&i), None);
+        assert_eq!(Metric::Used.value(&i).as_deref(), Some("0 MiB"));
+        assert_eq!(Metric::Cpu.value(&i), None);
+    }
+}
