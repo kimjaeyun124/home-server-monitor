@@ -19,6 +19,8 @@ use guest_page::inside_allowed;
 mod guest_compare;
 #[path = "guest_list.rs"]
 mod guest_list;
+#[path = "guest_switch.rs"]
+mod guest_switch;
 use super::console::ToolLabel;
 use guest_list::{GuestList, Order, PAGE_SIZE, StatusFilter};
 
@@ -43,6 +45,7 @@ pub(super) struct Panel {
     current_row: gpui::ScrollAnchor,
     compare: Option<guest_compare::Comparison>,
     selected: Option<Selection>,
+    switch: Option<guest_switch::Review>,
     pending: Option<(Arc<Client>, Guest, Power)>,
     forget: bool,
 }
@@ -70,6 +73,7 @@ impl Panel {
             list_scroll,
             compare: None,
             selected: None,
+            switch: None,
             pending: None,
             forget: false,
         }
@@ -94,6 +98,7 @@ impl Panel {
 
     // 끊긴 뒤 같은 ID와 상태가 돌아와도 이전 확인을 되살리지 않는다.
     pub fn check_pending(&mut self, m: &Monitor) {
+        self.check_switch(m);
         if self.compare.as_ref().is_some_and(|c| !c.same_server(m)) {
             self.compare = None;
         }
@@ -118,6 +123,7 @@ impl Panel {
     }
 
     pub fn dismiss(&mut self, cx: &mut gpui::App) {
+        self.dismiss_switch();
         self.pending = None;
         self.compare = None;
         self.cancel_snapshot();
@@ -378,6 +384,9 @@ impl Dashboard {
     }
 
     fn pve_list(&self, m: &Monitor, cx: &Context<Self>) -> Div {
+        if let Some(choice) = &self.pve.switch {
+            return choice.view(cx);
+        }
         let p = &m.pve;
         let compare = self.pve.compare.as_ref().filter(|c| c.same_server(m));
         if let Some(c) = compare.filter(|c| c.viewing) {
@@ -609,35 +618,7 @@ impl Dashboard {
                             }
                             return;
                         }
-                        let Some(client) = m.pve.client.as_ref() else {
-                            return;
-                        };
-                        if !m.pve.items.iter().any(|i| i.guest == target) {
-                            return;
-                        }
-                        let client = Arc::downgrade(client);
-                        if this
-                            .pve
-                            .current(m)
-                            .is_none_or(|i| i.guest.vmid != target.vmid)
-                        {
-                            let enabled = inside_allowed(m, &target);
-                            this.reset_inside(cx);
-                            this.pve
-                                .vm_input
-                                .update(cx, |input, c| input.set(String::new(), c));
-                            this.pve.vm_error = None;
-                            this.pve.selected = Some(Selection {
-                                client,
-                                guest: target.clone(),
-                                session: Arc::new(()),
-                                vm: None,
-                                enabled,
-                                recovery: guest_recovery::Recovery::new(cx),
-                            });
-                        }
-                        this.navigate(Page::Overview, cx);
-                        w.focus(&this.focus, cx);
+                        this.choose_guest(&target, w, cx);
                     })),
             );
         }
@@ -1000,6 +981,18 @@ impl Dashboard {
                 }
                 if this.page == Page::Hosts && this.monitor.read(cx).pve.client.is_some() {
                     let k = &e.keystroke;
+                    if this.pve.switch.is_some() {
+                        if k.key == "escape" {
+                            this.pve.dismiss_switch();
+                            cx.notify();
+                        }
+                        if matches!(k.key.as_str(), "escape" | "enter")
+                            || (k.modifiers.platform && k.key == "f")
+                        {
+                            cx.stop_propagation();
+                        }
+                        return;
+                    }
                     let m = k.modifiers;
                     let field = this.pve.search.read(cx);
                     if m.platform && !m.alt && !m.shift && !m.control && k.key == "f" {

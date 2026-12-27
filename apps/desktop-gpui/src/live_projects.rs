@@ -64,6 +64,16 @@ impl State {
         }
     }
 
+    pub(super) fn switch_warning(&self) -> Option<&'static str> {
+        if self.edit.is_some() {
+            Some("작성 중인 배포 양식과 입력값이 사라집니다.")
+        } else if self.busy {
+            Some("진행 중인 배포 요청의 결과를 이 창에서 확인할 수 없게 됩니다.")
+        } else {
+            None
+        }
+    }
+
     pub(super) fn cancel_confirmation(&mut self) {
         self.pending = None;
     }
