@@ -41,6 +41,41 @@ enum Retry {
     Connecting,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LogMove {
+    Oldest,
+    Latest,
+    Lines(i32),
+}
+
+impl LogMove {
+    fn for_key(k: &gpui::Keystroke, rows: u16) -> Option<Self> {
+        let m = k.modifiers;
+        if m.alt || m.shift || m.control {
+            return None;
+        }
+        // 페이지 경계에 한 줄을 남겨 앞뒤 출력을 이어 읽을 수 있게 한다.
+        let page = (i32::from(rows) - 1).max(1);
+        match (m.platform, k.key.as_str()) {
+            (true, "up") | (false, "home") => Some(Self::Oldest),
+            (true, "down") | (false, "end") => Some(Self::Latest),
+            (false, "pageup") => Some(Self::Lines(page)),
+            (false, "pagedown") => Some(Self::Lines(-page)),
+            (false, "up") => Some(Self::Lines(1)),
+            (false, "down") => Some(Self::Lines(-1)),
+            _ => None,
+        }
+    }
+
+    fn apply(self, engine: &mut TerminalEngine) {
+        match self {
+            Self::Oldest => engine.scroll_to_offset(usize::MAX),
+            Self::Latest => engine.scroll_to_offset(0),
+            Self::Lines(lines) => engine.scroll(lines),
+        }
+    }
+}
+
 pub(super) struct Pane {
     pub target: Target,
     pub focus: FocusHandle,
@@ -359,6 +394,13 @@ impl Pane {
         cx.notify();
     }
 
+    fn move_log(&mut self, step: LogMove, w: &mut Window, cx: &mut Context<Self>) {
+        self.wheel = 0.;
+        step.apply(self.engine.get_mut());
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let m = k.modifiers;
@@ -384,6 +426,13 @@ impl Pane {
                 }
             }
             // 검색창에서 처리되지 않은 키도 원격 셸로 흘러가지 않게 한다.
+            return;
+        }
+        if self.target.read_only()
+            && let Some(step) = LogMove::for_key(k, self.engine.get_mut().size().rows())
+        {
+            self.move_log(step, w, cx);
+            cx.stop_propagation();
             return;
         }
         if m.platform && matches!(key, "+" | "=" | "-" | "0") {
@@ -571,6 +620,7 @@ impl Render for Pane {
                     .overflow_hidden()
                     .cursor_text()
                     .mx(px(13.))
+                    .when(log, |v| v.mr(px(5.)).pr(px(8.)))
                     .my(px(10.))
                     .on_mouse_down(
                         MouseButton::Left,

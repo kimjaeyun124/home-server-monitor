@@ -11,6 +11,16 @@ fn color(c: TerminalRgb) -> u32 {
     u32::from_be_bytes([0, c.red, c.green, c.blue])
 }
 
+fn log_position(height: f32, rows: u16, history: usize, offset: usize) -> Option<(f32, f32)> {
+    if history == 0 || height <= 0. {
+        return None;
+    }
+    let thumb = (height * f32::from(rows) / (f32::from(rows) + history as f32))
+        .clamp(18_f32.min(height), height);
+    let top = (height - thumb) * (history.saturating_sub(offset) as f32 / history as f32);
+    Some((top, thumb))
+}
+
 impl Pane {
     pub(super) fn paint(&self, b: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
         let log = self.target.read_only();
@@ -136,6 +146,25 @@ impl Pane {
                     ));
                 }
             }
+        }
+        if log
+            && let Some((y, h)) = log_position(
+                f32::from(b.size.height),
+                rows,
+                frame.history_size,
+                frame.scrollback_offset,
+            )
+        {
+            let x = b.right() + px(3.);
+            let rail = Bounds::new(point(x, b.origin.y), size(px(3.), b.size.height));
+            let thumb = Bounds::new(point(x, b.origin.y + px(y)), size(px(3.), px(h)));
+            w.paint_quad(fill(rail, rgb(colors.rule).alpha(0.65)));
+            let tint = if frame.scrollback_offset == 0 {
+                colors.muted
+            } else {
+                colors.accent
+            };
+            w.paint_quad(fill(thumb, rgb(tint).alpha(0.8)));
         }
         let cur = frame.cursor;
         if !log && self.ready && cur.visible && frame.scrollback_offset == 0 {

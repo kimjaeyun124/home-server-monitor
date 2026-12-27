@@ -178,6 +178,19 @@ impl Pane {
                 .min_w_0()
                 .flex_1(),
         )
+        .when(self.target.read_only(), |bar| {
+            bar.child(
+                control("log-oldest", "↑ 처음")
+                    .aria_label("남아 있는 가장 오래된 로그로 이동 ⌘↑")
+                    .on_click(cx.listener(|p, _, w, cx| p.move_log(LogMove::Oldest, w, cx))),
+            )
+            .child(
+                control("log-latest", "최신 ↓")
+                    .aria_label("최근 로그로 이동 ⌘↓")
+                    .bg(rgb(colors.tint))
+                    .on_click(cx.listener(|p, _, w, cx| p.move_log(LogMove::Latest, w, cx))),
+            )
+        })
         .child(control("find", "검색 ⌘F").on_click(cx.listener(|p, _, w, cx| p.open_find(w, cx))))
         .when(!self.target.read_only(), |bar| {
             bar.child(
