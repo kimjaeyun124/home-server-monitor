@@ -236,3 +236,71 @@ impl Dashboard {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn zone() -> Zone {
+        serde_json::from_value(serde_json::json!({
+            "id":"zone", "name":"lab.test","status":"active",
+            "account":{"id":"internal-account-id","name":"개발 환경"}
+        }))
+        .unwrap()
+    }
+
+    fn record(kind: &str, name: &str, proxied: Option<bool>) -> Record {
+        serde_json::from_value(serde_json::json!({
+            "id":"private-id", "type":kind,"name":name,"proxied":proxied,"ttl":1,
+            "content":"private-content"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn domain_matches_displayed_fields_across_terms() {
+        let z = zone();
+        assert!(matches_zone("  LAB    환경  활성 ", &z));
+        assert!(matches_zone("active", &z));
+        assert!(!matches_zone("개발 pending", &z));
+        assert!(!matches_zone("internal-account-id", &z));
+    }
+
+    #[test]
+    fn same_hostname_requires_both_type_and_proxy_and_keeps_the_source_row() {
+        let z = zone();
+        let entries = [
+            record("A", "www.lab.test", Some(true)),
+            record("AAAA", "www.lab.test", Some(false)),
+            record("AAAA", "www.lab.test", Some(true)),
+        ];
+        let f = Filter {
+            kind: Some("AAAA"),
+            proxy: Some(true),
+        };
+        let (i, r) = entries
+            .iter()
+            .enumerate()
+            .find(|(_, r)| f.matches("WWW   Lab", &z, r))
+            .unwrap();
+        assert_eq!(i, 2);
+        assert!(std::ptr::eq(r, &entries[2]));
+        assert!(!f.matches("missing", &z, r));
+    }
+
+    #[test]
+    fn apex_and_unsupported_type_do_not_search_payloads_or_internal_ids() {
+        let z = zone();
+        let root = record("CAA", "lab.test", None);
+        let child = record("CAA", "dev.lab.test", None);
+        let f = Filter {
+            kind: Some("기타"),
+            proxy: Some(false),
+        };
+        assert!(f.matches(" @ lab ", &z, &root));
+        assert!(!f.matches("@", &z, &child));
+        assert!(f.matches("", &z, &child));
+        assert!(!f.matches("", &z, &record("TXT", "lab.test", None)));
+        assert!(!Filter::default().matches("private", &z, &root));
+    }
+}
