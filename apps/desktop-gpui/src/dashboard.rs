@@ -332,6 +332,11 @@ impl Dashboard {
     }
 
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page == Page::Terminal
+            && let Some(ssh) = &self.ssh
+        {
+            ssh.update(cx, |space, _| space.dismiss_exit());
+        }
         self.pve.dismiss(cx);
         self.dokploy.dismiss(cx);
         self.guest_tools.cancel();
