@@ -838,7 +838,6 @@ impl Dashboard {
             )
         });
         let dns = self.page == Page::Dns;
-        let colors = terminal_theme::colors(w, cx);
         let narrow = w.viewport_size().width < px(865.);
         let mut content = col()
             .gap(px(14.))
@@ -846,11 +845,15 @@ impl Dashboard {
             .min_w_0()
             .h_full()
             .p(px(18.))
-            .when(narrow, |v| v.child(self.navigation(true, colors, cx)));
+            .when(narrow, |v| {
+                v.child(self.navigation(true, &terminal_theme::LIGHT, cx))
+            });
         if current.is_some()
             && self.page == Page::Terminal
             && let Some(space) = &self.ssh
         {
+            // SSH 주소를 지정하는 동안은 터미널 메뉴를 선택해도 일반 양식이 보인다.
+            let colors = terminal_theme::colors(w, cx);
             return row()
                 .size_full()
                 .bg(rgb(colors.surface))
@@ -1205,7 +1208,9 @@ impl Dashboard {
                     w.focus(&fields[i].read(cx).focus.clone(), cx)
                 }
             }))
-            .when(!narrow, |r| r.child(self.sidebar(colors, cx)))
+            .when(!narrow, |r| {
+                r.child(self.sidebar(&terminal_theme::LIGHT, cx))
+            })
             .child(content.child(body))
             .when_some(self.form.as_ref(), |r, d| r.child(self.dialog(d, cx)))
             .when_some(self.pve.vm_change.as_ref(), |r, change| {
