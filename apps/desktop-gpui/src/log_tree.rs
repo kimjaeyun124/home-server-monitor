@@ -100,11 +100,22 @@ impl Filter {
         }
         groups
     }
+
+    fn single_visible<'a>(&self, items: &'a [Container]) -> Option<&'a Container> {
+        if self.words.is_empty() {
+            return None;
+        }
+        let mut hits = items.iter().filter(|c| self.matches(c));
+        let hit = hits.next()?;
+        (hits.next().is_none() && !self.result_folds.contains(&Group::of(hit))).then_some(hit)
+    }
 }
 
 pub(super) struct Tree {
     pub(super) open: bool,
     pub(super) slot: usize,
+    // 셸 옆의 선택기는 기존 두 로그와 분할 배치를 바꾸지 않고 대상을 고른다.
+    pub(super) picking: Option<usize>,
     search: Entity<Input>,
     filter: Filter,
     scroll: ScrollHandle,
@@ -124,6 +135,7 @@ impl Tree {
         Self {
             open: false,
             slot: 0,
+            picking: None,
             search,
             filter: Filter::default(),
             scroll: ScrollHandle::new(),
@@ -158,6 +170,47 @@ fn service_icon(c: &Container, colors: &Palette) -> Svg {
 }
 
 impl Workspace {
+    pub(super) fn pick_log(&mut self, slot: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.active.is_none() {
+            return self.show_tree(slot, w, cx);
+        }
+        self.tree.picking = Some(slot);
+        w.focus(&self.tree.search.read(cx).focus.clone(), cx);
+        cx.notify();
+    }
+
+    pub(super) fn picker_focused(&self, w: &Window, cx: &Context<Self>) -> bool {
+        let search = self.tree.search.read(cx);
+        self.tree.picking.is_some() && search.focus.is_focused(w) && !search.composing()
+    }
+
+    pub(super) fn accept_log(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(c) = self.tree.filter.single_visible(&self.items) {
+            self.choose_log(c.clone(), w, cx);
+        }
+    }
+
+    fn log_slot(&self, c: &Container, cx: &Context<Self>) -> Option<usize> {
+        self.logs.iter().position(|pane| {
+            pane.as_ref().is_some_and(|p| {
+                matches!(&p.read(cx).target, Target::Logs(item) if item.identifier() == c.identifier())
+            })
+        })
+    }
+
+    fn choose_log(&mut self, c: Container, w: &mut Window, cx: &mut Context<Self>) {
+        let picker = self.tree.picking.take();
+        let slot = self.log_slot(&c, cx).or(picker).unwrap_or(self.tree.slot);
+        self.watch(c, slot, cx);
+        if picker.is_some() {
+            // 두 셸을 보던 경우에도 탭은 보존하고 현재 셸 옆에 로그를 표시한다.
+            self.split = None;
+            self.select(self.active, w, cx);
+        } else {
+            w.focus(&self.focus, cx);
+        }
+    }
+
     pub(super) fn show_tree(&mut self, slot: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.tree.open = true;
         self.tree.slot = slot;
@@ -172,6 +225,7 @@ impl Workspace {
     }
 
     pub(super) fn log_tree(&self, colors: &'static Palette, cx: &Context<Self>) -> Div {
+        let picker = self.tree.picking;
         let filter = &self.tree.filter;
         let filtering = filter.active();
         let groups = filter.groups(&self.items);
@@ -193,6 +247,7 @@ impl Workspace {
         for (i, (group, items)) in groups.into_iter().enumerate() {
             let folded = folds.contains(&group);
             let title = group.name().to_owned();
+            let name: SharedString = title.clone().into();
             let shape = if matches!(group, Group::Compose(_)) {
                 LAYERS
             } else {
@@ -201,6 +256,7 @@ impl Workspace {
             list = list.child(
                 row()
                     .id(("log-project", i))
+                    .tooltip(move |_, cx| cx.new(|_| ToolLabel(name.clone())).into())
                     .cursor_pointer()
                     .h(px(33.))
                     .flex_shrink_0()
@@ -248,9 +304,8 @@ impl Workspace {
                 .border_l_1()
                 .border_color(rgb(colors.rule));
             for c in items {
-                let selected=self.logs.iter().position(|pane|pane.as_ref().is_some_and(|p|
-                    matches!(&p.read(cx).target, Target::Logs(item) if item.identifier()==c.identifier())));
-                let active = selected == Some(self.tree.slot);
+                let selected = self.log_slot(c, cx);
+                let active = selected == Some(picker.unwrap_or(self.tree.slot));
                 let color = if c.running() {
                     colors.success
                 } else if c.state == "restarting" {
@@ -259,9 +314,14 @@ impl Workspace {
                     colors.muted
                 };
                 let target = c.clone();
+                let detail: SharedString =
+                    format!("{}  ·  {}", c.name, &c.identifier()[..8]).into();
                 branch = branch.child(
                     row()
                         .id(SharedString::from(format!("tree-{}", c.identifier())))
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("{} 로그 보기", c.name))
+                        .tooltip(move |_, cx| cx.new(|_| ToolLabel(detail.clone())).into())
                         .h(px(31.))
                         .rounded(px(6.))
                         .px(px(7.))
@@ -297,17 +357,20 @@ impl Workspace {
                         .when_some(selected, |r, slot| {
                             r.child(label((slot + 1).to_string(), 11., colors.accent))
                         })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let slot = selected.unwrap_or(this.tree.slot);
-                            this.tree.slot = slot;
-                            this.watch(target.clone(), slot, cx);
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.choose_log(target.clone(), w, cx);
                         })),
                 );
             }
             list = list.child(branch);
         }
         col()
-            .w(px(242.))
+            .when(picker.is_none(), |v| v.w(px(242.)))
+            .when(picker.is_some(), |v| {
+                v.w(relative(0.42))
+                    .border_l_1()
+                    .border_color(rgb(colors.rule))
+            })
             .flex_shrink_0()
             .h_full()
             .bg(rgb(colors.panel))
@@ -319,18 +382,36 @@ impl Workspace {
                     .px(px(11.))
                     .bg(rgb(colors.bar))
                     .child(
-                        label(self.endpoint.label(), 14., colors.text)
-                            .font_weight(FontWeight::BOLD),
+                        label(
+                            match picker {
+                                Some(slot) if self.logs[slot].is_some() => {
+                                    format!("로그 {} 교체", slot + 1)
+                                }
+                                Some(_) if self.logs.iter().any(Option::is_some) => {
+                                    "비교할 로그".into()
+                                }
+                                Some(_) => "로그 선택".into(),
+                                None => self.endpoint.label(),
+                            },
+                            14.,
+                            colors.text,
+                        )
+                        .font_weight(FontWeight::BOLD)
+                        .min_w_0()
+                        .truncate(),
                     )
-                    .child(label(
-                        if filtering {
-                            format!("{count} / {}개", self.items.len())
-                        } else {
-                            format!("{count}개")
-                        },
-                        12.,
-                        colors.muted,
-                    ))
+                    .child(
+                        label(
+                            if filtering {
+                                format!("{count} / {}개", self.items.len())
+                            } else {
+                                format!("{count}개")
+                            },
+                            12.,
+                            colors.muted,
+                        )
+                        .flex_shrink_0(),
+                    )
                     .child(
                         action(
                             colors,
@@ -402,34 +483,47 @@ impl Workspace {
                         )
                     }),
             )
-            .child(
-                row()
-                    .gap(px(6.))
-                    .px(px(10.))
-                    .py(px(9.))
-                    .flex_shrink_0()
-                    .children(
-                        [
-                            (0, "로그 1"),
-                            (
-                                1,
-                                if self.logs[1].is_some() {
-                                    "로그 2"
-                                } else {
-                                    "＋ 비교"
-                                },
-                            ),
-                        ]
-                        .into_iter()
-                        .map(|(i, title)| {
-                            action(colors, ("choose-log-slot", i), title, self.tree.slot == i)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.tree.slot = i;
-                                    cx.notify();
-                                }))
-                        }),
-                    ),
-            )
+            .when(picker.is_none(), |v| {
+                v.child(
+                    row()
+                        .gap(px(6.))
+                        .px(px(10.))
+                        .py(px(9.))
+                        .flex_shrink_0()
+                        .children(
+                            [
+                                (
+                                    0,
+                                    if self.logs[0].is_none() && self.logs[1].is_some() {
+                                        "＋ 비교"
+                                    } else {
+                                        "로그 1"
+                                    },
+                                ),
+                                (
+                                    1,
+                                    if self.logs[1].is_some() {
+                                        "로그 2"
+                                    } else {
+                                        "＋ 비교"
+                                    },
+                                ),
+                            ]
+                            .into_iter()
+                            .map(|(i, title)| {
+                                action(colors, ("choose-log-slot", i), title, self.tree.slot == i)
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.tree.slot = i;
+                                        w.focus(&this.focus, cx);
+                                        cx.notify();
+                                    }))
+                            }),
+                        ),
+                )
+            })
+            .when(picker.is_some(), |v| {
+                v.child(div().h(px(8.)).flex_shrink_0())
+            })
             .when_some(self.error, |r, error| {
                 r.child(label(error, 12., colors.warning).p(px(10.)))
             })
@@ -444,6 +538,37 @@ impl Workspace {
                 },
             )
             .child(list)
+            .when(picker.is_some(), |v| {
+                v.child(
+                    row()
+                        .h(px(43.))
+                        .flex_shrink_0()
+                        .border_t_1()
+                        .border_color(rgb(colors.rule))
+                        .px(px(10.))
+                        .gap(px(6.))
+                        .child(
+                            label(
+                                if count == 1 && filter.single_visible(&self.items).is_some() {
+                                    "Enter로 열기"
+                                } else {
+                                    "컨테이너 선택"
+                                },
+                                12.,
+                                colors.muted,
+                            )
+                            .min_w_0()
+                            .truncate(),
+                        )
+                        .child(
+                            action(colors, "cancel-log-pick", "취소  Esc", false)
+                                .ml_auto()
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.select(this.active, w, cx)),
+                                ),
+                        ),
+                )
+            })
     }
 }
 

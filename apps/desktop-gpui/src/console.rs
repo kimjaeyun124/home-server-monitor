@@ -788,7 +788,7 @@ fn docker_row(
         )
 }
 
-struct ToolLabel(SharedString);
+pub(super) struct ToolLabel(pub(super) SharedString);
 
 impl Render for ToolLabel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
