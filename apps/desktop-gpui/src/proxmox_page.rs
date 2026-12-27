@@ -673,6 +673,10 @@ impl Dashboard {
                 self.page == Page::Deployments && self.delivery.native(),
                 |v| v.track_scroll(&self.projects.scroll),
             )
+            .when(
+                self.page == Page::Deployments && self.delivery.runtime(),
+                |v| v.track_scroll(&self.delivery.scroll),
+            )
             .min_h_0()
             .flex_1()
             .gap(px(12.))
@@ -871,6 +875,13 @@ impl Dashboard {
                     && this.delivery.native()
                     && this.pve.route(this.monitor.read(cx)).is_some()
                     && this.project_key(e, w, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.page == Page::Deployments
+                    && this.pve.route(this.monitor.read(cx)).is_some()
+                    && this.delivery.search_key(e, w, cx)
                 {
                     cx.stop_propagation();
                     return;
