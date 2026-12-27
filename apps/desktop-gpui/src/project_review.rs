@@ -245,3 +245,87 @@ pub(super) fn rollback(project: &Project, target: &str) -> Div {
             true,
         ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_compare_an_edit_with_its_own_revision() {
+        let spec = Spec {
+            generation: "rev3".into(),
+            ..Default::default()
+        };
+        assert!(baseline(None, "").unwrap().is_none());
+        assert!(baseline(Some(&spec), "").is_err());
+        assert!(baseline(None, "rev3").is_err());
+        assert!(baseline(Some(&spec), "rev2").is_err());
+        assert!(baseline(Some(&spec), "rev3").unwrap().is_some());
+    }
+
+    #[test]
+    fn secrets_are_counted_by_intent_without_reading_saved_values() {
+        let mut old = Spec::default();
+        for key in ["A", "B", "C"] {
+            old.env.insert(key.into(), None);
+        }
+        let mut next = old.clone();
+        next.env.remove("B");
+        next.env.insert("C".into(), Some("private-value".into()));
+        next.env.insert("D".into(), Some(String::new()));
+        assert_eq!(
+            variables(Some(&old), &next),
+            Variables {
+                added: 1,
+                entered: 1,
+                removed: 1,
+                kept: 1
+            }
+        );
+        assert_eq!(variables(Some(&old), &Spec::default()).removed, 3);
+        let mut yaml = Spec {
+            kind: Kind::Yaml,
+            yaml: Some("private-yaml".into()),
+            ..next
+        };
+        let columns = settings(&yaml);
+        assert!(columns.iter().all(|(_, s)| !s.contains("private-")));
+        assert_eq!(source(&yaml), "입력한 YAML");
+        yaml.yaml = None;
+        assert_eq!(source(&yaml), "저장된 YAML");
+    }
+
+    #[test]
+    fn review_keeps_image_digests_but_hides_credentials_in_unvalidated_sources() {
+        let mut spec = Spec {
+            kind: Kind::Image,
+            source: format!("image@sha256:{}", "8".repeat(64)),
+            ..Default::default()
+        };
+        assert_eq!(source(&spec), spec.source);
+        spec.source = "git@github.com:team/repo".into();
+        assert_eq!(source(&spec), spec.source);
+        for address in [
+            "https://user:private@host/thing",
+            "https://github.com/owner/repo?key=private",
+        ] {
+            spec.source = address.into();
+            assert!(!source(&spec).contains("private"));
+        }
+    }
+
+    #[test]
+    fn rollback_displays_the_original_success_not_later_operations_with_the_same_release() {
+        let p:Project=serde_json::from_value(serde_json::json!({
+            "name":"web",
+            "history":[
+              {"id":"new","release":"old","time":"today","version":"later","status":"성공","action":"롤백"},
+              {"id":"old","release":"old","time":"yesterday","version":"first","status":"성공","action":"배포"},
+              {"id":"failed","release":"failed","time":"past","version":"invalid","status":"실패","action":"배포"}
+            ]
+        })).unwrap();
+        assert_eq!(version(&p, "old"), "first  ·  yesterday  ·  old");
+        assert_eq!(version(&p, "failed"), "failed");
+        assert_eq!(version(&p, "archived"), "archived");
+    }
+}
