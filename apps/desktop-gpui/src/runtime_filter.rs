@@ -125,6 +125,23 @@ mod tests {
     }
 
     #[test]
+    fn container_queries_require_a_prefix_and_preserve_the_original_id() {
+        let mut data = Catalog::default();
+        let mut preview = container("web", "running");
+        preview.id = "4bca1234".repeat(8);
+        data.compose.insert("sample".into(), vec![preview]);
+        data.local.push(container("web", "exited"));
+        let f = Filter::default();
+        let matched = f.select(&data, "4BCA web sample");
+        assert_eq!(matched.count, 1);
+        assert_eq!(matched.compose["sample"][0].id, "4bca1234".repeat(8));
+        assert_eq!(f.select(&data, "4bc").count, 0);
+        assert_eq!(f.select(&data, "1234").count, 0);
+        assert_eq!(f.select(&data, &"f".repeat(64)).local.len(), 1);
+        assert_eq!(f.select(&data, &"f".repeat(65)).count, 0);
+    }
+
+    #[test]
     fn shortages_require_explicit_comparable_replica_counts() {
         assert!(shortfall("0/3"));
         assert!(shortfall(" 1 / 2 "));

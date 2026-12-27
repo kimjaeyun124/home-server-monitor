@@ -235,6 +235,40 @@ mod tests {
     }
 
     #[test]
+    fn logs_keep_the_exact_group_and_identity_even_when_names_repeat() {
+        let one = container('a', "web", "");
+        let local = container('b', "", "")
+            .replace("web-b", "web-a")
+            .replace("running", "exited");
+        let data = format!("{one}\n{local}\n\x1einactive\n");
+        let mut list = parse(data.as_bytes()).unwrap();
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let running = list.log_target(Some("web"), &a).unwrap();
+        assert!(running.read_only());
+        assert!(
+            running
+                .command()
+                .unwrap()
+                .ends_with(&format!("--follow {a}"))
+        );
+        let stopped = list.log_target(None, &b).unwrap();
+        assert!(stopped.read_only());
+        assert!(
+            stopped
+                .command()
+                .unwrap()
+                .ends_with(&format!("--tail 100 {b}"))
+        );
+        assert!(list.log_target(None, &a).is_none());
+        assert!(list.log_target(Some("web"), &b).is_none());
+        assert!(list.log_target(Some("new"), &a).is_none());
+        assert!(list.log_target(Some("web"), &a[..12]).is_none());
+        list.compose.get_mut("web").unwrap()[0].id = "c".repeat(64);
+        assert!(list.log_target(Some("web"), &a).is_none());
+    }
+
+    #[test]
     fn task_history_checks_swarm_id_and_limits_the_output() {
         for id in [
             "",
