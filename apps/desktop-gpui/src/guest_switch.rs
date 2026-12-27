@@ -5,7 +5,7 @@ pub(super) struct VmChange {
     guest: Guest,
     session: std::sync::Weak<()>,
     address: String,
-    warnings: Vec<&'static str>,
+    warnings: Vec<SharedString>,
 }
 
 impl VmChange {
@@ -47,7 +47,12 @@ impl VmChange {
                             .p(px(12.))
                             .rounded(px(8.))
                             .bg(rgb(0xfff5e9))
-                            .children(self.warnings.iter().map(|text| label(*text, 13., 0x854015))),
+                            .children(
+                                self.warnings
+                                    .iter()
+                                    .cloned()
+                                    .map(|text| label(text, 13., 0x854015)),
+                            ),
                     )
                     .child(label(
                         "이미 서버로 보낸 작업은 계속될 수 있습니다.",
@@ -96,7 +101,7 @@ pub(super) struct Review {
     session: std::sync::Weak<()>,
     target: Guest,
     offset: gpui::Point<gpui::Pixels>,
-    warnings: Vec<&'static str>,
+    warnings: Vec<SharedString>,
     invalid: bool,
 }
 
@@ -135,7 +140,12 @@ impl Review {
                         .gap(px(6.))
                         .rounded(px(8.))
                         .bg(rgb(0xfff5e9))
-                        .children(self.warnings.iter().map(|msg| label(*msg, 13., 0x854015))),
+                        .children(
+                            self.warnings
+                                .iter()
+                                .cloned()
+                                .map(|msg| label(msg, 13., 0x854015)),
+                        ),
                 )
                 .child(label(
                     "이미 서버로 보낸 작업은 전환한 뒤에도 계속될 수 있습니다.",
@@ -215,7 +225,7 @@ impl Dashboard {
         else {
             return;
         };
-        let warnings = self.switch_warnings();
+        let warnings = self.switch_warnings(cx);
         let needs_review = !warnings.is_empty();
         self.pve.vm_change = Some(VmChange {
             guest,
@@ -246,16 +256,18 @@ impl Dashboard {
         cx.notify();
     }
 
-    fn switch_warnings(&self) -> Vec<&'static str> {
+    fn switch_warnings(&self, cx: &Context<Self>) -> Vec<SharedString> {
+        let ssh = self
+            .ssh
+            .as_ref()
+            .and_then(|space| space.read(cx).open_summary());
         [
-            self.ssh
-                .is_some()
-                .then_some("열려 있는 SSH 셸과 로그 탭이 닫히고 입력과 기록이 사라집니다."),
-            self.projects.switch_warning(),
-            self.files.switch_warning(),
+            ssh.map(|summary| format!("SSH {summary}가 닫히고 입력과 기록이 사라집니다.").into()),
+            self.projects.switch_warning().map(Into::into),
+            self.files.switch_warning().map(Into::into),
             self.dokploy
                 .connected()
-                .then_some("이 창의 Dokploy 연결이 해제됩니다."),
+                .then(|| "이 창의 Dokploy 연결이 해제됩니다.".into()),
         ]
         .into_iter()
         .flatten()
@@ -275,7 +287,7 @@ impl Dashboard {
             && current.guest != *target
             && let Some(selected) = &self.pve.selected
         {
-            let warnings = self.switch_warnings();
+            let warnings = self.switch_warnings(cx);
             if !warnings.is_empty() {
                 self.pve.switch = Some(Review {
                     source: current.guest.clone(),
