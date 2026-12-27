@@ -393,3 +393,41 @@ impl Client {
         Err("서버가 요청을 접수했습니다. 작업 이력에서 완료 여부를 확인하세요.")
     }
 }
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn root_first_and_port_numbers_are_numeric_within_each_device_type() {
+        let cfg=configuration(json!({
+            "net10":"bridge=vmbr0", "net2":"bridge=vmbr1",
+            "mp10":"/private,mp=/ten","mp2":"/hidden,mp=/two,ro=1,backup=0","rootfs":"pool:subvol,size=8G",
+            "net3":"link_down=1","sshkeys":"skip,backup=0","lock":"backup"
+        })).unwrap();
+        let names =
+            |entries: &[(String, String)]| entries.iter().map(|d| d.0.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&cfg.disks), ["rootfs", "mp2", "mp10"]);
+        assert_eq!(names(&cfg.networks), ["net2", "net3", "net10"]);
+        assert_eq!(cfg.disks[1].1, "/two");
+        assert_eq!(cfg.options.len(), 2);
+        assert_eq!(cfg.options["mp2"], ["읽기 전용", "백업 제외"]);
+        assert_eq!(cfg.options["net3"], ["연결 해제"]);
+        assert!(cfg.locked);
+    }
+
+    #[test]
+    fn labels_and_foreign_options_are_not_flags() {
+        let cfg = configuration(json!({
+            "mp0":"pool:disk,mp=/백업 제외,ro=0,backup=1,link_down=1",
+            "net0":"name=연결 해제,bridge=vmbr0,link_down=0,backup=0,ro=1",
+            "sata0":"pool:disk,serial=backup=0",
+            "unknown0":"ro=1,backup=0"
+        }))
+        .unwrap();
+        assert!(cfg.options.is_empty());
+        assert_eq!(cfg.disks.len(), 2);
+        assert!(cfg.disks[0].1.contains("/백업 제외"));
+    }
+}
