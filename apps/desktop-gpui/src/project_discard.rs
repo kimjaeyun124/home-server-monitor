@@ -1,0 +1,230 @@
+//! 양식을 떠나기 전에 사라지는 입력의 종류만 기록한다. 값과 YAML은 편집기에 둔다.
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) enum Leave {
+    Cancel,
+    Switch(Kind),
+}
+
+pub(super) struct Review {
+    action: Leave,
+    fields: Vec<&'static str>,
+    focus: Option<FocusHandle>,
+}
+
+fn type_losses(
+    from: Kind,
+    to: Kind,
+    has_source: bool,
+    file: &str,
+    auto: bool,
+) -> Vec<&'static str> {
+    if from == to {
+        return vec![];
+    }
+    let mut fields = Vec::new();
+    if has_source && !(from.repository() && to.repository()) {
+        fields.push(if from == Kind::Image {
+            "이미지 주소"
+        } else {
+            "저장소 주소"
+        });
+    }
+    if from.repository()
+        && !file.is_empty()
+        && file != default_file(from)
+        && !(to.repository() && file == default_file(to))
+    {
+        fields.push("직접 입력한 파일 경로");
+    }
+    if auto {
+        fields.push("자동 배포 선택");
+    }
+    fields
+}
+
+impl Editor {
+    fn losses(&self, action: Leave, current: Option<&Spec>, cx: &App) -> Vec<&'static str> {
+        if let Leave::Switch(next) = action {
+            return type_losses(
+                self.kind,
+                next,
+                !self.source.read(cx).text.is_empty(),
+                &self.file.read(cx).text,
+                self.auto,
+            );
+        }
+        let default = Self::new_spec();
+        let original = current.unwrap_or(&default);
+        let mut fields = Vec::new();
+        if !self.existing && !self.name.read(cx).text.is_empty() {
+            fields.push("프로젝트 이름");
+        }
+        if self.kind != original.kind
+            || self.source.read(cx).text != original.source
+            || self.branch.read(cx).text != original.branch
+            || self.file.read(cx).text != original.file
+            || self.auto != original.auto
+        {
+            fields.push("배포 방식 및 소스 설정");
+        }
+        if self.yaml.is_some() {
+            fields.push("붙여넣은 Compose YAML");
+        }
+        let port = if original.port > 0 {
+            original.port.to_string()
+        } else {
+            String::new()
+        };
+        if self.domain.read(cx).text != original.domain
+            || self.https != original.https
+            || self.internal.read(cx).text != original.internal.to_string()
+            || self.port.read(cx).text != port
+        {
+            fields.push("포트 및 도메인");
+        }
+        if self.variables.len() != original.env.len()
+            || self
+                .variables
+                .iter()
+                .any(|v| !v.saved || !v.value.read(cx).text.is_empty())
+        {
+            fields.push("환경 변수 변경");
+        }
+        fields
+    }
+
+    pub(in crate::dashboard::live_projects) fn continue_writing(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Dashboard>,
+    ) -> bool {
+        let Some(review) = self.discard.take() else {
+            return false;
+        };
+        if let Some(focus) = review.focus {
+            w.focus(&focus, cx);
+        }
+        cx.notify();
+        true
+    }
+}
+
+impl Dashboard {
+    pub(super) fn leave_form(&mut self, action: Leave, w: &mut Window, cx: &mut Context<Self>) {
+        let p = &mut self.projects;
+        let Some(edit) = &mut p.edit else { return };
+        if edit.discard.is_some() || matches!(action, Leave::Switch(next) if next == edit.kind) {
+            return;
+        }
+        let current = p
+            .list
+            .iter()
+            .flatten()
+            .find(|project| Some(&project.name) == p.selected.as_ref())
+            .and_then(|project| project.config.as_ref());
+        let fields = edit.losses(action, current, cx);
+        if fields.is_empty() {
+            self.apply_leave(action, w, cx);
+            return;
+        }
+        edit.discard = Some(Review {
+            action,
+            fields,
+            focus: w.focused(cx),
+        });
+        p.scroll.set_offset(Default::default());
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+}
+
+impl Review {
+    pub(super) fn view(&self, from: Kind, cx: &Context<Dashboard>) -> Div {
+        let (title, button) = match self.action {
+            Leave::Cancel => (
+                "작성 중인 배포 설정을 버릴까요?".to_owned(),
+                "작성 내용 버리기",
+            ),
+            Leave::Switch(next) => (
+                format!("{}에서 {}로 변경할까요?", from.title(), next.title()),
+                "방식 변경",
+            ),
+        };
+        card()
+            .p(px(18.))
+            .gap(px(12.))
+            .child(bold(title, 16.))
+            .child(label(
+                "다음 입력이 초기화됩니다. 서버에 저장된 설정은 그대로 유지됩니다.",
+                13.,
+                MUTED,
+            ))
+            .child(
+                col()
+                    .p(px(12.))
+                    .gap(px(5.))
+                    .rounded(px(8.))
+                    .bg(rgb(0xfff5e9))
+                    .children(self.fields.iter().map(|field| label(*field, 13., 0x854015))),
+            )
+            .child(
+                row()
+                    .gap(px(8.))
+                    .justify_end()
+                    .child(
+                        control("keep-writing", "계속 작성  Esc", true).on_click(cx.listener(
+                            |this, _, w, cx| {
+                                if let Some(edit) = &mut this.projects.edit {
+                                    edit.continue_writing(w, cx);
+                                }
+                            },
+                        )),
+                    )
+                    .child(control("leave-form", button, false).on_click(cx.listener(
+                        |this, event: &ClickEvent, w, cx| {
+                            if event.click_count() == 1
+                                && let Some(review) = this
+                                    .projects
+                                    .edit
+                                    .as_mut()
+                                    .and_then(|edit| edit.discard.take())
+                            {
+                                this.apply_leave(review.action, w, cx);
+                            }
+                        },
+                    ))),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_repository_types_retains_source_and_warns_only_on_lost_fields() {
+        for file in ["", "Dockerfile", "compose.yaml"] {
+            assert!(type_losses(Kind::Git, Kind::Compose, true, file, false).is_empty());
+        }
+        assert_eq!(
+            type_losses(Kind::Compose, Kind::Git, true, "app/docker.yaml", true),
+            ["직접 입력한 파일 경로", "자동 배포 선택"]
+        );
+    }
+
+    #[test]
+    fn moving_away_from_an_image_or_repository_clears_only_its_source_inputs() {
+        assert_eq!(
+            type_losses(Kind::Image, Kind::Yaml, true, "", false),
+            ["이미지 주소"]
+        );
+        assert_eq!(
+            type_losses(Kind::Git, Kind::Image, true, "app/Build", true),
+            ["저장소 주소", "직접 입력한 파일 경로", "자동 배포 선택"]
+        );
+        assert!(type_losses(Kind::Git, Kind::Git, true, "app/Build", true).is_empty());
+        assert!(type_losses(Kind::Yaml, Kind::Image, false, "", false).is_empty());
+    }
+}

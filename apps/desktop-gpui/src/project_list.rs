@@ -108,7 +108,10 @@ impl Dashboard {
         if p.images || p.busy || p.pending.is_some() || m.control || m.shift || m.alt {
             return false;
         }
-        if p.edit.is_some() {
+        if let Some(edit) = &mut p.edit {
+            if !m.platform && key.key == "escape" && edit.continue_writing(w, cx) {
+                return true;
+            }
             return self.branch_key(e, w, cx);
         }
         if p.selected.is_some() {
