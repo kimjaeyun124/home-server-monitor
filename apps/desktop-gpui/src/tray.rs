@@ -52,7 +52,7 @@ pub(crate) fn node_title(m: &Monitor) -> String {
     )
 }
 
-fn transfer(rate: Option<f64>, arrow: &str) -> String {
+pub(crate) fn transfer(rate: Option<f64>, arrow: &str) -> String {
     let Some(n) = rate else {
         return format!("{arrow}—");
     };
