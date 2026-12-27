@@ -1,0 +1,280 @@
+//! 게스트의 파일시스템은 같은 장치를 여러 경로에서 볼 수 있어 합산하지 않는다.
+use super::*;
+use crate::dashboard::{console::ToolLabel, proxmox_page::memory};
+
+const PAGE: usize = 4;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Sort {
+    #[default]
+    Usage,
+    Free,
+    Path,
+}
+
+#[derive(Default)]
+pub(super) struct View {
+    order: Sort,
+    high_only: bool,
+    page: usize,
+}
+
+fn high(v: &Volume) -> bool {
+    u128::from(v.used) * 100 >= u128::from(v.total) * 85
+}
+
+fn capacity(n: u64) -> String {
+    if n < 1 << 20 {
+        format!("{} KiB", n / 1024)
+    } else if n >= 1 << 40 {
+        format!("{:.2} TiB", n as f64 / (1u64 << 40) as f64)
+    } else {
+        memory(n)
+    }
+}
+
+impl View {
+    fn rows<'a>(&self, volumes: &'a [Volume]) -> Vec<&'a Volume> {
+        let mut items: Vec<_> = volumes
+            .iter()
+            .filter(|v| !self.high_only || high(v))
+            .collect();
+        items.sort_by(|a, b| {
+            match self.order {
+                Sort::Usage => (u128::from(b.used) * u128::from(a.total))
+                    .cmp(&(u128::from(a.used) * u128::from(b.total))),
+                Sort::Free => {
+                    (a.available.is_none(), a.available).cmp(&(b.available.is_none(), b.available))
+                }
+                Sort::Path => a.mount.cmp(&b.mount),
+            }
+            .then_with(|| a.mount.cmp(&b.mount))
+        });
+        items
+    }
+
+    fn page(&self, count: usize) -> usize {
+        self.page.min(count.saturating_sub(1) / PAGE)
+    }
+}
+
+fn volume_row(index: usize, v: &Volume) -> Div {
+    let ratio = v.used as f64 / v.total as f64;
+    let percent = if !high(v) && ratio >= 0.8495 {
+        "<85.0%".to_owned()
+    } else if v.used < v.total && ratio >= 0.9995 {
+        "<100%".to_owned()
+    } else {
+        format!("{:.1}%", ratio * 100.)
+    };
+    let color = if high(v) { ORANGE } else { CPU };
+    let path = v.mount.clone();
+    row()
+        .gap(px(10.))
+        .min_h(px(32.))
+        .child(
+            div()
+                .id(("mount", index))
+                .min_w_0()
+                .flex_1()
+                .child(bold(v.mount.clone(), 13.).truncate())
+                .tooltip(move |_, cx| cx.new(|_| ToolLabel(path.clone().into())).into()),
+        )
+        .child(
+            row()
+                .w(px(152.))
+                .gap(px(9.))
+                .child(
+                    div().h(px(5.)).rounded_full().flex_1().bg(rgb(LINE)).child(
+                        div()
+                            .h_full()
+                            .w(relative(ratio.min(1.) as f32))
+                            .rounded_full()
+                            .bg(rgb(color)),
+                    ),
+                )
+                .child(label(percent, 12., color).w(px(55.)).text_right()),
+        )
+        .child(
+            label(
+                format!("{} / {}", capacity(v.used), capacity(v.total)),
+                12.,
+                MUTED,
+            )
+            .w(px(170.))
+            .text_right(),
+        )
+        .child(
+            label(
+                v.available.map(capacity).unwrap_or_else(|| "—".into()),
+                13.,
+                if v.available == Some(0) { ORANGE } else { INK },
+            )
+            .w(px(102.))
+            .text_right(),
+        )
+}
+
+impl Dashboard {
+    pub(in crate::dashboard) fn guest_volumes(&self, cx: &Context<Self>) -> Div {
+        let tools = &self.guest_tools;
+        let view = &tools.mounts;
+        let volumes = &tools.volumes;
+        let mut panel = self.tools_card("파일시스템", DRIVE, cx);
+        if volumes.is_empty() {
+            return panel;
+        }
+        let rows = view.rows(volumes);
+        let count = rows.len();
+        let page = view.page(count);
+        let high_count = volumes.iter().filter(|v| high(v)).count();
+        if volumes.len() > 1 || view.high_only {
+            let mut line = row().gap(px(7.));
+            for (value, title, n) in [
+                (false, "전체", volumes.len()),
+                (true, "85% 이상", high_count),
+            ] {
+                line = line.child(
+                    button(title, title, view.high_only == value)
+                        .child(label(
+                            n.to_string(),
+                            12.,
+                            if value && n > 0 { ORANGE } else { MUTED },
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let v = &mut this.guest_tools.mounts;
+                            v.high_only = value;
+                            v.page = 0;
+                            cx.notify()
+                        })),
+                );
+            }
+            if count > PAGE {
+                let last = count.div_ceil(PAGE);
+                let turn = |title: &'static str, dest: usize| {
+                    button(title, title, false)
+                        .when(dest == page, |b| b.opacity(0.4).cursor_default())
+                        .when(dest != page, |b| {
+                            b.on_click(cx.listener(move |this, _, _, cx| {
+                                this.guest_tools.mounts.page = dest;
+                                cx.notify()
+                            }))
+                        })
+                };
+                line = line
+                    .child(div().ml_auto())
+                    .child(turn("이전", page.saturating_sub(1)))
+                    .child(label(format!("{} / {last}쪽", page + 1), 12., MUTED))
+                    .child(turn("다음", (page + 1).min(last - 1)));
+            }
+            panel = panel.child(line.id("mount-controls"));
+        }
+        if count == 0 {
+            return panel.child(label(
+                "사용률이 85% 이상인 파일시스템이 없습니다.",
+                13.,
+                MUTED,
+            ));
+        }
+        let sort = |order: Sort, title: &'static str, active: &'static str| {
+            let chosen = view.order == order;
+            label(
+                if chosen { active } else { title },
+                12.,
+                if chosen { CPU } else { MUTED },
+            )
+            .id(title)
+            .cursor_pointer()
+            .py(px(4.))
+            .hover(|r| r.text_color(rgb(CPU)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let v = &mut this.guest_tools.mounts;
+                v.order = order;
+                v.page = 0;
+                cx.notify()
+            }))
+        };
+        let table = col()
+            .gap(px(5.))
+            .child(
+                row()
+                    .gap(px(10.))
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .pb(px(4.))
+                    .child(
+                        sort(Sort::Path, "마운트 경로", "마운트 경로 ↑")
+                            .min_w_0()
+                            .flex_1(),
+                    )
+                    .child(
+                        sort(Sort::Usage, "사용률", "사용률 ↓")
+                            .w(px(152.))
+                            .text_right(),
+                    )
+                    .child(label("사용 중 / 전체", 12., MUTED).w(px(170.)).text_right())
+                    .child(sort(Sort::Free, "여유", "여유 ↑").w(px(102.)).text_right()),
+            )
+            .children(
+                rows.into_iter()
+                    .enumerate()
+                    .skip(page * PAGE)
+                    .take(PAGE)
+                    .map(|(i, v)| volume_row(i, v)),
+            );
+        panel.child(table)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vol(path: &str, total: u64, used: u64, available: Option<u64>) -> Volume {
+        Volume {
+            mount: path.into(),
+            total,
+            used,
+            available,
+        }
+    }
+
+    #[test]
+    fn high_usage_uses_exact_values_including_large_totals() {
+        let disks = [
+            vol("/near", 100000, 84999, Some(0)),
+            vol("/high", 100, 85, None),
+            vol("/big", u64::MAX, u64::MAX - 1, Some(1)),
+        ];
+        let mut view = View {
+            high_only: true,
+            ..Default::default()
+        };
+        let paths = |v: &View| {
+            v.rows(&disks)
+                .into_iter()
+                .map(|r| r.mount.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(paths(&view), ["/big", "/high"]);
+        view.high_only = false;
+        view.order = Sort::Free;
+        assert_eq!(paths(&view), ["/near", "/big", "/high"]);
+        view.order = Sort::Path;
+        assert_eq!(paths(&view), ["/big", "/high", "/near"]);
+    }
+
+    #[test]
+    fn clamps_when_mounts_disappear_and_keeps_small_capacities_readable() {
+        let view = View {
+            page: 15,
+            ..Default::default()
+        };
+        for (count, page) in [(64, 15), (5, 1), (4, 0), (0, 0)] {
+            assert_eq!(view.page(count), page);
+        }
+        assert_eq!(capacity(1024), "1 KiB");
+        assert_eq!(capacity(0), "0 KiB");
+        assert_eq!(capacity(1 << 40), "1.00 TiB");
+    }
+}

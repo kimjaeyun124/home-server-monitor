@@ -99,6 +99,7 @@ pub struct Volume {
     pub mount: String,
     pub used: u64,
     pub total: u64,
+    pub available: Option<u64>,
 }
 fn volumes(bytes: &[u8]) -> Result<Vec<Volume>> {
     let mut rows = vec![];
@@ -113,7 +114,9 @@ fn volumes(bytes: &[u8]) -> Result<Vec<Volume>> {
         let (Some(total), Some(used)) = (size(), size()) else {
             continue;
         };
-        let mount = parts.skip(2).collect::<Vec<_>>().join(" ");
+        // 시스템 예약분 때문에 사용자에게 남은 용량은 전체에서 사용량을 뺀 값과 다를 수 있다.
+        let available = size().filter(|n| *n <= total.saturating_sub(used));
+        let mount = parts.skip(1).collect::<Vec<_>>().join(" ");
         if total == 0
             || !mount.starts_with('/')
             || mount.chars().any(char::is_control)
@@ -121,7 +124,12 @@ fn volumes(bytes: &[u8]) -> Result<Vec<Volume>> {
         {
             continue;
         }
-        rows.push(Volume { mount, used, total });
+        rows.push(Volume {
+            mount,
+            used,
+            total,
+            available,
+        });
         if rows.len() == 64 {
             break;
         }
@@ -187,6 +195,25 @@ mod tests {
         c.name = "api;id".into();
         assert!(Action::Start.command(&c).is_err());
     }
+    #[test]
+    fn available_blocks_exclude_reservations_and_keep_zero_distinct_from_unknown() {
+        let list = volumes(
+            b"fs blocks used available percent mount\n\
+            root 8192 1024 6000 12% /\n\
+            /dev/a 500 490 0 100% /var/data\n\
+            /dev/b 2048 2048 -16 100% /var/cache\n\
+            /dev/c 8192 2048 - 22% /var/data mirror\n\
+            /dev/d 2048 512 2048 25% /mnt/bad\n\
+            /dev/e 4096 3000 18446744073709551615 75% /mnt/big\n",
+        )
+        .unwrap();
+        assert_eq!(list.len(), 6);
+        assert_eq!(list[0].available, Some(6000 * 1024));
+        assert_eq!(list[1].available, Some(0));
+        assert!(list[2..].iter().all(|v| v.available.is_none()));
+        assert_eq!(list[3].mount, "/var/data mirror");
+    }
+
     #[test]
     fn reads_root_and_disks_in_kib_but_not_tmpfs() {
         let list=volumes(b"Filesystem blocks used avail percent mount\nrootfs 8192 1024 7168 12% /\ntmpfs 1024 0 1024 0% /tmp\n/dev/vdb 256 4 252 2% /media/My Disk\n").unwrap();
