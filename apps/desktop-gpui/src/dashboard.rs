@@ -39,6 +39,8 @@ mod ssh_pane;
 mod ssh_workspace;
 #[path = "storage_files.rs"]
 mod storage_files;
+#[path = "terminal_guide.rs"]
+mod terminal_guide;
 #[path = "tunnel_page.rs"]
 mod tunnel_page;
 #[path = "ubuntu_page.rs"]
@@ -175,6 +177,8 @@ pub struct Dashboard {
     tabs_scroll: gpui::ScrollHandle,
     command: Entity<Input>,
     quick_menu: Option<usize>,
+    settings_scroll: gpui::ScrollHandle,
+    shortcuts: Option<terminal_guide::Guide>,
     terminal_logs: console::LogPanels,
     ssh: Option<Entity<ssh_workspace::Workspace>>,
     tab: usize,
@@ -303,6 +307,8 @@ impl Dashboard {
             tabs_scroll: gpui::ScrollHandle::new(),
             command: Input::new(cx, "", "", true),
             quick_menu: None,
+            settings_scroll: gpui::ScrollHandle::new(),
+            shortcuts: None,
             terminal_logs: Default::default(),
             ssh: None,
             tab: 0,
@@ -329,6 +335,8 @@ impl Dashboard {
         self.codex_open = false;
         self.codex_return = None;
         self.page = page;
+        self.shortcuts = None;
+        self.settings_scroll.set_offset(Default::default());
         self.node_trend = Default::default();
         self.deployment.targets = false;
         self.form = None;
@@ -1502,7 +1510,9 @@ impl Dashboard {
                     .track_scroll(&self.cloud.scroll)
                     .child(self.dns_page(m, cx)),
                 Page::Activity => scroll.child(self.activity(m)),
-                Page::Settings => scroll.child(self.preferences(m, cx)),
+                Page::Settings => scroll
+                    .track_scroll(&self.settings_scroll)
+                    .child(self.preferences(m, cx)),
                 Page::Terminal | Page::Chat => unreachable!(),
             };
             body = body.child(scroll);

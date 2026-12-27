@@ -805,6 +805,9 @@ impl Dashboard {
             .when(self.page == Page::Storage, |v| {
                 v.track_scroll(&self.files.scroll)
             })
+            .when(self.page == Page::Settings, |v| {
+                v.track_scroll(&self.settings_scroll)
+            })
             .when(
                 self.page == Page::Deployments && self.delivery.native(),
                 |v| v.track_scroll(&self.projects.scroll),
@@ -917,6 +920,9 @@ impl Dashboard {
             }
             if settings || p.client.is_none() {
                 body = body.child(self.pve_connection(p, cx));
+                if settings {
+                    body = body.child(self.preferences(m, cx));
+                }
                 body = body.child(
                     card().p(px(16.)).child(
                         row()
