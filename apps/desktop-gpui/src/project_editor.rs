@@ -320,6 +320,16 @@ impl Dashboard {
                 self.projects.reset_info();
                 cx.notify();
             }
+            Leave::Remove { index, key } => self.edit_project(cx, |edit, _| {
+                // 같은 위치에 다른 행이 들어왔으면 이전 확인을 적용하지 않는다.
+                if edit
+                    .variables
+                    .get(index)
+                    .is_some_and(|row| row.key.entity_id() == key)
+                {
+                    edit.variables.remove(index);
+                }
+            }),
             Leave::Switch(kind) => self.edit_project(cx, |editor, cx| {
                 if !(editor.kind.repository() && kind.repository()) {
                     editor.source = Input::new(
@@ -541,6 +551,10 @@ impl Dashboard {
                     });
                 }))));
         for (i, v) in e.variables.iter().enumerate() {
+            let remove = Leave::Remove {
+                index: i,
+                key: v.key.entity_id(),
+            };
             let key = if v.saved {
                 label(text(&v.key, cx), 13., INK).truncate()
             } else {
@@ -555,18 +569,21 @@ impl Dashboard {
                             r.relative().child(show_field(self.projects.scroll.clone()))
                         })
                         .gap(px(7.))
+                        .child(
+                            label(format!("{}", i + 1), 12., MUTED)
+                                .min_w(px(19.))
+                                .flex_shrink_0(),
+                        )
                         .child(key.flex_1().min_w_0())
                         .child(div().flex_1().min_w_0().child(v.value.clone()))
                         .child(
-                            control(("remove-var", i), "삭제", false).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.edit_project(cx, |edit, _| {
-                                        if i < edit.variables.len() {
-                                            edit.variables.remove(i);
-                                        }
-                                    });
-                                },
-                            )),
+                            control(("remove-var", i), "삭제", false)
+                                .on_mouse_down(gpui::MouseButton::Left, keep_focus)
+                                .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                                    if event.click_count() == 1 {
+                                        this.leave_form(remove, w, cx);
+                                    }
+                                })),
                         ),
                 )
                 .when_some(hints.keys[i], validation::hint);

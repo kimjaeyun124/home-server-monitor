@@ -5,12 +5,27 @@ use super::*;
 pub(super) enum Leave {
     Cancel,
     Switch(Kind),
+    Remove { index: usize, key: gpui::EntityId },
 }
 
 pub(super) struct Review {
     action: Leave,
     fields: Vec<&'static str>,
     focus: Option<FocusHandle>,
+    previous: Option<(gpui::ScrollHandle, gpui::Point<gpui::Pixels>)>,
+}
+
+fn variable_losses(saved: bool, has_name: bool, has_value: bool) -> Vec<&'static str> {
+    let mut fields = Vec::new();
+    if saved {
+        fields.push("저장된 변수는 다음 배포에서 제외됩니다.");
+    } else if has_name {
+        fields.push("입력한 변수 이름이 지워집니다.");
+    }
+    if has_value {
+        fields.push("이번에 입력한 값은 다시 가져올 수 없습니다.");
+    }
+    fields
 }
 
 fn type_losses(
@@ -46,6 +61,15 @@ fn type_losses(
 
 impl Editor {
     fn losses(&self, action: Leave, current: Option<&Spec>, cx: &App) -> Vec<&'static str> {
+        if let Leave::Remove { index, .. } = action {
+            return self.variables.get(index).map_or_else(Vec::new, |v| {
+                variable_losses(
+                    v.saved,
+                    !v.key.read(cx).text.is_empty(),
+                    !v.value.read(cx).text.is_empty(),
+                )
+            });
+        }
         if let Leave::Switch(next) = action {
             return type_losses(
                 self.kind,
@@ -103,6 +127,7 @@ impl Editor {
         let Some(review) = self.discard.take() else {
             return false;
         };
+        review.restore_position();
         if let Some(focus) = review.focus {
             self.reveal_focus.set(true);
             w.focus(&focus, cx);
@@ -134,6 +159,8 @@ impl Dashboard {
             action,
             fields,
             focus: w.focused(cx),
+            previous: matches!(action, Leave::Remove { .. })
+                .then(|| (p.scroll.clone(), p.scroll.offset())),
         });
         p.scroll.set_offset(Default::default());
         w.focus(&self.focus, cx);
@@ -142,11 +169,21 @@ impl Dashboard {
 }
 
 impl Review {
+    fn restore_position(&self) {
+        if let Some((scroll, offset)) = &self.previous {
+            scroll.set_offset(*offset);
+        }
+    }
+
     pub(super) fn view(&self, from: Kind, cx: &Context<Dashboard>) -> Div {
         let (title, button) = match self.action {
             Leave::Cancel => (
                 "작성 중인 배포 설정을 버릴까요?".to_owned(),
                 "작성 내용 버리기",
+            ),
+            Leave::Remove { index, .. } => (
+                format!("환경 변수 {}번을 양식에서 제외할까요?", index + 1),
+                "변수 제외",
             ),
             Leave::Switch(next) => (
                 format!("{}에서 {}로 변경할까요?", from.title(), next.title()),
@@ -158,7 +195,11 @@ impl Review {
             .gap(px(12.))
             .child(bold(title, 16.))
             .child(label(
-                "다음 입력이 초기화됩니다. 서버에 저장된 설정은 그대로 유지됩니다.",
+                if matches!(self.action, Leave::Remove { .. }) {
+                    "현재 양식에서만 제외합니다. 서버 설정은 배포를 확정할 때 변경됩니다."
+                } else {
+                    "다음 입력이 초기화됩니다. 서버에 저장된 설정은 그대로 유지됩니다."
+                },
                 13.,
                 MUTED,
             ))
@@ -192,6 +233,7 @@ impl Review {
                                     .as_mut()
                                     .and_then(|edit| edit.discard.take())
                             {
+                                review.restore_position();
                                 this.apply_leave(review.action, w, cx);
                             }
                         },
