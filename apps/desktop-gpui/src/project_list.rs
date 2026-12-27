@@ -73,6 +73,7 @@ impl Filter {
 
 impl State {
     pub(super) fn select_row(&mut self, name: String) {
+        self.versions = Default::default();
         self.list_offset = self.scroll.offset();
         self.reset_info();
         self.selected = Some(name);
