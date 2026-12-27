@@ -591,6 +591,59 @@ mod tests {
     }
 
     #[test]
+    fn id_search_requires_four_leading_digits_and_combines_with_the_other_fields() {
+        let mut filter = Filter::default();
+        let snap = serde_json::from_value(serde_json::json!({
+            "id": format!("aBcd5678{}", "0".repeat(56)),
+            "name":"api-1","image":"nginx:1","state":"running",
+        }))
+        .unwrap();
+        let mut item = Container::from_snapshot(&snap).unwrap();
+        item.project = Some("store".into());
+        for word in [
+            "abc",
+            "5678",
+            "abcd567899",
+            "abcd store php",
+            "not-a-prefix",
+        ] {
+            filter.change(word, Scope::All);
+            assert!(!filter.matches(&item), "{word}");
+        }
+        filter.change("ABCD56  Api   STORE  Nginx", Scope::Running);
+        assert!(filter.matches(&item));
+        item.state = "exited".into();
+        assert!(!filter.matches(&item));
+        filter.change(item.identifier(), Scope::Other);
+        assert!(filter.matches(&item));
+    }
+
+    #[test]
+    fn shared_id_prefix_or_name_cannot_select_a_container_implicitly() {
+        let one = container("aabb-worker", None, "app:1", "running");
+        let snap = serde_json::from_value(serde_json::json!({
+            "id":format!("aabb{}", "1".repeat(60)),
+            "name":"worker","image":"app:1","state":"running"
+        }))
+        .unwrap();
+        let two = Container::from_snapshot(&snap).unwrap();
+        let items = [one, two];
+        let mut filter = Filter::default();
+        filter.change("aabb", Scope::All);
+        assert!(filter.single_visible(&items).is_none());
+        filter.change("aabb1", Scope::All);
+        assert_eq!(
+            filter.single_visible(&items).unwrap().identifier(),
+            items[1].identifier()
+        );
+        filter.change("aab", Scope::All);
+        assert_eq!(
+            filter.single_visible(&items).unwrap().identifier(),
+            items[0].identifier()
+        );
+    }
+
+    #[test]
     fn picker_enter_requires_one_visible_search_hit() {
         let items = [
             container("worker", Some("shop"), "api:1", "running"),
