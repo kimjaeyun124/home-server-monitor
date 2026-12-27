@@ -151,3 +151,109 @@ impl List {
         rows
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inventory() -> Docker {
+        let mut docker = Docker::default();
+        for (id, name, state, cpu, memory) in [
+            ("A", "web", "running", "9.50%", "900MiB"),
+            ("b", "worker", "running", "104.75%", "1.2 GiB"),
+            ("c", "cache", "running", "0.00%", "0B"),
+            ("d", "web", "running", "n/a", "--"),
+            ("e", "old", "exited", "210%", "99GiB"),
+            ("f", "queue", "restarting", "", ""),
+        ] {
+            let key = id.repeat(64);
+            let snapshot = serde_json::from_value(serde_json::json!({
+                "id":key, "name":name, "state":state, "image":"example/store:2026"
+            }))
+            .unwrap();
+            let mut c = Container::from_snapshot(&snapshot).unwrap();
+            c.project = Some(if id == "d" { "staging" } else { "shop" }.into());
+            docker.items.push(c);
+            if !cpu.is_empty() {
+                docker.usage.insert(key, (cpu.into(), memory.into()));
+            }
+        }
+        docker
+    }
+
+    fn ids(rows: Vec<Row<'_>>) -> String {
+        rows.iter().map(|r| &r.item.identifier()[..1]).collect()
+    }
+
+    #[test]
+    fn search_matches_words_across_fields_and_disambiguates_equal_names() {
+        let docker = inventory();
+        let list = List::default();
+        assert_eq!(ids(list.select(&docker, "  SHOP   wEb  2026 ")), "A");
+        assert_eq!(ids(list.select(&docker, "store web StAgInG")), "d");
+        assert_eq!(ids(list.select(&docker, "web aaaa")), "A");
+        assert!(list.select(&docker, "aaa").is_empty());
+        assert!(list.select(&docker, "web worker").is_empty());
+        assert_eq!(ids(list.select(&docker, " ")), "Abcdef");
+    }
+
+    #[test]
+    fn cpu_sort_keeps_multicore_usage_and_puts_real_zero_above_missing_data() {
+        let docker = inventory();
+        let list = List {
+            order: Order::Cpu,
+            ..List::default()
+        };
+        let rows = list.select(&docker, "");
+        assert_eq!(rows[0].cpu.unwrap().1, 104.75);
+        assert_eq!(rows[2].cpu.unwrap().1, 0.);
+        assert!(
+            rows[3..]
+                .iter()
+                .all(|r| r.cpu.is_none() && r.memory.is_none())
+        );
+        assert_eq!(ids(rows), "bAcefd");
+        assert_eq!(docker.items[0].identifier(), "A".repeat(64));
+    }
+
+    #[test]
+    fn memory_order_converts_units_and_handles_missing_and_invalid_numbers() {
+        let mut docker = inventory();
+        let list = List {
+            order: Order::Memory,
+            scope: Scope::Running,
+        };
+        assert_eq!(ids(list.select(&docker, "")), "bAcd");
+        assert_eq!(bytes("1024 KiB"), bytes("1MiB"));
+        assert_eq!(bytes("1.25MB"), Some(1_250_000.));
+        for bad in ["1", "1 M", "nan", "-1MiB", "2XB", "", "InfGiB"] {
+            assert!(bytes(bad).is_none());
+        }
+        let key = docker.items[1].identifier().to_owned();
+        docker.usage.insert(key, ("NaN%".into(), "900MiB".into()));
+        let tied = list.select(&docker, "");
+        assert!(tied[1].cpu.is_none());
+        assert_eq!(ids(tied), "Abcd");
+    }
+
+    #[test]
+    fn filtering_does_not_change_control_targets_or_include_restarting_as_stopped() {
+        let docker = inventory();
+        for (scope, expected) in [
+            (Scope::Running, "cAdb"),
+            (Scope::Stopped, "e"),
+            (Scope::Restarting, "f"),
+            (Scope::Other, ""),
+        ] {
+            let list = List {
+                scope,
+                order: Order::Name,
+            };
+            let shown = list.select(&docker, "");
+            for row in &shown {
+                assert!(docker.items.iter().any(|item| std::ptr::eq(item, row.item)));
+            }
+            assert_eq!(ids(shown), expected);
+        }
+    }
+}
