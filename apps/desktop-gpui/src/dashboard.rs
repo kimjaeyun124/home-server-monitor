@@ -186,6 +186,7 @@ pub struct Dashboard {
     codex_return: Option<FocusHandle>,
     pve: proxmox_page::Panel,
     node_guests: node_page::Ranking,
+    node_trend: node_page::Trend,
     guest_tools: guest_tools::Tools,
     delivery: guest_deployments::Panel,
     dokploy: dokploy_page::Panel,
@@ -281,6 +282,7 @@ impl Dashboard {
             page: Page::Hosts,
             pve: proxmox_page::Panel::new(cx),
             node_guests: Default::default(),
+            node_trend: Default::default(),
             guest_tools: guest_tools::Tools::new(cx),
             delivery: guest_deployments::Panel::new(cx),
             dokploy: dokploy_page::Panel::new(cx),
@@ -327,6 +329,7 @@ impl Dashboard {
         self.codex_open = false;
         self.codex_return = None;
         self.page = page;
+        self.node_trend = Default::default();
         self.deployment.targets = false;
         self.form = None;
         self.fullscreen = false;
