@@ -247,7 +247,8 @@ impl Workspace {
                 col()
                     .id("incoming-log")
                     .tooltip({
-                        let name: SharedString = target.name.clone().into();
+                        let name: SharedString =
+                            format!("{}\n{}", target.name, target.identifier()).into();
                         move |_, cx| cx.new(|_| ToolLabel(name.clone())).into()
                     })
                     .p(px(10.))
@@ -272,12 +273,12 @@ impl Workspace {
             };
             let previous = pane.entity_id();
             let next = target.identifier().to_owned();
-            let name: SharedString = old.name.clone().into();
+            let name: SharedString = format!("{}\n{}", old.name, old.identifier()).into();
             list = list.child(
                 col()
                     .id(("replace-log", slot))
                     .role(gpui::Role::Button)
-                    .aria_label(format!("{title} · {}", old.name))
+                    .aria_label(format!("{title} · {} · {}", old.name, old.identifier()))
                     .tooltip(move |_, cx| cx.new(|_| ToolLabel(name.clone())).into())
                     .cursor_pointer()
                     .rounded(px(8.))
