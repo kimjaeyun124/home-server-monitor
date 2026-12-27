@@ -13,6 +13,7 @@ case "$(timeout 4 docker info --format '{{.Swarm.LocalNodeState}}/{{.Swarm.Contr
 esac"#;
 
 pub struct Container {
+    pub id: String,
     pub name: String,
     pub image: String,
     pub state: String,
@@ -39,6 +40,27 @@ pub struct Catalog {
     pub services: Vec<Service>,
     pub local: Vec<Container>,
     pub partial: bool,
+}
+
+impl Catalog {
+    // 로그는 같은 그룹에서 확인한 전체 ID로만 연다. 교체된 동명 컨테이너는 포함하지 않는다.
+    pub fn log_target(&self, project: Option<&str>, id: &str) -> Option<super::Target> {
+        if !valid_id(id) {
+            return None;
+        }
+        let items = match project {
+            Some(name) => self.compose.get(name)?,
+            None => &self.local,
+        };
+        let c = items.iter().find(|item| item.id == id)?;
+        Some(super::Target::Logs(super::Container {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            state: c.state.clone(),
+            project: project.map(str::to_owned),
+            image: c.image.clone(),
+        }))
+    }
 }
 
 fn fields<const N: usize>(line: &str) -> Result<[String; N]> {
@@ -108,6 +130,7 @@ fn parse(data: &[u8]) -> Result<Catalog> {
             continue;
         }
         let container = Container {
+            id,
             name,
             image,
             state,

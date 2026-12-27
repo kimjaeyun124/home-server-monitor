@@ -2,6 +2,7 @@
 use super::*;
 use crate::{
     proxmox_targets::Guest,
+    ssh::Destination,
     ssh::inventory::{self, Catalog, Container, Task},
 };
 
@@ -29,7 +30,7 @@ pub(super) struct Panel {
 
 impl Panel {
     pub(super) fn new(cx: &mut Context<Dashboard>) -> Self {
-        let search = Input::new(cx, "프로젝트, 서비스, 이미지 검색", "", false);
+        let search = Input::new(cx, "프로젝트, 서비스, 이미지, ID 검색", "", false);
         cx.observe(&search, |this, field, cx| {
             if this.delivery.search == field {
                 this.delivery.go_to(0, cx);
@@ -113,7 +114,12 @@ enum Reading {
     Tasks(String, Vec<Task>),
 }
 
-fn container_line(c: &Container) -> Div {
+fn container_line(
+    c: &Container,
+    project: Option<&str>,
+    session: Option<&std::sync::Weak<()>>,
+    cx: &Context<Dashboard>,
+) -> Div {
     let (status, color) = match c.state.as_str() {
         "running" => ("실행 중", GREEN),
         "paused" => ("일시 정지", ORANGE),
@@ -123,7 +129,7 @@ fn container_line(c: &Container) -> Div {
         "restarting" => ("재시작 중", ORANGE),
         _ => (c.state.as_str(), MUTED),
     };
-    row()
+    let line = row()
         .gap(px(9.))
         .border_t_1()
         .border_color(rgb(LINE))
@@ -136,10 +142,49 @@ fn container_line(c: &Container) -> Div {
                 .gap(px(3.))
                 .child(bold(c.name.clone(), 13.).truncate())
                 .child(label(c.image.clone(), 12., MUTED).truncate())
-                .child(label(format!("생성  {}", c.created), 11., MUTED).truncate()),
+                .child(
+                    label(
+                        format!("{}  ·  생성  {}", &c.id[..12], c.created),
+                        11.,
+                        MUTED,
+                    )
+                    .truncate(),
+                ),
         )
         .child(dot(color))
-        .child(label(status.to_owned(), 12., color))
+        .child(label(status.to_owned(), 12., color));
+    let Some(session) = session.cloned() else {
+        return line;
+    };
+    let id = c.id.clone();
+    let project = project.map(str::to_owned);
+    let title = if c.state == "running" {
+        "실시간 로그"
+    } else {
+        "최근 로그"
+    };
+    line.child(
+        button(
+            SharedString::from(format!("runtime-log-{id}")),
+            title,
+            false,
+        )
+        .border_1()
+        .border_color(rgb(LINE))
+        .role(gpui::Role::Button)
+        .aria_label(format!("{} {title}", c.name))
+        .on_click(cx.listener(move |this, _, w, cx| {
+            if this.page == Page::Deployments
+                && this.delivery.runtime()
+                && let Some(route) = this.pve.route(this.monitor.read(cx))
+                && session.ptr_eq(&route.session)
+                && let Some(catalog) = &this.delivery.catalog
+                && let Some(target) = catalog.log_target(project.as_deref(), &id)
+            {
+                this.start_workspace(Destination::Guest(route), Some(target), w, cx);
+            }
+        })),
+    )
 }
 
 impl Dashboard {
@@ -388,6 +433,7 @@ impl Dashboard {
             ));
         }
         area = area.child(header);
+        let session = self.pve.route(self.monitor.read(cx)).map(|r| r.session);
         for (name, items) in results.compose {
             let all = &c.compose[name];
             let running = all.iter().filter(|v| v.state == "running").count();
@@ -411,7 +457,11 @@ impl Dashboard {
                                 MUTED,
                             )),
                     )
-                    .children(items.into_iter().map(container_line)),
+                    .children(
+                        items
+                            .into_iter()
+                            .map(|i| container_line(i, Some(name), session.as_ref(), cx)),
+                    ),
             );
         }
         for (index, svc) in results.services {
@@ -488,7 +538,12 @@ impl Dashboard {
                     .p(px(15.))
                     .gap(px(10.))
                     .child(bold("기타 컨테이너", 15.))
-                    .children(results.local.into_iter().map(container_line)),
+                    .children(
+                        results
+                            .local
+                            .into_iter()
+                            .map(|i| container_line(i, None, session.as_ref(), cx)),
+                    ),
             );
         }
         if results.count == 0 {

@@ -50,12 +50,18 @@ impl Filter {
     pub(super) fn select<'a>(&self, c: &'a Catalog, query: &str) -> Results<'a> {
         let mut result = Results::default();
         let query = query.trim().to_lowercase();
-        let matches = |group: &str, name: &str, image: &str| {
+        let matches = |group: &str, name: &str, image: &str, id: &str| {
             if query.is_empty() {
                 return true;
             }
             let fields = format!("{group} {name} {image}").to_lowercase();
-            query.split_whitespace().all(|word| fields.contains(word))
+            query.split_whitespace().all(|word| {
+                fields.contains(word)
+                    || (word.len() >= 4
+                        && id
+                            .get(..word.len())
+                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(word)))
+            })
         };
         let mut show = |attention: bool| {
             result.attention += usize::from(attention);
@@ -69,7 +75,7 @@ impl Filter {
         if matches!(self.scope, Scope::All | Scope::Compose) {
             for (name, items) in &c.compose {
                 for item in items {
-                    if matches(name, &item.name, &item.image) && show(inactive(item)) {
+                    if matches(name, &item.name, &item.image, &item.id) && show(inactive(item)) {
                         result.compose.entry(name.as_str()).or_default().push(item);
                     }
                 }
@@ -77,14 +83,16 @@ impl Filter {
         }
         if matches!(self.scope, Scope::All | Scope::Swarm) {
             for (index, item) in c.services.iter().enumerate() {
-                if matches(&item.id, &item.name, &item.image) && show(shortfall(&item.replicas)) {
+                if matches(&item.id, &item.name, &item.image, &item.id)
+                    && show(shortfall(&item.replicas))
+                {
                     result.services.push((index, item));
                 }
             }
         }
         if matches!(self.scope, Scope::All | Scope::Local) {
             for item in &c.local {
-                if matches("", &item.name, &item.image) && show(inactive(item)) {
+                if matches("", &item.name, &item.image, &item.id) && show(inactive(item)) {
                     result.local.push(item);
                 }
             }
@@ -99,6 +107,7 @@ mod tests {
 
     fn container(name: &str, state: &str) -> Container {
         Container {
+            id: "f".repeat(64),
             name: name.into(),
             state: state.into(),
             image: "example/db:16".into(),
