@@ -15,6 +15,8 @@ mod guest_page;
 #[path = "guest_recovery.rs"]
 mod guest_recovery;
 use guest_page::inside_allowed;
+#[path = "guest_compare.rs"]
+mod guest_compare;
 #[path = "guest_list.rs"]
 mod guest_list;
 use guest_list::{GuestList, Order, StatusFilter};
@@ -37,6 +39,7 @@ pub(super) struct Panel {
     vm_error: Option<&'static str>,
     list: GuestList,
     list_scroll: gpui::ScrollHandle,
+    compare: Option<guest_compare::Comparison>,
     selected: Option<Selection>,
     pending: Option<(Arc<Client>, Guest, Power)>,
     forget: bool,
@@ -60,6 +63,7 @@ impl Panel {
             vm_error: None,
             list: GuestList::default(),
             list_scroll: gpui::ScrollHandle::new(),
+            compare: None,
             selected: None,
             pending: None,
             forget: false,
@@ -85,6 +89,9 @@ impl Panel {
 
     // 끊긴 뒤 같은 ID와 상태가 돌아와도 이전 확인을 되살리지 않는다.
     pub fn check_pending(&mut self, m: &Monitor) {
+        if self.compare.as_ref().is_some_and(|c| !c.same_server(m)) {
+            self.compare = None;
+        }
         if self.current(m).is_none() {
             self.pending = None;
         }
@@ -107,6 +114,7 @@ impl Panel {
 
     pub fn dismiss(&mut self, cx: &mut gpui::App) {
         self.pending = None;
+        self.compare = None;
         self.cancel_snapshot();
         self.forget = false;
         self.secret
@@ -299,6 +307,11 @@ impl Dashboard {
 
     fn pve_list(&self, m: &Monitor, cx: &Context<Self>) -> Div {
         let p = &m.pve;
+        let compare = self.pve.compare.as_ref().filter(|c| c.same_server(m));
+        if let Some(c) = compare.filter(|c| c.viewing) {
+            return c.summary(m, cx);
+        }
+        let picking = compare.is_some();
         let (vm, lxc, running) = p.counts();
         let query = self.pve.search.read(cx).text.trim();
         let list = &self.pve.list;
@@ -322,10 +335,15 @@ impl Dashboard {
                         12.,
                         MUTED,
                     ))
-                    .child(button("open-node", "전체 개요", true).ml_auto().on_click(
+                    .child(div().ml_auto())
+                    .when(p.items.len() >= 2 || picking, |r| {
+                        r.child(self.compare_button(picking, cx))
+                    })
+                    .child(button("open-node", "전체 개요", true).on_click(
                         cx.listener(|this, _, w, cx| this.guest_navigate(Page::Proxmox, w, cx)),
                     )),
             )
+            .when_some(compare, |body, c| body.child(c.picker(cx)))
             .child(
                 row()
                     .gap(px(6.))
@@ -395,7 +413,8 @@ impl Dashboard {
         for item in items {
             let guest = &item.guest;
             let id = guest.vmid;
-            let selected = current_id == Some(id);
+            let selected = compare.map_or(current_id == Some(id), |c| c.contains(guest));
+            let full = compare.is_some_and(|c| c.full() && !selected);
             let target = guest.clone();
             let running = guest.status == "running";
             let color = if item.lock.is_some() {
@@ -432,7 +451,7 @@ impl Dashboard {
                     .h(px(62.))
                     .px(px(10.))
                     .rounded(px(8.))
-                    .cursor_pointer()
+                    .when(!full, |r| r.cursor_pointer())
                     .when(selected, |r| r.bg(rgb(BLUE_BG)))
                     .hover(|r| r.bg(rgb(0xf0f5ff)))
                     .child(icon(
@@ -469,16 +488,37 @@ impl Dashboard {
                     .child(metric("CPU", cpu))
                     .child(metric("메모리", usage))
                     .child(label(
-                        if selected {
+                        if picking {
+                            if selected {
+                                "✓ 선택됨"
+                            } else if full {
+                                "선택 한도"
+                            } else {
+                                "＋ 비교"
+                            }
+                        } else if selected {
                             "선택됨  ›"
                         } else {
                             "관리  ›"
                         },
                         12.,
-                        CPU,
+                        if full { MUTED } else { CPU },
                     ))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         let m = this.monitor.read(cx);
+                        if picking || this.pve.compare.is_some() {
+                            if picking
+                                && let Some(c) = &mut this.pve.compare
+                                && c.same_server(m)
+                                && !c.viewing
+                                && !full
+                                && m.pve.items.iter().any(|i| i.guest == target)
+                            {
+                                c.toggle(&target);
+                                cx.notify();
+                            }
+                            return;
+                        }
                         let Some(client) = m.pve.client.as_ref() else {
                             return;
                         };
@@ -860,6 +900,9 @@ impl Dashboard {
                     let m = k.modifiers;
                     let field = this.pve.search.read(cx);
                     if m.platform && !m.alt && !m.shift && !m.control && k.key == "f" {
+                        if let Some(c) = &mut this.pve.compare {
+                            c.viewing = false;
+                        }
                         this.pve.list_scroll.set_offset(Default::default());
                         w.focus(&field.focus.clone(), cx);
                         cx.stop_propagation();
@@ -870,6 +913,28 @@ impl Dashboard {
                         if !field.composing() {
                             this.pve.search.update(cx, |s, cx| s.set(String::new(), cx));
                         }
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if k.key == "enter"
+                        && this.pve.compare.is_some()
+                        && !m.platform
+                        && !m.control
+                        && !m.alt
+                        && !m.shift
+                        && !field.composing()
+                        && !e.is_held
+                    {
+                        this.show_comparison(w, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if k.key == "escape"
+                        && this.pve.compare.is_some()
+                        && !e.is_held
+                        && !field.composing()
+                    {
+                        this.back_from_comparison(w, cx);
                         cx.stop_propagation();
                         return;
                     }
