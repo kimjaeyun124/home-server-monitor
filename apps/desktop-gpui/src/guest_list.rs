@@ -165,6 +165,48 @@ mod tests {
     }
 
     #[test]
+    fn matches_all_terms_and_requires_exact_node_and_tag_values() {
+        let list = GuestList::default();
+        let mut items = inventory();
+        items[1].tags = Some("preprod;Cache".into());
+        items[2].guest.node = "first-west".into();
+        assert_eq!(ids(&list, &items, "first cache"), [2, 4]);
+        assert_eq!(ids(&list, &items, "NODE:first   TAG:prod Cache"), [4]);
+        assert_eq!(ids(&list, &items, "tag:cache   db"), [2]);
+        assert_eq!(ids(&list, &items, "tag:prod tag:cache #4"), [4]);
+        assert_eq!(ids(&list, &items, "node:first"), [1, 2, 4]);
+        assert_eq!(ids(&list, &items, "first"), [1, 2, 3, 4]);
+        for bad in [
+            "tag:",
+            "node:",
+            "#",
+            "tag:prod #2",
+            "node:other cache",
+            "#4 #2",
+        ] {
+            assert!(ids(&list, &items, bad).is_empty());
+        }
+        assert_eq!(ids(&list, &items, " \t "), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn page_bounds_cover_each_guest_once_and_clamp_after_refresh() {
+        let mut list = GuestList::default();
+        assert_eq!(list.range(0), 0..0);
+        assert_eq!(list.range(1), 0..1);
+        let pages: Vec<_> = (0..52)
+            .flat_map(|p| {
+                list.page = p;
+                list.range(1024)
+            })
+            .collect();
+        assert_eq!(pages, (0..1024).collect::<Vec<_>>());
+        assert_eq!(list.range(23), 20..23);
+        assert_eq!(list.range(20), 0..20);
+        assert_eq!(list.range(0), 0..0);
+    }
+
+    #[test]
     fn compares_only_current_measurements_and_keeps_guest_identity() {
         let mut list = GuestList {
             order: Order::Cpu,
