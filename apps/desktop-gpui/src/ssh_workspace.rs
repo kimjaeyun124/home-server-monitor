@@ -408,10 +408,13 @@ impl Workspace {
         self.exit_review = None;
     }
 
+    pub(super) fn open_summary(&self) -> Option<String> {
+        // Docker 목록이나 접힌 패널 뒤에 남은 기록도 연결 종료나 게스트 전환 시 사라진다.
+        exit_summary(self.tabs.len(), self.logs.iter().flatten().count())
+    }
+
     fn request_exit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        // Docker 목록이나 접힌 패널 뒤에 남은 연결도 전체 종료 시 함께 사라진다.
-        let Some(summary) = exit_summary(self.tabs.len(), self.logs.iter().flatten().count())
-        else {
+        let Some(summary) = self.open_summary() else {
             cx.emit(Exit);
             return;
         };
