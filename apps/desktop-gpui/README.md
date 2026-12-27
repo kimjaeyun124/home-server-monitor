@@ -494,7 +494,7 @@ cargo test --locked --release
 cargo clippy --locked --release --all-targets -- -D warnings
 ```
 
-Cloudflare Tunnel의 모의 검사는 루프백에서 요청 헤더와 JSON 본문이 분할되어 도착하는 경우도 포함해야 합니다.
+Cloudflare Tunnel 모의 검사만 반복하려면 `cargo test --release --locked --offline cloudflare::tunnel::tests::`를 실행하세요. Mac 내부에서 전송한 JSON 본문을 두 번에 나눠 보내는 경우를 포함하며 실제 Cloudflare 토큰이 필요하지 않습니다.
 
 ## Proxmox 기본 서버 검증 범위
 
