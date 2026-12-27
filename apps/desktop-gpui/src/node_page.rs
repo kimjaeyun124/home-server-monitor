@@ -7,6 +7,8 @@ use crate::{
     ubuntu::value,
 };
 
+#[path = "node_allocation.rs"]
+mod node_allocation;
 #[path = "node_capacity.rs"]
 mod node_capacity;
 #[path = "node_trend.rs"]
@@ -289,16 +291,19 @@ impl Dashboard {
                 body.child(self.node_trend.view(signal, summary, cx))
             })
             .child(system(s))
-            .child(self.node_guest_card(&m.pve.items, &s.node, cx))
+            .child(self.node_guest_card(&m.pve.items, s, cx))
             .child(storage(s, self, cx))
     }
 
-    fn node_guest_card(&self, items: &[Item], node: &str, cx: &Context<Self>) -> Div {
+    fn node_guest_card(&self, items: &[Item], node: &Snapshot, cx: &Context<Self>) -> Div {
         let ranking = &self.node_guests;
-        let rows = ranking.for_node(items, node);
+        let rows = ranking.for_node(items, &node.node);
         let count = rows.len();
+        let anchor = gpui::ScrollAnchor::for_handle(self.node_scroll.clone());
         let mut panel = card().p(px(16.)).gap(px(10.)).child(
             row()
+                .id("node-guest-ranking")
+                .anchor_scroll(Some(anchor.clone()))
                 .gap(px(9.))
                 .child(icon(BOX, CPU, 17.))
                 .child(bold("실행 중인 게스트", 15.))
@@ -312,11 +317,41 @@ impl Dashboard {
                     MUTED,
                 ))
                 .child(
+                    button(
+                        "node-allocation",
+                        if ranking.allocation {
+                            "할당 닫기"
+                        } else {
+                            "할당 비교"
+                        },
+                        ranking.allocation,
+                    )
+                    .ml_auto()
+                    .on_click(cx.listener(
+                        move |this, event: &ClickEvent, w, cx| {
+                            this.node_guests.allocation = !this.node_guests.allocation;
+                            // 두 행과 설명을 읽을 공간이 부족할 때에만 제목까지 이동한다.
+                            if this.node_guests.allocation
+                                && this.node_scroll.bounds().bottom() - event.position().y
+                                    < px(246.)
+                            {
+                                anchor.scroll_to(w, cx);
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
                     button("node-guests", "서버 목록", false)
-                        .ml_auto()
                         .on_click(cx.listener(|this, _, w, cx| this.find_node_guest(None, w, cx))),
                 ),
         );
+        if ranking.allocation {
+            panel = panel.child(node_allocation::view(items, node));
+            if count == 0 {
+                return panel;
+            }
+        }
         if count == 0 {
             return panel.child(label(
                 "이 노드에서 실행 중인 게스트가 없습니다.",
@@ -477,6 +512,7 @@ impl Metric {
 pub(super) struct Ranking {
     metric: Metric,
     expanded: bool,
+    allocation: bool,
 }
 
 impl Ranking {
@@ -517,7 +553,7 @@ mod tests {
         let ids = |metric| {
             Ranking {
                 metric,
-                expanded: false,
+                ..Ranking::default()
             }
             .for_node(&items, "lab")
             .iter()
