@@ -99,6 +99,7 @@ pub struct Volume {
     pub mount: String,
     pub used: u64,
     pub total: u64,
+    pub available: Option<u64>,
 }
 fn volumes(bytes: &[u8]) -> Result<Vec<Volume>> {
     let mut rows = vec![];
@@ -113,7 +114,9 @@ fn volumes(bytes: &[u8]) -> Result<Vec<Volume>> {
         let (Some(total), Some(used)) = (size(), size()) else {
             continue;
         };
-        let mount = parts.skip(2).collect::<Vec<_>>().join(" ");
+        // 시스템 예약분 때문에 사용자에게 남은 용량은 전체에서 사용량을 뺀 값과 다를 수 있다.
+        let available = size().filter(|n| *n <= total.saturating_sub(used));
+        let mount = parts.skip(1).collect::<Vec<_>>().join(" ");
         if total == 0
             || !mount.starts_with('/')
             || mount.chars().any(char::is_control)
@@ -121,7 +124,12 @@ fn volumes(bytes: &[u8]) -> Result<Vec<Volume>> {
         {
             continue;
         }
-        rows.push(Volume { mount, used, total });
+        rows.push(Volume {
+            mount,
+            used,
+            total,
+            available,
+        });
         if rows.len() == 64 {
             break;
         }

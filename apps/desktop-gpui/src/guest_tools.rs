@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 #[path = "guest_docker_list.rs"]
 mod guest_docker_list;
+#[path = "guest_volumes.rs"]
+mod guest_volumes;
 use guest_docker_list::{List, Order, Scope};
 
 enum Reading {
@@ -22,6 +24,7 @@ pub(super) struct Tools {
     expanded: Option<String>,
     pub scroll: gpui::ScrollHandle,
     volumes: Vec<Volume>,
+    mounts: guest_volumes::View,
     busy: Option<Page>,
     last: Option<(Page, Instant)>,
     error: Option<(Page, &'static str)>,
@@ -44,6 +47,7 @@ impl Tools {
             expanded: None,
             scroll: gpui::ScrollHandle::new(),
             volumes: vec![],
+            mounts: guest_volumes::View::default(),
             busy: None,
             last: None,
             error: None,
@@ -243,39 +247,6 @@ impl Dashboard {
             && page == self.page
         {
             panel = panel.child(label(error, 13., ORANGE));
-        }
-        panel
-    }
-
-    pub(super) fn guest_volumes(&self, cx: &Context<Self>) -> Div {
-        let mut panel = self.tools_card("파일시스템", DRIVE, cx);
-        for v in &self.guest_tools.volumes {
-            let ratio = v.used as f32 / v.total as f32;
-            let color = if ratio >= 0.85 { ORANGE } else { CPU };
-            panel = panel.child(
-                row()
-                    .gap(px(12.))
-                    .child(bold(v.mount.clone(), 13.).w(px(144.)).truncate())
-                    .child(
-                        div().h(px(6.)).rounded_full().flex_1().bg(rgb(LINE)).child(
-                            div()
-                                .h_full()
-                                .w(relative(ratio.min(1.)))
-                                .rounded_full()
-                                .bg(rgb(color)),
-                        ),
-                    )
-                    .child(label(format!("{:.1}%", ratio * 100.), 13., color))
-                    .child(label(
-                        format!(
-                            "{:.1} / {:.1} GiB",
-                            v.used as f64 / 1073741824.,
-                            v.total as f64 / 1073741824.
-                        ),
-                        12.,
-                        MUTED,
-                    )),
-            );
         }
         panel
     }
