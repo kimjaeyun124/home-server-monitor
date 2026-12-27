@@ -317,3 +317,54 @@ impl Pane {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn literal_search_and_pattern_modes_are_independent() {
+        let mut engine = new_engine(true);
+        engine.process_output(b"Error 503\r\nERROR 504\r\nWARN\r\nerror.503\r\n");
+        let count = |options: Options, query| options.search(&engine, query).unwrap().matches.len();
+        let mut options = Options::default();
+        assert_eq!(count(options, "error.503"), 1);
+        assert_eq!(count(options, "ERROR|WARN"), 0);
+        options.case_sensitive = true;
+        assert_eq!(count(options, "ERROR"), 1);
+        options.regex = true;
+        assert_eq!(count(options, "ERROR|WARN"), 2);
+        options.case_sensitive = false;
+        assert_eq!(count(options, "ERROR|WARN"), 4);
+        assert_eq!(count(options, r"error.50\d"), 3);
+    }
+
+    #[test]
+    fn invalid_patterns_do_not_reuse_hits_or_break_korean_text_search() {
+        let mut engine = new_engine(false);
+        engine.process_output("[작업 1] 완료\r\n[작업 2] 대기\r\n".as_bytes());
+        let pattern = Options {
+            regex: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            Options::default()
+                .search(&engine, "[")
+                .unwrap()
+                .matches
+                .len(),
+            2
+        );
+        assert!(matches!(pattern.search(&engine, "["), Err("식 오류")));
+        let result = pattern.search(&engine, r"작업 \d\] 완료").unwrap();
+        assert_eq!(result.matches.len(), 1);
+        assert_eq!(result.matches[0].range.start.column, 1);
+        assert!(
+            pattern
+                .search(&engine, "미일치")
+                .unwrap()
+                .matches
+                .is_empty()
+        );
+    }
+}
