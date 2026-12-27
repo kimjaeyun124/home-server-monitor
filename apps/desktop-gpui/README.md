@@ -232,6 +232,8 @@ G10의 실시간 갱신과 기존 `g10-server` SSH 키 연결, 서버의 Python 
 4. **레코드 추가**, **편집**, **삭제**로 A·AAAA·CNAME·TXT·MX를 관리합니다. 이름은 루트인 경우 `@`, 하위 도메인은 `home`처럼 입력합니다. TTL은 자동인 경우 `1`, 수동인 경우 60~86400초를 입력합니다. [Cloudflare 프록시](https://developers.cloudflare.com/dns/proxy-status/)는 A·AAAA·CNAME에만 적용되며 TTL은 자동입니다. 다른 유형이나 768바이트를 넘는 값은 **관리 콘솔**에서 편집하세요.
 5. 확인 창에서 도메인과 적용할 내용을 확인한 뒤 최종 버튼을 누르면 운영 DNS가 변경됩니다. 편집·삭제 시 서버의 현재 값이 조회한 값과 달라졌으면 중단합니다. 변경 결과가 불확실하면 **새로고침**으로 확인한 뒤 다시 시도하세요.
 
+DNS 목록에서 검색할 때는 현재 페이지의 일치 수와 서버가 알려 준 전체 개수를 구분한다.
+
 ### Cloudflare Tunnel과 Access
 
 **DNS → 도메인 옆 Tunnel**에서 계정의 터널 상태를 확인하고 G10 Docker, Proxmox VM·LXC, 직접 입력한 HTTP·HTTPS 서비스를 연결합니다. [필요한 토큰 권한, 로그인 보호, 커넥터 설치와 복구 순서](../../docs/cloudflare-tunnel.md)를 먼저 확인하세요.
