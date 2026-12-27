@@ -721,3 +721,40 @@ impl Dashboard {
             }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_review_keeps_original_indices_of_distant_conflicts() {
+        let mut names = (0..62).map(|i| format!("file-{i}")).collect::<Vec<_>>();
+        names[6] = "notes".into();
+        names[56] = "notes".into();
+        names[59] = "archive".into();
+        let conflicts = HashSet::from(["notes", "archive"]);
+        let pages = [0, PAGE, PAGE * 2]
+            .into_iter()
+            .flat_map(|start| {
+                let (rows, count) =
+                    upload_order(names.iter().map(String::as_str), &conflicts, start);
+                assert_eq!(count, 3);
+                rows
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(&pages[..3], &[59, 6, 56]);
+        assert_eq!(
+            &pages[3..],
+            (0..62)
+                .filter(|i| ![6, 56, 59].contains(i))
+                .collect::<Vec<_>>()
+        );
+        names.remove(pages[0]);
+        names.remove(pages[2]);
+        let (rows, count) = upload_order(names.iter().map(String::as_str), &HashSet::new(), PAGE);
+        assert_eq!((rows.len(), count), (30, 0));
+        assert_eq!((rows[0], rows[29]), (30, 59));
+        assert_eq!(names[6], "notes");
+        assert_eq!(names[59], "file-61");
+    }
+}

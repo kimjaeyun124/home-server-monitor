@@ -300,3 +300,25 @@ impl Connection {
         Ok(result.listing)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_source_and_identity_stay_local() {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let original = LocalFile::prepare(manifest.clone()).unwrap();
+        let mut other = original.clone();
+        assert!(original.same_selection(&other));
+        other.path = manifest.with_file_name("another-folder").join("Cargo.toml");
+        assert_eq!(other.source_folder(), Some("another-folder"));
+        assert!(!original.same_selection(&other));
+        assert_eq!(
+            serde_json::to_value(&other).unwrap(),
+            serde_json::json!({"name":"Cargo.toml","size":original.size})
+        );
+        other.path = manifest.with_file_name("line\nbreak").join("Cargo.toml");
+        assert_eq!(other.source_folder(), None);
+    }
+}
