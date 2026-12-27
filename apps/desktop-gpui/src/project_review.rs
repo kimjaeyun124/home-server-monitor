@@ -332,6 +332,60 @@ pub(super) fn rollback(project: &Project, target: &str) -> Div {
 mod tests {
     use super::*;
 
+    fn listed(name: &str, port: u16, domain: &str) -> Project {
+        Project {
+            name: name.into(),
+            config: Some(Spec {
+                port,
+                domain: domain.into(),
+                internal: 8080,
+                ..Default::default()
+            }),
+            history: vec![],
+            runtime: Some(Runtime::Stopped),
+        }
+    }
+
+    #[test]
+    fn overlaps_match_only_other_published_ports_and_exact_domains_ignoring_case() {
+        let projects = [
+            listed("app", 8080, "api.example.org"),
+            listed("worker", 8080, ""),
+            listed("test", 9090, "API.example.org"),
+            listed("child", 9000, "eu.api.example.org"),
+        ];
+        let next = projects[0].config.as_ref().unwrap();
+        let names = |binding: Binding| {
+            binding
+                .owners(&projects, "app", next)
+                .into_iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(Binding::Port), ["worker"]);
+        assert_eq!(names(Binding::Domain), ["test"]);
+        assert_eq!(Binding::Port.owners(&projects, "new", next).len(), 2);
+    }
+
+    #[test]
+    fn unassigned_fields_and_absent_configs_do_not_reserve_a_binding() {
+        let mut empty = listed("missing", 8080, "old.example.org");
+        empty.config = None;
+        let projects = [empty, listed("private", 0, "")];
+        for spec in [
+            Spec::default(),
+            Spec {
+                port: 8080,
+                domain: "old.example.org".into(),
+                ..Default::default()
+            },
+        ] {
+            for binding in [Binding::Port, Binding::Domain] {
+                assert!(binding.owners(&projects, "new", &spec).is_empty());
+            }
+        }
+    }
+
     #[test]
     fn only_compare_an_edit_with_its_own_revision() {
         let spec = Spec {
