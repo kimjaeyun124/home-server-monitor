@@ -72,7 +72,7 @@ impl Filter {
 }
 
 impl State {
-    fn select_row(&mut self, name: String) {
+    pub(super) fn select_row(&mut self, name: String) {
         self.list_offset = self.scroll.offset();
         self.reset_info();
         self.selected = Some(name);
@@ -122,6 +122,9 @@ impl Dashboard {
                 return true;
             }
             return false;
+        }
+        if p.timeline.is_some() {
+            return self.history_key(e, w, cx);
         }
         let Some(list) = p.list.as_deref().filter(|v| !v.is_empty()) else {
             return false;

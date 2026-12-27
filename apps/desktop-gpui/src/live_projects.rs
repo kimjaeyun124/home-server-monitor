@@ -5,6 +5,8 @@ use crate::ubuntu::{Container, Snapshot};
 #[path = "project_editor.rs"]
 mod editor;
 use editor::Editor;
+#[path = "project_history.rs"]
+mod project_history;
 #[path = "project_list.rs"]
 mod project_list;
 #[path = "project_log.rs"]
@@ -16,6 +18,7 @@ use project_log::{HistoryLink, Viewer};
 pub(super) struct State {
     search: Entity<Input>,
     filter: project_list::Filter,
+    timeline: Option<project_history::Timeline>,
     list_offset: gpui::Point<gpui::Pixels>,
     target: Option<std::sync::Weak<()>>,
     images: bool,
@@ -41,6 +44,7 @@ impl State {
         Self {
             search,
             filter: Default::default(),
+            timeline: None,
             list_offset: Default::default(),
             target: None,
             images: false,
@@ -318,6 +322,7 @@ impl Dashboard {
                         move |this, _, _, cx| {
                             this.projects.reset_info();
                             this.projects.images = images;
+                            this.projects.timeline = None;
                             this.projects.selected = None;
                             cx.notify();
                         },
@@ -330,6 +335,20 @@ impl Dashboard {
                 .child(label("SSH 직접 배포  ·  API 키 없이 사용", 13., INK));
         }
         if !p.images || s.is_none() {
+            if p.selected.is_none() && p.list.is_some() {
+                bar = bar.child(
+                    control(
+                        "recent-events",
+                        if p.timeline.is_some() {
+                            "‹ 프로젝트 목록"
+                        } else {
+                            "최근 이력"
+                        },
+                        p.timeline.is_some(),
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| this.toggle_history(w, cx))),
+                );
+            }
             bar = bar.child(
                 self.project_button(
                     "load-projects",
@@ -383,6 +402,9 @@ impl Dashboard {
         {
             return area.child(self.project_detail(project, cx));
         }
+        if let (Some(history), Some(list)) = (&p.timeline, &p.list) {
+            return area.child(self.project_history(history, list, cx));
+        }
         if let Some(list) = p.list.as_ref().filter(|v| !v.is_empty()) {
             return area.child(self.project_list(list, cx));
         }
@@ -413,12 +435,19 @@ impl Dashboard {
                 row()
                     .gap(px(9.))
                     .child(
-                        control("projects-back", "‹ 목록", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.projects.return_to_list();
-                                cx.notify();
+                        control(
+                            "projects-back",
+                            if self.projects.timeline.is_some() {
+                                "‹ 이력"
+                            } else {
+                                "‹ 목록"
                             },
-                        )),
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.projects.return_to_list();
+                            cx.notify();
+                        })),
                     )
                     .child(bold(name.clone(), 16.).truncate().flex_1())
                     .when_some(project.runtime, |r, state| r.child(runtime_badge(state)))
