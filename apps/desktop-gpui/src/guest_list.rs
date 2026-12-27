@@ -62,16 +62,24 @@ pub(super) struct GuestList {
 impl GuestList {
     pub fn select<'a>(&self, items: &'a [Item], query: &str) -> Vec<&'a Item> {
         let query = query.trim().to_lowercase();
+        let exact_id = query
+            .strip_prefix('#')
+            .filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
+            .map(|id| id.parse::<u32>().ok());
         let mut shown: Vec<_> = items
             .iter()
             .filter(|i| {
                 (self.kind.is_empty() || i.guest.kind == self.kind)
                     && self.state.matches(i)
-                    && (query.is_empty()
-                        || i.guest.label().to_lowercase().contains(&query)
-                        || i.tags
-                            .as_deref()
-                            .is_some_and(|tags| tags.to_lowercase().contains(&query)))
+                    && if let Some(id) = exact_id {
+                        id == Some(i.guest.vmid)
+                    } else {
+                        query.is_empty()
+                            || i.guest.label().to_lowercase().contains(&query)
+                            || i.tags
+                                .as_deref()
+                                .is_some_and(|tags| tags.to_lowercase().contains(&query))
+                    }
             })
             .collect();
         // 실제 0과 미측정을 구분하고, 갱신 시 동률인 행이 뒤섞이지 않도록 한다.
@@ -107,6 +115,17 @@ mod tests {
             .iter()
             .map(|i| i.guest.vmid)
             .collect()
+    }
+
+    #[test]
+    fn exact_number_does_not_match_longer_ids_or_tags() {
+        let mut items = inventory();
+        items[0].guest.vmid = 20;
+        items[2].tags = Some("2;db".into());
+        let list = GuestList::default();
+        assert_eq!(ids(&list, &items, "  #2 "), [2]);
+        assert_eq!(ids(&list, &items, "2"), [2, 3, 20]);
+        assert!(ids(&list, &items, "#9999999999999").is_empty());
     }
 
     #[test]

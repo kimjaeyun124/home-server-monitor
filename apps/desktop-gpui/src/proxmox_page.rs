@@ -36,6 +36,7 @@ pub(super) struct Panel {
     vm_input: Entity<Input>,
     vm_error: Option<&'static str>,
     list: GuestList,
+    list_scroll: gpui::ScrollHandle,
     selected: Option<Selection>,
     pending: Option<(Arc<Client>, Guest, Power)>,
     forget: bool,
@@ -46,6 +47,7 @@ impl Panel {
         let search = Input::new(cx, "번호, 이름, 노드, 태그 검색", "", false);
         cx.observe(&search, |this, _, cx| {
             this.pve.pending = None;
+            this.pve.list_scroll.set_offset(Default::default());
             cx.notify()
         })
         .detach();
@@ -57,6 +59,7 @@ impl Panel {
             vm_input: Input::new(cx, "사용자@IPv4 또는 사용자@IPv4:포트", "", false),
             vm_error: None,
             list: GuestList::default(),
+            list_scroll: gpui::ScrollHandle::new(),
             selected: None,
             pending: None,
             forget: false,
@@ -274,6 +277,26 @@ impl Dashboard {
         view
     }
 
+    pub(super) fn find_node_guest(
+        &mut self,
+        target: Option<&Guest>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let p = &self.monitor.read(cx).pve;
+        if !p.active
+            || p.client.is_none()
+            || target.is_some_and(|g| !p.items.iter().any(|i| i.guest == *g))
+        {
+            return;
+        }
+        // 순위가 바뀌어도 클릭한 번호만 찾는다. 실제 대상 전환은 서버 행을 명시적으로 선택할 때 한다.
+        let query = target.map_or_else(String::new, |g| format!("#{}", g.vmid));
+        self.pve.list = GuestList::default();
+        self.pve.search.update(cx, |f, cx| f.set(query, cx));
+        self.guest_navigate(Page::Hosts, w, cx);
+    }
+
     fn pve_list(&self, m: &Monitor, cx: &Context<Self>) -> Div {
         let p = &m.pve;
         let (vm, lxc, running) = p.counts();
@@ -332,7 +355,8 @@ impl Dashboard {
                             },
                         )))
                     })
-                    .child(div().ml_auto().w(px(210.)).child(self.pve.search.clone())),
+                    .child(div().ml_auto().w(px(210.)).child(self.pve.search.clone()))
+                    .child(label("⌘F", 11., MUTED)),
             )
             .child(
                 row()
@@ -639,6 +663,9 @@ impl Dashboard {
         let mut body = col()
             .id((scroll_area, self.page as usize))
             .overflow_y_scroll()
+            .when(self.page == Page::Hosts, |v| {
+                v.track_scroll(&self.pve.list_scroll)
+            })
             .when(self.page == Page::Docker, |v| {
                 v.track_scroll(&self.guest_tools.scroll)
             })
@@ -820,6 +847,25 @@ impl Dashboard {
                 if this.form.is_some() {
                     this.handle_key(e, w, cx);
                     return;
+                }
+                if this.page == Page::Hosts && this.monitor.read(cx).pve.client.is_some() {
+                    let k = &e.keystroke;
+                    let m = k.modifiers;
+                    let field = this.pve.search.read(cx);
+                    if m.platform && !m.alt && !m.shift && !m.control && k.key == "f" {
+                        this.pve.list_scroll.set_offset(Default::default());
+                        w.focus(&field.focus.clone(), cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                    if k.key == "escape" && field.focus.is_focused(w) && !field.text.is_empty() {
+                        if !field.composing() {
+                            this.pve.search.update(cx, |s, cx| s.set(String::new(), cx));
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
                 }
                 if this.page == Page::Deployments
                     && this.delivery.native()
