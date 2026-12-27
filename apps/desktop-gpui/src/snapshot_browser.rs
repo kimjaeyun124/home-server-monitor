@@ -298,3 +298,93 @@ impl Browser {
             }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(name: &str, parent: Option<&str>) -> Point {
+        Point {
+            name: name.into(),
+            parent: parent.map(str::to_owned),
+            time: None,
+            description: String::new(),
+            ram: false,
+            state: None,
+        }
+    }
+
+    fn names(rows: &[&Point]) -> Vec<String> {
+        rows.iter().map(|p| p.name.clone()).collect()
+    }
+
+    #[test]
+    fn path_begins_at_current_even_on_an_older_page_and_skips_siblings() {
+        let mut points = (0..PAGE_SIZE)
+            .map(|i| sample(&format!("newer-{i}"), Some("base")))
+            .collect::<Vec<_>>();
+        points.extend([
+            sample("base", None),
+            sample("stable", Some("upgrade")),
+            sample("upgrade", Some("base")),
+        ]);
+        let (path, warning) = select(&points, Some("stable"), Scope::Path, "");
+        assert_eq!(names(&path), ["stable", "upgrade", "base"]);
+        assert!(warning.is_none());
+        assert_eq!(
+            select(&points, Some("stable"), Scope::All, "").0[0].name,
+            "newer-0"
+        );
+        assert_eq!(time_text(&points[0]), "시간 미상");
+    }
+
+    #[test]
+    fn path_distinguishes_unset_reference_from_missing_links_and_cycles() {
+        let points = [
+            sample("missing", Some("gone")),
+            sample("self", Some("self")),
+            sample("a", Some("b")),
+            sample("b", Some("a")),
+        ];
+        let (path, warning) = current_path(&points, None);
+        assert!(path.is_empty() && warning.is_none());
+        for (name, expected) in [
+            ("missing", vec!["missing"]),
+            ("gone", vec![]),
+            ("self", vec!["self"]),
+            ("b", vec!["b", "a"]),
+        ] {
+            let (path, warning) = current_path(&points, Some(name));
+            assert_eq!(names(&path), expected);
+            assert!(warning.is_some());
+        }
+    }
+
+    #[test]
+    fn filters_compose_after_path_traversal_without_hiding_a_broken_link() {
+        let mut points = [
+            sample("CurrentImage", Some("older")),
+            sample("older", Some("Base")),
+            sample("another", Some("Base")),
+        ];
+        points[1].description = "DB 확장 전".into();
+        points[1].ram = true;
+        let (path, warning) = select(
+            &points,
+            Some("CurrentImage"),
+            Scope::Path,
+            " bASe db  확장 ",
+        );
+        assert_eq!(names(&path), ["older"]);
+        assert!(warning.is_some());
+        assert_eq!(
+            names(&select(&points, None, Scope::Ram, "base").0),
+            ["older"]
+        );
+        assert!(select(&points, None, Scope::All, "확장 후").0.is_empty());
+        assert_eq!(
+            names(&select(&points, None, Scope::All, "current").0),
+            ["CurrentImage"]
+        );
+    }
+}
