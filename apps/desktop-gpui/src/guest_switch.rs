@@ -1,5 +1,95 @@
-//! 관리 게스트를 실제로 바꾸기 전에 창에서 사라질 작업을 확인한다.
+//! 관리 게스트나 VM SSH 대상을 바꾸기 전에 창에서 사라질 작업을 확인한다.
 use super::*;
+
+pub(super) struct VmChange {
+    guest: Guest,
+    session: std::sync::Weak<()>,
+    address: String,
+    warnings: Vec<&'static str>,
+}
+
+impl VmChange {
+    pub(super) fn matches(&self, current: Option<&GuestRoute>) -> bool {
+        current.is_some_and(|route| {
+            self.session.ptr_eq(&route.session)
+                && self.guest == route.guest
+                && route
+                    .vm
+                    .as_ref()
+                    .is_some_and(|vm| vm.address() == self.address)
+        })
+    }
+
+    pub(super) fn view(&self, cx: &Context<Dashboard>) -> Div {
+        let cancel = || {
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.pve.vm_change = None;
+                cx.notify();
+            })
+        };
+        let pane = card()
+            .w(px(484.))
+            .max_w(relative(0.92))
+            .max_h(relative(0.92))
+            .overflow_hidden()
+            .child(
+                col()
+                    .id("vm-change-body")
+                    .overflow_y_scroll()
+                    .p(px(20.))
+                    .gap(px(10.))
+                    .child(bold("SSH 대상을 변경할까요?", 17.))
+                    .child(bold(self.guest.label(), 14.))
+                    .child(label(self.address.clone(), 13., MUTED))
+                    .child(
+                        col()
+                            .gap(px(6.))
+                            .p(px(12.))
+                            .rounded(px(8.))
+                            .bg(rgb(0xfff5e9))
+                            .children(self.warnings.iter().map(|text| label(*text, 13., 0x854015))),
+                    )
+                    .child(label(
+                        "이미 서버로 보낸 작업은 계속될 수 있습니다.",
+                        12.,
+                        MUTED,
+                    )),
+            )
+            .child(
+                row()
+                    .flex_shrink_0()
+                    .justify_end()
+                    .p(px(14.))
+                    .gap(px(8.))
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .child(button("vm-retain", "취소  Esc", false).on_click(cancel()))
+                    .child(button("vm-change", "대상 변경", true).on_click(cx.listener(
+                        |this, event: &ClickEvent, w, cx| {
+                            if event.click_count() == 1 {
+                                this.finish_vm_change(w, cx);
+                            }
+                        },
+                    ))),
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgb(0x142133).alpha(0.35))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .id("vm-change-dismiss")
+                    .absolute()
+                    .inset_0()
+                    .on_click(cancel()),
+            )
+            .child(pane.occlude())
+    }
+}
 
 pub(super) struct Review {
     source: Guest,
@@ -112,6 +202,50 @@ impl Panel {
 }
 
 impl Dashboard {
+    pub(super) fn review_vm_change(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.pve.vm_change.is_some() || self.form.is_some() {
+            return;
+        }
+        let Some(GuestRoute {
+            guest,
+            session,
+            vm: Some(vm),
+            ..
+        }) = self.pve.route(self.monitor.read(cx))
+        else {
+            return;
+        };
+        let warnings = self.switch_warnings();
+        let needs_review = !warnings.is_empty();
+        self.pve.vm_change = Some(VmChange {
+            guest,
+            session,
+            address: vm.address(),
+            warnings,
+        });
+        if needs_review {
+            w.focus(&self.focus, cx);
+            cx.notify();
+        } else {
+            self.finish_vm_change(w, cx);
+        }
+    }
+
+    fn finish_vm_change(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(change) = self.pve.vm_change.take() else {
+            return;
+        };
+        if change.matches(self.pve.route(self.monitor.read(cx)).as_ref())
+            && let Some(selected) = &mut self.pve.selected
+        {
+            selected.vm = None;
+            selected.session = Arc::new(());
+            self.reset_inside(cx);
+            w.focus(&self.pve.vm_input.read(cx).focus.clone(), cx);
+        }
+        cx.notify();
+    }
+
     fn switch_warnings(&self) -> Vec<&'static str> {
         [
             self.ssh
@@ -226,6 +360,43 @@ mod tests {
             offset: Default::default(),
             warnings: vec![],
             invalid: false,
+        }
+    }
+
+    #[test]
+    fn changing_vm_address_requires_the_same_session_guest_and_endpoint() {
+        let active = Arc::new(());
+        let other = Arc::new(());
+        let route = GuestRoute {
+            client: std::sync::Weak::new(),
+            guest: item(701).guest,
+            vm: Some(Vm::parse("user@192.0.2.1").unwrap()),
+            session: Arc::downgrade(&active),
+        };
+        let change = VmChange {
+            session: route.session.clone(),
+            guest: route.guest.clone(),
+            address: "user@192.0.2.1:22".into(),
+            warnings: vec![],
+        };
+        assert!(change.matches(Some(&route)));
+        assert!(!change.matches(None));
+        for changed in [
+            GuestRoute {
+                session: Arc::downgrade(&other),
+                ..route.clone()
+            },
+            GuestRoute {
+                guest: item(702).guest,
+                ..route.clone()
+            },
+            GuestRoute {
+                vm: Some(Vm::parse("user@192.0.2.1:2222").unwrap()),
+                ..route.clone()
+            },
+            GuestRoute { vm: None, ..route },
+        ] {
+            assert!(!change.matches(Some(&changed)));
         }
     }
 
