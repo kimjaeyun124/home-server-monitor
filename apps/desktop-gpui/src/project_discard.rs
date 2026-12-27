@@ -198,3 +198,33 @@ impl Review {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_repository_types_retains_source_and_warns_only_on_lost_fields() {
+        for file in ["", "Dockerfile", "compose.yaml"] {
+            assert!(type_losses(Kind::Git, Kind::Compose, true, file, false).is_empty());
+        }
+        assert_eq!(
+            type_losses(Kind::Compose, Kind::Git, true, "app/docker.yaml", true),
+            ["직접 입력한 파일 경로", "자동 배포 선택"]
+        );
+    }
+
+    #[test]
+    fn moving_away_from_an_image_or_repository_clears_only_its_source_inputs() {
+        assert_eq!(
+            type_losses(Kind::Image, Kind::Yaml, true, "", false),
+            ["이미지 주소"]
+        );
+        assert_eq!(
+            type_losses(Kind::Git, Kind::Image, true, "app/Build", true),
+            ["저장소 주소", "직접 입력한 파일 경로", "자동 배포 선택"]
+        );
+        assert!(type_losses(Kind::Git, Kind::Git, true, "app/Build", true).is_empty());
+        assert!(type_losses(Kind::Yaml, Kind::Image, false, "", false).is_empty());
+    }
+}
