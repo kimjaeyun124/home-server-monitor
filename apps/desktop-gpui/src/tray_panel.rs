@@ -1,7 +1,9 @@
 use crate::{
     Close, Command, Session, dashboard_window,
     monitor::{Monitor, Sample, Status},
+    proxmox_targets::{Guest, management::Item},
     run_command,
+    ssh::node::Space,
     ubuntu::{Failure, INTERVAL, Live, clock, value},
 };
 use gpui::{
@@ -23,6 +25,8 @@ const VALUE: f32 = 48.;
 const DISK_ROW: f32 = 24.;
 const NETWORK: f32 = 30.;
 const RESOURCE_PAD: f32 = 6.;
+const NODE_RESOURCES: f32 = 2. * RESOURCE_PAD + DISK_ROW + NETWORK;
+const RANK_ROW: f32 = 24.;
 const DOCKER: f32 = 33.;
 const DOCKER_PAD: f32 = 8.;
 const ISSUE: f32 = 22.;
@@ -66,8 +70,8 @@ fn metrics_height(disks: usize, issues: usize) -> f32 {
 
 fn panel_height(m: &Monitor) -> Pixels {
     if m.pve.active {
-        let content = if m.pve.node.metrics().is_some() {
-            METRICS + GUEST_SUMMARY
+        let content = if let Some(sample) = m.pve.node.latest.as_deref() {
+            METRICS + NODE_RESOURCES + GUEST_SUMMARY + leaders(&m.pve.items, &sample.node).height()
         } else {
             CONNECTION_ROW
         };
@@ -697,9 +701,176 @@ fn resource_graphs(
         )
 }
 
+fn root_disk(filesystems: &[Space]) -> Option<&Space> {
+    filesystems
+        .iter()
+        .find(|s| s.name == "/" && s.total > 0 && s.used <= s.total)
+}
+
+fn node_resources(m: &Monitor, disks: &[Space], colors: Palette) -> Div {
+    let root = root_disk(disks);
+    let percent = root.map(|s| (s.used as f64 * 100. / s.total as f64) as f32);
+    let high = percent.is_some_and(|p| p >= m.disk_alert as f32);
+    let receive = crate::tray::transfer(m.pve.node.traffic.map(|r| r[0]), "↓ ");
+    let transmit = crate::tray::transfer(m.pve.node.traffic.map(|r| r[1]), "↑ ");
+    div()
+        .flex()
+        .flex_col()
+        .h(px(NODE_RESOURCES))
+        .py(px(RESOURCE_PAD))
+        .child(
+            row()
+                .id("node-root")
+                .h(px(DISK_ROW))
+                .gap(px(8.))
+                .child(metric_label("시스템  /", colors))
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(rgba(0x88888e35))
+                        .when_some(percent, |r, p| {
+                            r.child(
+                                div()
+                                    .h_full()
+                                    .w(relative(p / 100.))
+                                    .rounded_full()
+                                    .bg(rgb(if high { colors.orange } else { colors.blue })),
+                            )
+                        }),
+                )
+                .child(reading(value(percent, "%"), high, colors))
+                .when_some(root, |r, disk| {
+                    let hint = format!(
+                        "시스템 /   {:.1} / {:.1} GiB",
+                        disk.used as f64 / 1073741824.,
+                        disk.total as f64 / 1073741824.
+                    );
+                    r.tooltip(move |_, cx| cx.new(|_| Hint(hint.clone().into())).into())
+                }),
+        )
+        .child(
+            row()
+                .h(px(NETWORK))
+                .justify_between()
+                .child(caption("네트워크", colors.muted))
+                .child(receive)
+                .child(transmit),
+        )
+}
+
+struct Leaders<'a> {
+    cpu: Option<(&'a Guest, f64)>,
+    memory: Option<(&'a Guest, u64)>,
+    running: usize,
+    vm: usize,
+    lxc: usize,
+}
+
+impl Leaders<'_> {
+    fn height(&self) -> f32 {
+        let rows = if self.cpu.is_none() && self.memory.is_none() {
+            1.
+        } else {
+            2.
+        };
+        rows * RANK_ROW + RESOURCE_PAD
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "이 노드   VM {}  ·  LXC {}  ·  실행 {}",
+            self.vm, self.lxc, self.running
+        )
+    }
+}
+
+fn leaders<'a>(items: &'a [Item], node: &str) -> Leaders<'a> {
+    let on_node = items.iter().filter(|item| item.guest.node == node);
+    let vm = on_node.clone().filter(|i| i.guest.kind == "qemu").count();
+    let lxc = on_node.clone().count() - vm;
+    let local = on_node.filter(|item| item.guest.status == "running");
+    // CPU는 게스트 사용률, 메모리는 실제 사용량으로 비교하고 동률은 전체 개요와 같은 번호순이다.
+    let cpu = local
+        .clone()
+        .filter_map(|i| Some((&i.guest, i.cpu.filter(|c| c.is_finite() && *c >= 0.)?)))
+        .max_by(|(a, x), (b, y)| x.total_cmp(y).then_with(|| b.vmid.cmp(&a.vmid)));
+    let memory = local
+        .clone()
+        .filter_map(|i| Some((&i.guest, i.mem?)))
+        .max_by_key(|(guest, n)| (*n, std::cmp::Reverse(guest.vmid)));
+    Leaders {
+        cpu,
+        memory,
+        running: local.count(),
+        vm,
+        lxc,
+    }
+}
+
+fn node_leaders(best: &Leaders<'_>, colors: Palette) -> Div {
+    let rows = div()
+        .flex()
+        .flex_col()
+        .h(px(best.height()))
+        .pb(px(RESOURCE_PAD));
+    if best.cpu.is_none() && best.memory.is_none() {
+        let text = if best.running == 0 {
+            "이 노드에서 실행 중인 게스트가 없습니다."
+        } else {
+            "실행 게스트의 CPU·메모리 측정값이 없습니다."
+        };
+        return rows.justify_center().child(caption(text, colors.muted));
+    }
+    let metric = |id: &'static str, title: &'static str, reading: Option<(&Guest, String)>| {
+        let line = row()
+            .h(px(RANK_ROW))
+            .gap(px(7.))
+            .child(caption(title, colors.muted).w(px(65.)).flex_shrink_0());
+        let Some((guest, amount)) = reading else {
+            return line
+                .child(caption("측정값 없음", colors.muted))
+                .child(caption("—", colors.muted).ml_auto())
+                .into_any_element();
+        };
+        let kind = if guest.kind == "qemu" { "VM" } else { "LXC" };
+        let hint = format!("이 노드의 실행 게스트 중 {title}   ·   {}", guest.label());
+        line.id(id)
+            .tooltip(move |_, cx| cx.new(|_| Hint(hint.clone().into())).into())
+            .child(caption(format!("{kind} {}", guest.vmid), colors.blue).flex_shrink_0())
+            .child(
+                caption(guest.name.clone(), colors.text)
+                    .min_w_0()
+                    .truncate()
+                    .flex_1(),
+            )
+            .child(
+                caption(amount, colors.text)
+                    .font_weight(FontWeight::MEDIUM)
+                    .flex_shrink_0(),
+            )
+            .into_any_element()
+    };
+    let cpu = best.cpu.map(|(g, c)| (g, format!("{:.1}%", 100. * c)));
+    let memory = best.memory.map(|(g, n)| {
+        let mib = n as f64 / 1048576.;
+        (
+            g,
+            if mib >= 1024. {
+                format!("{:.1} GiB", mib / 1024.)
+            } else {
+                format!("{mib:.0} MiB")
+            },
+        )
+    });
+    rows.child(metric("node-top-cpu", "CPU 1위", cpu))
+        .child(metric("node-top-memory", "메모리 1위", memory))
+}
+
 fn node_panel(m: &Monitor, colors: Palette) -> Div {
     let p = &m.pve;
-    let Some(metrics) = p.node.metrics() else {
+    let (Some(metrics), Some(sample)) = (p.node.metrics(), p.node.latest.as_deref()) else {
         let hint = if m.paused {
             "갱신을 재개하면 본체를 다시 측정합니다."
         } else if let Some(error) = p.error.or(p.node.error) {
@@ -720,6 +891,8 @@ fn node_panel(m: &Monitor, colors: Palette) -> Div {
                 v.child(caption(p.summary(), colors.muted))
             });
     };
+    let best = leaders(&p.items, &sample.node);
+    let all = format!("전체 노드   ·   {}", p.summary());
     div()
         .flex()
         .flex_col()
@@ -727,15 +900,25 @@ fn node_panel(m: &Monitor, colors: Palette) -> Div {
         .child(resource_graphs(m, colors, metrics, |i| {
             p.node.series[i].iter().copied().collect()
         }))
+        .child(node_resources(m, &sample.filesystems, colors))
         .child(
             row()
                 .h(px(GUEST_SUMMARY))
+                .border_t_1()
+                .border_color(rgba(DIVIDER))
                 .justify_between()
-                .child(caption(p.summary(), colors.text))
+                .child(
+                    caption(best.summary(), colors.text)
+                        .min_w_0()
+                        .truncate()
+                        .id("node-guests")
+                        .tooltip(move |_, cx| cx.new(|_| Hint(all.clone().into())).into()),
+                )
                 .when_some(p.node.updated.clone(), |r, time| {
-                    r.child(caption(format!("{time} 측정"), colors.muted))
+                    r.child(caption(format!("{time} 측정"), colors.muted).flex_shrink_0())
                 }),
         )
+        .child(node_leaders(&best, colors))
 }
 
 fn live_panel(live: &Live, m: &Monitor, colors: Palette) -> Div {
@@ -1015,6 +1198,74 @@ impl Render for TrayPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn guest(id: u32) -> Item {
+        serde_json::from_value(serde_json::json!({
+            "type":"qemu","node":"lab","vmid":id,"status":"running"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn menu_leaders_separate_cpu_and_memory_and_exclude_other_nodes_or_stopped_items() {
+        let mut a = guest(210);
+        a.cpu = Some(0.4);
+        a.mem = Some(900);
+        a.maxmem = Some(1000);
+        let mut b = guest(100);
+        b.guest.kind = "lxc".into();
+        b.cpu = Some(0.3);
+        b.mem = Some(1600);
+        b.maxmem = Some(10000);
+        let mut c = guest(301);
+        c.guest.node = "remote".into();
+        c.cpu = Some(1.);
+        c.mem = Some(4000);
+        let mut d = guest(205);
+        d.guest.status = "stopped".into();
+        d.cpu = Some(0.95);
+        d.mem = Some(3000);
+        let items = [a, b, c, d];
+        let best = leaders(&items, "lab");
+        assert_eq!((best.vm, best.lxc, best.running), (2, 1, 2));
+        assert_eq!(best.cpu.unwrap().0.vmid, 210);
+        assert_eq!(best.memory.unwrap().0.vmid, 100);
+    }
+
+    #[test]
+    fn menu_uses_lower_id_on_ties_and_shrinks_only_when_both_readings_are_missing() {
+        let mut items = [guest(280), guest(102)];
+        items[0].cpu = Some(f64::NAN);
+        items[1].cpu = Some(-1.);
+        let empty = leaders(&items, "lab");
+        assert!(empty.cpu.is_none() && empty.memory.is_none());
+        let short = empty.height();
+        items[0].mem = Some(0);
+        let normal = leaders(&items, "lab").height();
+        assert_eq!(normal - short, RANK_ROW);
+        items[1].mem = Some(0);
+        for item in &mut items {
+            item.cpu = Some(0.);
+        }
+        let tied = leaders(&items, "lab");
+        assert_eq!(tied.height(), normal);
+        assert_eq!(tied.memory.unwrap().0.vmid, 102);
+        assert_eq!(tied.cpu.unwrap().0.vmid, 102);
+    }
+
+    #[test]
+    fn system_disk_never_substitutes_another_mount_or_an_impossible_size() {
+        let space = |name: &str, used: u64, total: u64| Space {
+            name: name.into(),
+            used,
+            total,
+        };
+        assert!(root_disk(&[space("/boot", 1, 2)]).is_none());
+        assert!(root_disk(&[space("/", 0, 0)]).is_none());
+        assert!(root_disk(&[space("/", 2, 1)]).is_none());
+        let mounts = [space("/data", 1, 1), space("/", 0, 15)];
+        assert_eq!(root_disk(&mounts).unwrap().used, 0);
+    }
 
     fn tray_rect(x: f64, y: f64, width: u32, height: u32) -> Rect {
         let mut rect = Rect::default();
