@@ -1405,7 +1405,18 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::LogAction;
+    use super::{LogAction, exit_summary};
+
+    #[test]
+    fn only_an_empty_workspace_can_exit_without_review() {
+        assert!(exit_summary(0, 0).is_none());
+        assert_eq!(exit_summary(0, 1).as_deref(), Some("로그 1개"));
+        assert_eq!(exit_summary(1, 0).as_deref(), Some("셸 탭 1개"));
+        assert_eq!(
+            exit_summary(8, 2).as_deref(),
+            Some("셸 탭 8개  ·  로그 2개")
+        );
+    }
 
     #[test]
     fn log_toggle_cancels_selection_before_changing_existing_panes() {
