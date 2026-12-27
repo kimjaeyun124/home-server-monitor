@@ -51,6 +51,10 @@ impl Watch {
 }
 
 impl Panel {
+    pub(super) fn connected(&self) -> bool {
+        self.session.is_some()
+    }
+
     pub(super) fn viewing_service(&self) -> bool {
         self.data.selected.is_some()
     }

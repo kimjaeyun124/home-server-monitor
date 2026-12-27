@@ -1,0 +1,208 @@
+//! 관리 게스트를 실제로 바꾸기 전에 창에서 사라질 작업을 확인한다.
+use super::*;
+
+pub(super) struct Review {
+    source: Guest,
+    session: std::sync::Weak<()>,
+    target: Guest,
+    offset: gpui::Point<gpui::Pixels>,
+    warnings: Vec<&'static str>,
+    invalid: bool,
+}
+
+impl Review {
+    fn observe(&mut self, current: Option<(&Guest, &Arc<()>)>, items: &[Item]) {
+        // 같은 번호가 다시 나타나도 이전 확인을 되살리지 않는다.
+        self.invalid |= !current.is_some_and(|(guest, session)| {
+            guest == &self.source && self.session.ptr_eq(&Arc::downgrade(session))
+        }) || !items.iter().any(|i| i.guest == self.target);
+    }
+
+    pub(super) fn view(&self, cx: &Context<Dashboard>) -> Div {
+        let identity = |title: &'static str, guest: &Guest| {
+            row()
+                .gap(px(14.))
+                .child(label(title, 12., MUTED).w(px(62.)).flex_shrink_0())
+                .child(bold(guest.label(), 14.).flex_1().min_w_0())
+        };
+        let mut view = card()
+            .p(px(18.))
+            .gap(px(12.))
+            .child(bold("관리할 게스트 전환", 16.))
+            .child(identity("현재", &self.source))
+            .child(identity("전환 대상", &self.target));
+        if self.invalid {
+            view = view.child(label(
+                "게스트 또는 연결 상태가 바뀌어 전환할 수 없습니다. 목록에서 다시 선택하세요.",
+                13.,
+                ORANGE,
+            ));
+        } else {
+            view = view
+                .child(
+                    col()
+                        .p(px(12.))
+                        .gap(px(6.))
+                        .rounded(px(8.))
+                        .bg(rgb(0xfff5e9))
+                        .children(self.warnings.iter().map(|msg| label(*msg, 13., 0x854015))),
+                )
+                .child(label(
+                    "이미 서버로 보낸 작업은 전환한 뒤에도 계속될 수 있습니다.",
+                    12.,
+                    MUTED,
+                ));
+        }
+        view.child(
+            row()
+                .justify_end()
+                .gap(px(8.))
+                .child(
+                    button(
+                        "keep-guest",
+                        if self.invalid {
+                            "목록으로"
+                        } else {
+                            "취소  Esc"
+                        },
+                        false,
+                    )
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pve.dismiss_switch();
+                        cx.notify();
+                    })),
+                )
+                .when(!self.invalid, |r| {
+                    r.child(
+                        button("switch-guest", "게스트 전환", true).on_click(cx.listener(
+                            |this, event: &ClickEvent, w, cx| {
+                                if event.click_count() == 1 {
+                                    this.confirm_guest_switch(w, cx);
+                                }
+                            },
+                        )),
+                    )
+                }),
+        )
+    }
+}
+
+impl Panel {
+    pub(super) fn check_switch(&mut self, m: &Monitor) {
+        if self.switch.is_none() {
+            return;
+        }
+        let current = self
+            .current(m)
+            .zip(self.selected.as_ref())
+            .filter(|_| m.pve.error.is_none())
+            .map(|(item, selected)| (&item.guest, &selected.session));
+        if let Some(review) = &mut self.switch {
+            review.observe(current, &m.pve.items);
+        }
+    }
+
+    pub(super) fn dismiss_switch(&mut self) {
+        if let Some(review) = self.switch.take() {
+            self.list_scroll.set_offset(review.offset);
+        }
+    }
+}
+
+impl Dashboard {
+    fn switch_warnings(&self) -> Vec<&'static str> {
+        [
+            self.ssh
+                .is_some()
+                .then_some("열려 있는 SSH 셸과 로그 탭이 닫히고 입력과 기록이 사라집니다."),
+            self.projects.switch_warning(),
+            self.files.switch_warning(),
+            self.dokploy
+                .connected()
+                .then_some("이 창의 Dokploy 연결이 해제됩니다."),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    pub(super) fn choose_guest(&mut self, target: &Guest, w: &mut Window, cx: &mut Context<Self>) {
+        let m = self.monitor.read(cx);
+        if self.page != Page::Hosts
+            || self.pve.switch.is_some()
+            || self.pve.compare.is_some()
+            || !m.pve.items.iter().any(|i| &i.guest == target)
+        {
+            return;
+        }
+        if let Some(current) = self.pve.current(m)
+            && current.guest != *target
+            && let Some(selected) = &self.pve.selected
+        {
+            let warnings = self.switch_warnings();
+            if !warnings.is_empty() {
+                self.pve.switch = Some(Review {
+                    source: current.guest.clone(),
+                    session: Arc::downgrade(&selected.session),
+                    target: target.clone(),
+                    offset: self.pve.list_scroll.offset(),
+                    warnings,
+                    invalid: m.pve.error.is_some(),
+                });
+                self.pve.list_scroll.set_offset(Default::default());
+                w.focus(&self.focus, cx);
+                cx.notify();
+                return;
+            }
+        }
+        self.open_guest_overview(target, w, cx);
+    }
+
+    fn confirm_guest_switch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.pve.check_switch(self.monitor.read(cx));
+        if self.page == Page::Hosts
+            && let Some(review) = &self.pve.switch
+            && !review.invalid
+        {
+            let target = review.target.clone();
+            self.pve.dismiss_switch();
+            self.open_guest_overview(&target, w, cx);
+        }
+        cx.notify();
+    }
+
+    fn open_guest_overview(&mut self, target: &Guest, w: &mut Window, cx: &mut Context<Self>) {
+        let m = self.monitor.read(cx);
+        let Some(client) = m.pve.client.as_ref() else {
+            return;
+        };
+        if !m.pve.items.iter().any(|i| i.guest == *target) {
+            return;
+        }
+        let client = Arc::downgrade(client);
+        if self
+            .pve
+            .current(m)
+            .is_none_or(|i| i.guest.vmid != target.vmid)
+        {
+            let enabled = inside_allowed(m, target);
+            self.reset_inside(cx);
+            self.pve
+                .vm_input
+                .update(cx, |input, c| input.set(String::new(), c));
+            self.pve.vm_error = None;
+            self.pve.selected = Some(Selection {
+                client,
+                guest: target.clone(),
+                session: Arc::new(()),
+                vm: None,
+                enabled,
+                recovery: guest_recovery::Recovery::new(cx),
+            });
+        }
+        self.navigate(Page::Overview, cx);
+        w.focus(&self.focus, cx);
+    }
+}

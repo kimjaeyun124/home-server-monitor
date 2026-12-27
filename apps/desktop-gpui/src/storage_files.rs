@@ -77,6 +77,19 @@ impl State {
         }
     }
 
+    pub(super) fn switch_warning(&self) -> Option<&'static str> {
+        match self.mode {
+            Mode::Upload { .. } => Some("업로드 대기열과 전송 진행 표시가 사라집니다."),
+            Mode::Name(_) | Mode::Move { .. } => {
+                Some("작성 중인 파일 이름이나 이동 대상 선택이 사라집니다.")
+            }
+            _ if self.busy.is_some() => {
+                Some("이 창에서 파일 작업의 진행 상황을 볼 수 없게 됩니다.")
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn check_session(&mut self, current: &Weak<()>, cx: &mut Context<Dashboard>) {
         if self
             .session
