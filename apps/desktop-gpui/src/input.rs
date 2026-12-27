@@ -1,8 +1,9 @@
 //! 한 줄 입력. GPUI와 AppKit 사이의 선택 범위는 UTF-16 단위다.
 use gpui::{
     App, Bounds, ClipboardItem, ElementInputHandler, Entity, EntityInputHandler, FocusHandle,
-    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ShapedLine, TextAlign, TextRun,
-    UTF16Selection, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ShapedLine,
+    TextAlign, TextRun, UTF16Selection, Window, canvas, div, fill, point, prelude::*, px, rgb,
+    size,
 };
 use std::{cell::RefCell, ops::Range};
 
@@ -14,6 +15,7 @@ pub struct Input {
     secret: bool,
     selection: Range<usize>,
     reversed: bool,
+    dragging: bool,
     marked: Option<Range<usize>>,
     layout: RefCell<Option<(Pixels, ShapedLine)>>,
 }
@@ -29,6 +31,7 @@ impl Input {
             secret: false,
             selection: end..end,
             reversed: false,
+            dragging: false,
             marked: None,
             layout: RefCell::new(None),
         })
@@ -39,6 +42,7 @@ impl Input {
         field
     }
     pub fn set(&mut self, text: String, cx: &mut Context<Self>) {
+        self.dragging = false;
         self.selection = text.len()..text.len();
         self.reversed = false;
         self.marked = None;
@@ -88,16 +92,22 @@ impl Input {
         self.text.replace_range(r, &clean);
         self.selection = end..end;
         self.reversed = false;
+        self.dragging = false;
         w.notify_text_input_changed(&self.focus);
         cx.notify();
     }
-    // 데모 명령줄과 터미널 검색창에서는 실제 입력 문자열 안에서만 선택 범위를 이동한다.
-    fn terminal_edit(
-        &mut self,
-        k: &gpui::Keystroke,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn selection_changed(&self, w: &mut Window, cx: &mut Context<Self>) {
+        w.notify_text_selection_changed(&self.focus);
+        if self.secret || self.terminal {
+            cx.notify();
+        } else {
+            // 검색어를 관찰하는 목록은 텍스트가 바뀌면 첫 페이지로 돌아간다.
+            // 커서와 선택만 바뀐 경우에는 목록을 유지하고 표시만 갱신한다.
+            w.refresh();
+        }
+    }
+
+    fn edit_line(&mut self, k: &gpui::Keystroke, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let m = k.modifiers;
         let key = k.key.as_str();
         if m.control
@@ -109,11 +119,7 @@ impl Input {
             return false;
         }
         let s = self.selection.clone();
-        let (anchor, head) = if self.reversed {
-            (s.end, s.start)
-        } else {
-            (s.start, s.end)
-        };
+        let head = if self.reversed { s.start } else { s.end };
         let left = matches!(key, "left" | "home" | "up" | "backspace");
         let dest = if m.platform || matches!(key, "up" | "down" | "home" | "end") {
             if left { 0 } else { self.text.len() }
@@ -144,8 +150,7 @@ impl Input {
             }
             self.replace(None, "", false, w, cx);
         } else if m.shift {
-            self.selection = anchor.min(dest)..anchor.max(dest);
-            self.reversed = dest < anchor;
+            (self.selection, self.reversed) = extend_selection(&s, self.reversed, dest);
         } else {
             let pos = if !s.is_empty() && !m.alt && !m.platform && matches!(key, "left" | "right") {
                 if left { s.start } else { s.end }
@@ -162,10 +167,9 @@ impl Input {
         if self.marked.is_some() {
             return;
         }
-        if self.terminal && self.terminal_edit(&e.keystroke, w, cx) {
-            w.notify_text_selection_changed(&self.focus);
+        if !self.secret && self.edit_line(&e.keystroke, w, cx) {
+            self.selection_changed(w, cx);
             cx.stop_propagation();
-            cx.notify();
             return;
         }
         let key = e.keystroke.key.as_str();
@@ -226,10 +230,21 @@ impl Input {
             }
             _ => return,
         }
-        w.notify_text_selection_changed(&self.focus);
+        self.selection_changed(w, cx);
         cx.stop_propagation();
-        cx.notify();
     }
+}
+
+// 선택 방향이 뒤집혀도 Shift 키와 마우스가 같은 시작점을 사용한다.
+fn extend_selection(current: &Range<usize>, reversed: bool, head: usize) -> (Range<usize>, bool) {
+    let anchor = if reversed { current.end } else { current.start };
+    (anchor.min(head)..anchor.max(head), head < anchor)
+}
+
+// 역방향으로 선택할 때도 폭이 충분하면 선택한 끝 글자까지 함께 보여 준다.
+fn selection_scroll(start: Pixels, end: Pixels, reversed: bool, width: Pixels) -> Pixels {
+    let offset = (end - (width - px(4.)).max(px(0.))).max(px(0.));
+    if reversed { offset.min(start) } else { offset }
 }
 
 impl EntityInputHandler for Input {
@@ -342,15 +357,56 @@ impl Render for Input {
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, w, cx| {
                     w.focus(&this.focus, cx);
-                    this.reversed = false;
+                    this.dragging = false;
+                    let editable = !this.secret && !this.terminal;
+                    if editable && this.marked.is_some() {
+                        return;
+                    }
                     if e.click_count > 1 {
                         this.selection = 0..this.text.len();
+                        this.reversed = false;
                     } else if let Some(i) = this.character_index_for_point(e.position, w, cx) {
                         let b = this.byte(i);
-                        this.selection = b..b;
+                        this.dragging = editable;
+                        if editable && e.modifiers.shift {
+                            (this.selection, this.reversed) =
+                                extend_selection(&this.selection, this.reversed, b);
+                        } else {
+                            this.selection = b..b;
+                            this.reversed = false;
+                        }
                     }
-                    cx.notify();
+                    this.selection_changed(w, cx);
                 }),
+            )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
+                if !this.dragging {
+                    return;
+                }
+                if e.pressed_button != Some(MouseButton::Left)
+                    || !this.focus.is_focused(w)
+                    || this.marked.is_some()
+                {
+                    this.dragging = false;
+                    return;
+                }
+                if let Some(i) = this.character_index_for_point(e.position, w, cx) {
+                    let (selection, reversed) =
+                        extend_selection(&this.selection, this.reversed, this.byte(i));
+                    if this.selection != selection || this.reversed != reversed {
+                        this.selection = selection;
+                        this.reversed = reversed;
+                        this.selection_changed(w, cx);
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.dragging = false),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.dragging = false),
             )
             .child(
                 canvas(
@@ -401,8 +457,13 @@ impl Render for Input {
                         let cursor = line.x_for_index(field.selection.end);
                         let start = line.x_for_index(field.selection.start);
                         let caret = px(1.5);
-                        let head = if field.reversed { start } else { cursor };
-                        let x = bounds.left() - (head - bounds.size.width + px(4.)).max(px(0.));
+                        let offset = if field.terminal || field.secret {
+                            let head = if field.reversed { start } else { cursor };
+                            (head - bounds.size.width + px(4.)).max(px(0.))
+                        } else {
+                            selection_scroll(start, cursor, field.reversed, bounds.size.width)
+                        };
+                        let x = bounds.left() - offset;
                         if field.focus.is_focused(w) {
                             w.paint_quad(fill(
                                 Bounds::new(
@@ -434,5 +495,38 @@ impl Render for Input {
                 )
                 .size_full(),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_and_pointer_selection_share_the_anchor_across_direction_changes() {
+        let text = "api 한글🚀";
+        let anchor = "api 한글".len();
+        let (range, reversed) = extend_selection(&(anchor..anchor), false, 4);
+        assert!(reversed);
+        assert_eq!(&text[range.clone()], "한글");
+        let (range, reversed) = extend_selection(&range, reversed, text.len());
+        assert!(!reversed);
+        assert_eq!(&text[range.clone()], "🚀");
+        assert_eq!(
+            extend_selection(&range, reversed, anchor),
+            (anchor..anchor, false)
+        );
+    }
+
+    #[test]
+    fn reverse_selection_shows_both_ends_or_follows_the_active_one() {
+        let width = px(104.);
+        let offset = |start, end, reversed| selection_scroll(px(start), px(end), reversed, width);
+        assert_eq!(offset(14., 74., true), px(0.));
+        assert_eq!(offset(215., 240., true), px(140.));
+        assert_eq!(offset(140., 240., true), px(140.));
+        assert_eq!(offset(63., 240., true), px(63.));
+        assert_eq!(offset(63., 240., false), px(140.));
+        assert_eq!(offset(240., 240., false), px(140.));
     }
 }
