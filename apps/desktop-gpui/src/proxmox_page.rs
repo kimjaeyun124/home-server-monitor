@@ -19,7 +19,8 @@ use guest_page::inside_allowed;
 mod guest_compare;
 #[path = "guest_list.rs"]
 mod guest_list;
-use guest_list::{GuestList, Order, StatusFilter};
+use super::console::ToolLabel;
+use guest_list::{GuestList, Order, PAGE_SIZE, StatusFilter};
 
 struct Selection {
     client: std::sync::Weak<Client>,
@@ -39,6 +40,7 @@ pub(super) struct Panel {
     vm_error: Option<&'static str>,
     list: GuestList,
     list_scroll: gpui::ScrollHandle,
+    current_row: gpui::ScrollAnchor,
     compare: Option<guest_compare::Comparison>,
     selected: Option<Selection>,
     pending: Option<(Arc<Client>, Guest, Power)>,
@@ -47,9 +49,11 @@ pub(super) struct Panel {
 
 impl Panel {
     pub fn new(cx: &mut Context<Dashboard>) -> Self {
-        let search = Input::new(cx, "번호, 이름, 노드, 태그 검색", "", false);
+        let search = Input::new(cx, "이름 · #번호 · 태그 · 노드", "", false);
+        let list_scroll = gpui::ScrollHandle::new();
         cx.observe(&search, |this, _, cx| {
             this.pve.pending = None;
+            this.pve.list.page = 0;
             this.pve.list_scroll.set_offset(Default::default());
             cx.notify()
         })
@@ -62,7 +66,8 @@ impl Panel {
             vm_input: Input::new(cx, "사용자@IPv4 또는 사용자@IPv4:포트", "", false),
             vm_error: None,
             list: GuestList::default(),
-            list_scroll: gpui::ScrollHandle::new(),
+            current_row: gpui::ScrollAnchor::for_handle(list_scroll.clone()),
+            list_scroll,
             compare: None,
             selected: None,
             pending: None,
@@ -305,6 +310,73 @@ impl Dashboard {
         self.guest_navigate(Page::Hosts, w, cx);
     }
 
+    fn pve_pages(
+        &self,
+        region: &'static str,
+        items: &[&Item],
+        current: Option<u32>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let range = self.pve.list.range(items.len());
+        let page = range.start / PAGE_SIZE;
+        let last = items.len().saturating_sub(1) / PAGE_SIZE;
+        let selected = current.and_then(|id| {
+            items
+                .iter()
+                .position(|i| i.guest.vmid == id)
+                .map(|i| (id, i / PAGE_SIZE))
+        });
+        let go = |title: &'static str, to: usize| {
+            button(title, title, false)
+                .when(to == page, |b| b.opacity(0.45).cursor_default())
+                .when(to != page, |b| {
+                    b.on_click(cx.listener(move |this, _, _, cx| {
+                        this.pve.list.page = to;
+                        this.pve.pending = None;
+                        this.pve.list_scroll.set_offset(Default::default());
+                        cx.notify();
+                    }))
+                })
+        };
+        row()
+            .id(region)
+            .gap(px(6.))
+            .flex_wrap()
+            .child(label(
+                format!("{}–{} / {}대", range.start + 1, range.end, items.len()),
+                12.,
+                MUTED,
+            ))
+            .when_some(selected, |r, (id, index)| {
+                r.child(
+                    button("find-managed", "관리 대상", false)
+                        .child(label(format!("#{id}"), 12., CPU))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if this
+                                .pve
+                                .current(this.monitor.read(cx))
+                                .is_none_or(|it| it.guest.vmid != id)
+                            {
+                                return;
+                            }
+                            this.pve.list.page = index;
+                            this.pve.pending = None;
+                            this.pve.list_scroll.set_offset(Default::default());
+                            // 다른 페이지의 행은 레이아웃을 마친 후에야 실제 위치를 알 수 있다.
+                            let row = this.pve.current_row.clone();
+                            w.on_next_frame(move |w, cx| row.scroll_to(w, cx));
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(div().ml_auto())
+            .when(last > 1, |r| r.child(go("처음", 0)))
+            .child(go("이전", page.saturating_sub(1)))
+            .child(label(format!("{} / {}쪽", page + 1, last + 1), 12., INK).px(px(4.)))
+            .child(go("다음", (page + 1).min(last)))
+            .when(last > 1, |r| r.child(go("끝", last)))
+    }
+
     fn pve_list(&self, m: &Monitor, cx: &Context<Self>) -> Div {
         let p = &m.pve;
         let compare = self.pve.compare.as_ref().filter(|c| c.same_server(m));
@@ -357,6 +429,7 @@ impl Dashboard {
                             .child(label(count.to_string(), 11., MUTED))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pve.list.kind = kind;
+                                this.pve.list.page = 0;
                                 this.pve.pending = None;
                                 cx.notify();
                             }))
@@ -373,7 +446,13 @@ impl Dashboard {
                             },
                         )))
                     })
-                    .child(div().ml_auto().w(px(210.)).child(self.pve.search.clone()))
+                    .child(
+                        div().id("pve-search-help").ml_auto().w(px(210.)).child(self.pve.search.clone())
+                            .tooltip(|_,cx|{
+                                let tip="공백으로 조건을 조합하세요.  예시  node:lab tag:prod web  ·  #110";
+                                cx.new(|_| ToolLabel(tip.into())).into()
+                            })
+                    )
                     .child(label("⌘F", 11., MUTED)),
             )
             .child(
@@ -383,6 +462,7 @@ impl Dashboard {
                         button(title, title, list.state == state).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.pve.list.state = state;
+                                this.pve.list.page = 0;
                                 this.pve.pending = None;
                                 cx.notify();
                             },
@@ -393,6 +473,7 @@ impl Dashboard {
                         button(title, title, list.order == order).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.pve.list.order = order;
+                                this.pve.list.page = 0;
                                 this.pve.pending = None;
                                 cx.notify();
                             },
@@ -410,7 +491,11 @@ impl Dashboard {
             return body.child(label(message, 13., MUTED).py(px(18.)));
         }
         let current_id = self.pve.current(m).map(|i| i.guest.vmid);
-        for item in items {
+        let paged = items.len() > PAGE_SIZE;
+        if paged {
+            body = body.child(self.pve_pages("guest-pages-top", &items, current_id, cx));
+        }
+        for item in &items[list.range(items.len())] {
             let guest = &item.guest;
             let id = guest.vmid;
             let selected = compare.map_or(current_id == Some(id), |c| c.contains(guest));
@@ -444,9 +529,14 @@ impl Dashboard {
                 info.push_str("   ·   ");
                 info.push_str(&tags.replace(';', " · "));
             }
+            let tip = format!("{name}   ·   {info}");
             body = body.child(
                 row()
                     .id(("pve-item", id))
+                    .when(current_id == Some(id), |r| {
+                        r.anchor_scroll(Some(self.pve.current_row.clone()))
+                    })
+                    .tooltip(move |_, cx| cx.new(|_| ToolLabel(tip.clone().into())).into())
                     .gap(px(11.))
                     .h(px(62.))
                     .px(px(10.))
@@ -551,7 +641,9 @@ impl Dashboard {
                     })),
             );
         }
-        body
+        body.when(paged, |b| {
+            b.child(self.pve_pages("guest-pages-bottom", &items, current_id, cx))
+        })
     }
     fn pve_detail(&self, m: &Monitor, item: &Item, cx: &Context<Self>) -> Div {
         let p = &m.pve;

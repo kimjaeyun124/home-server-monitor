@@ -52,34 +52,54 @@ pub(super) fn ram(i: &Item) -> Option<u64> {
     i.mem.filter(|_| i.guest.status == "running")
 }
 
+pub(super) const PAGE_SIZE: usize = 20;
+
 #[derive(Default)]
 pub(super) struct GuestList {
     pub kind: &'static str,
     pub state: StatusFilter,
     pub order: Order,
+    pub page: usize,
+}
+
+fn matches(item: &Item, terms: &[&str]) -> bool {
+    if terms.is_empty() {
+        return true;
+    }
+    let guest = &item.guest;
+    let label = guest.label().to_lowercase();
+    let tags = item.tags.as_deref().unwrap_or_default().to_lowercase();
+    terms.iter().copied().all(|term| {
+        if let Some(id) = term.strip_prefix('#') {
+            return id.bytes().all(|c| c.is_ascii_digit())
+                && id.parse::<u32>().ok() == Some(guest.vmid);
+        }
+        if let Some(node) = term.strip_prefix("node:") {
+            return !node.is_empty() && node.eq_ignore_ascii_case(&guest.node);
+        }
+        if let Some(tag) = term.strip_prefix("tag:") {
+            return !tag.is_empty() && tags.split(';').any(|t| t.trim() == tag);
+        }
+        label.contains(term) || tags.contains(term)
+    })
 }
 
 impl GuestList {
+    // 조회 중 목록이 줄어들어도 비어 있는 마지막 페이지에 머물지 않는다.
+    pub fn range(&self, count: usize) -> std::ops::Range<usize> {
+        let start = self.page.min(count.saturating_sub(1) / PAGE_SIZE) * PAGE_SIZE;
+        start..count.min(start.saturating_add(PAGE_SIZE))
+    }
+
     pub fn select<'a>(&self, items: &'a [Item], query: &str) -> Vec<&'a Item> {
         let query = query.trim().to_lowercase();
-        let exact_id = query
-            .strip_prefix('#')
-            .filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
-            .map(|id| id.parse::<u32>().ok());
+        let terms: Vec<_> = query.split_whitespace().collect();
         let mut shown: Vec<_> = items
             .iter()
             .filter(|i| {
                 (self.kind.is_empty() || i.guest.kind == self.kind)
                     && self.state.matches(i)
-                    && if let Some(id) = exact_id {
-                        id == Some(i.guest.vmid)
-                    } else {
-                        query.is_empty()
-                            || i.guest.label().to_lowercase().contains(&query)
-                            || i.tags
-                                .as_deref()
-                                .is_some_and(|tags| tags.to_lowercase().contains(&query))
-                    }
+                    && matches(i, &terms)
             })
             .collect();
         // 실제 0과 미측정을 구분하고, 갱신 시 동률인 행이 뒤섞이지 않도록 한다.
@@ -142,6 +162,48 @@ mod tests {
         assert!(ids(&list, &items, "other").is_empty());
         list.state = StatusFilter::Stopped;
         assert_eq!(ids(&list, &items, "DB"), [1]);
+    }
+
+    #[test]
+    fn matches_all_terms_and_requires_exact_node_and_tag_values() {
+        let list = GuestList::default();
+        let mut items = inventory();
+        items[1].tags = Some("preprod;Cache".into());
+        items[2].guest.node = "first-west".into();
+        assert_eq!(ids(&list, &items, "first cache"), [2, 4]);
+        assert_eq!(ids(&list, &items, "NODE:first   TAG:prod Cache"), [4]);
+        assert_eq!(ids(&list, &items, "tag:cache   db"), [2]);
+        assert_eq!(ids(&list, &items, "tag:prod tag:cache #4"), [4]);
+        assert_eq!(ids(&list, &items, "node:first"), [1, 2, 4]);
+        assert_eq!(ids(&list, &items, "first"), [1, 2, 3, 4]);
+        for bad in [
+            "tag:",
+            "node:",
+            "#",
+            "tag:prod #2",
+            "node:other cache",
+            "#4 #2",
+        ] {
+            assert!(ids(&list, &items, bad).is_empty());
+        }
+        assert_eq!(ids(&list, &items, " \t "), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn page_bounds_cover_each_guest_once_and_clamp_after_refresh() {
+        let mut list = GuestList::default();
+        assert_eq!(list.range(0), 0..0);
+        assert_eq!(list.range(1), 0..1);
+        let pages: Vec<_> = (0..52)
+            .flat_map(|p| {
+                list.page = p;
+                list.range(1024)
+            })
+            .collect();
+        assert_eq!(pages, (0..1024).collect::<Vec<_>>());
+        assert_eq!(list.range(23), 20..23);
+        assert_eq!(list.range(20), 0..20);
+        assert_eq!(list.range(0), 0..0);
     }
 
     #[test]
