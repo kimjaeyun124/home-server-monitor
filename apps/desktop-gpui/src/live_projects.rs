@@ -38,7 +38,7 @@ pub(super) struct State {
 
 impl State {
     pub(super) fn new(cx: &mut Context<Dashboard>) -> Self {
-        let search = Input::new(cx, "프로젝트, 소스, 브랜치, 도메인 검색", "", false);
+        let search = Input::new(cx, "이름, 소스, 브랜치, 도메인, port:8080", "", false);
         cx.observe(&search, |this, _, cx| {
             this.projects.scroll.set_offset(Default::default());
             cx.notify();

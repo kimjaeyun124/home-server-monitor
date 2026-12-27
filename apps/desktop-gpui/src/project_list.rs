@@ -2,12 +2,16 @@
 use super::*;
 use crate::dashboard::console::ToolLabel;
 
+#[path = "project_routes.rs"]
+mod routes;
+
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Scope {
     #[default]
     All,
     Attention,
     Auto,
+    Routes,
 }
 
 impl Scope {
@@ -23,6 +27,10 @@ impl Scope {
                     || p.history.first().is_some_and(|e| e.status == "실패")
             }
             Self::Auto => p.config.as_ref().is_some_and(|s| s.auto),
+            Self::Routes => p
+                .config
+                .as_ref()
+                .is_some_and(|s| s.port > 0 || !s.domain.is_empty()),
         }
     }
 }
@@ -47,12 +55,18 @@ impl Filter {
                 }
                 let mut terms = p.name.to_lowercase();
                 if let Some(s) = &p.config {
-                    for v in [&s.source, &s.branch, &s.domain] {
+                    for v in [
+                        s.source.as_str(),
+                        s.branch.as_str(),
+                        routes::host(s).unwrap_or_default(),
+                    ] {
                         terms.push(' ');
                         terms.push_str(&v.to_lowercase());
                     }
                 }
-                query.split_whitespace().all(|q| terms.contains(q))
+                query
+                    .split_whitespace()
+                    .all(|q| routes::matches(q, &terms, p.config.as_ref()))
             })
             .collect();
         // 서버의 첫 항목이 마지막 작업이다. 고정 형식 UTC 분까지 같으면 이름으로 정렬한다.
@@ -180,6 +194,7 @@ impl Dashboard {
             (Scope::All, "전체"),
             (Scope::Attention, "확인 필요"),
             (Scope::Auto, "자동 배포"),
+            (Scope::Routes, "도메인·포트"),
         ]
         .into_iter()
         .enumerate()
@@ -209,6 +224,7 @@ impl Dashboard {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.projects.filter.scope = scope;
+                        this.projects.scroll.set_offset(Default::default());
                         cx.notify();
                     })),
             );
@@ -267,11 +283,19 @@ impl Dashboard {
                     })),
             )
             .child(controls);
+        if p.filter.scope == Scope::Routes {
+            list = list.child(label(
+                "프로젝트 설정 기준  ·  서버 로컬 포트는 port:8080, 도메인은 domain:app.example.com으로 검색하세요.",
+                12., MUTED,
+            ));
+        }
         if rows.is_empty() {
             return list.child(
                 label(
                     if query.trim().is_empty() && p.filter.scope == Scope::Attention {
                         "현재 확인이 필요한 프로젝트가 없습니다."
+                    } else if query.trim().is_empty() && p.filter.scope == Scope::Routes {
+                        "직접 배포 설정에 도메인이나 서버 로컬 포트를 지정한 프로젝트가 없습니다."
                     } else {
                         "조건에 맞는 프로젝트가 없습니다. 검색어나 필터를 변경하세요."
                     },
@@ -283,18 +307,24 @@ impl Dashboard {
         }
         for (i, project) in rows.into_iter().enumerate() {
             let name = project.name.clone();
-            let full_name = name.clone();
-            let source = project.config.as_ref().map_or_else(
-                || "활성 버전 없음".to_owned(),
-                |s| {
-                    [s.kind.title(), &s.source, &s.branch]
-                        .into_iter()
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join("  ·  ")
-                },
-            );
-            let recent = match project.history.first() {
+            let route = project
+                .config
+                .as_ref()
+                .filter(|_| p.filter.scope == Scope::Routes);
+            let full_name = route.map_or_else(|| name.clone(), |s| routes::tooltip(&name, s));
+            let source = || {
+                project.config.as_ref().map_or_else(
+                    || "활성 버전 없음".to_owned(),
+                    |s| {
+                        [s.kind.title(), &s.source, &s.branch]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("  ·  ")
+                    },
+                )
+            };
+            let recent = || match project.history.first() {
                 Some(e) => col()
                     .gap(px(4.))
                     .items_end()
@@ -344,9 +374,11 @@ impl Dashboard {
                                             r.child(runtime_badge(state).flex_shrink_0())
                                         }),
                                 )
-                                .child(
+                                .child(if let Some(spec) = route {
+                                    routes::destination(spec)
+                                } else {
                                     label(
-                                        source,
+                                        source(),
                                         12.,
                                         if project.config.is_some() {
                                             MUTED
@@ -354,10 +386,10 @@ impl Dashboard {
                                             ORANGE
                                         },
                                     )
-                                    .truncate(),
-                                ),
+                                    .truncate()
+                                }),
                         )
-                        .child(recent.flex_shrink_0())
+                        .child(route.map_or_else(recent, routes::ports).flex_shrink_0())
                         .child(icon("m9 5 7 7-7 7", MUTED, 15.))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.projects.select_row(name.clone());
