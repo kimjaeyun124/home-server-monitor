@@ -305,6 +305,7 @@ impl Dashboard {
         let anchor = gpui::ScrollAnchor::for_handle(self.projects.scroll.clone());
         edit.binding_anchor = Some(anchor.clone());
         self.projects.pending = None;
+        self.projects.review_origin = None;
         w.focus(&field.read(cx).focus.clone(), cx);
         w.on_next_frame(move |w, cx| anchor.scroll_to(w, cx));
         cx.notify();
@@ -621,6 +622,7 @@ impl Dashboard {
                 .child(
                     control("review-deploy", "배포 검토", true)
                         .ml_auto()
+                        .on_mouse_down(gpui::MouseButton::Left, keep_focus)
                         .on_click(cx.listener(move |this, _, w, cx| {
                             if let Some(edit) = &mut this.projects.edit {
                                 edit.reviewed = true;
@@ -633,13 +635,14 @@ impl Dashboard {
                                     cx.notify();
                                     return;
                                 }
-                                let request = edit.request(cx);
-                                this.projects.reset_info();
-                                match request {
-                                    Ok(req) => this.projects.pending = Some(req),
-                                    Err(msg) => this.projects.error = msg.into(),
+                                match edit.request(cx) {
+                                    Ok(req) => this.review_project(req, w, cx),
+                                    Err(msg) => {
+                                        this.projects.reset_info();
+                                        this.projects.error = msg.into();
+                                        cx.notify();
+                                    }
                                 }
-                                cx.notify();
                             }
                         })),
                 ),

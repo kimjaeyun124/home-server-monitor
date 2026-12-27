@@ -17,6 +17,11 @@ mod project_review;
 mod project_versions;
 use project_log::{HistoryLink, Viewer};
 
+struct ReviewOrigin {
+    offset: gpui::Point<gpui::Pixels>,
+    focus: Option<FocusHandle>,
+}
+
 pub(super) struct State {
     search: Entity<Input>,
     filter: project_list::Filter,
@@ -29,6 +34,7 @@ pub(super) struct State {
     selected: Option<String>,
     edit: Option<Editor>,
     pending: Option<Request>,
+    review_origin: Option<ReviewOrigin>,
     busy: bool,
     error: String,
     message: String,
@@ -56,6 +62,7 @@ impl State {
             selected: None,
             edit: None,
             pending: None,
+            review_origin: None,
             busy: false,
             error: String::new(),
             message: String::new(),
@@ -76,6 +83,7 @@ impl State {
 
     pub(super) fn cancel_confirmation(&mut self) {
         self.pending = None;
+        self.review_origin = None;
         if let Some(edit) = &mut self.edit {
             edit.cancel_discard();
         }
@@ -86,6 +94,7 @@ impl State {
         self.message.clear();
         self.log = None;
         self.pending = None;
+        self.review_origin = None;
         self.scroll.set_offset(Default::default());
     }
 
@@ -262,6 +271,33 @@ impl Dashboard {
         .detach();
     }
 
+    fn review_project(&mut self, request: Request, w: &mut Window, cx: &mut Context<Self>) {
+        let p = &mut self.projects;
+        let origin = ReviewOrigin {
+            offset: p.scroll.offset(),
+            focus: p.edit.as_ref().and_then(|_| w.focused(cx)),
+        };
+        p.reset_info();
+        p.review_origin = Some(origin);
+        p.pending = Some(request);
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn back_from_project_review(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let p = &mut self.projects;
+        if p.pending.take().is_none() {
+            return;
+        }
+        let origin = p.review_origin.take();
+        if let Some(place) = &origin {
+            p.scroll.set_offset(place.offset);
+        }
+        let focus = origin.and_then(|place| place.focus);
+        w.focus(focus.as_ref().unwrap_or(&self.focus), cx);
+        cx.notify();
+    }
+
     fn project_button(
         &self,
         id: impl Into<gpui::ElementId>,
@@ -269,14 +305,12 @@ impl Dashboard {
         req: Request,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        control(id, title, false).on_click(cx.listener(move |this, _, _, cx| {
+        control(id, title, false).on_click(cx.listener(move |this, _, w, cx| {
             if this.projects.busy {
                 return;
             }
             if req.change().is_some() {
-                this.projects.reset_info();
-                this.projects.pending = Some(req.clone());
-                cx.notify();
+                this.review_project(req.clone(), w, cx);
             } else {
                 this.project_request(req.clone(), cx);
             }
@@ -755,10 +789,11 @@ impl Dashboard {
                 .gap(px(8.))
                 .justify_end()
                 .child(
-                    control("cancel-project", "취소", false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.projects.pending = None;
-                            cx.notify();
+                    control("cancel-project", "취소  Esc", false).on_click(cx.listener(
+                        |this, event: &ClickEvent, w, cx| {
+                            if event.click_count() == 1 {
+                                this.back_from_project_review(w, cx);
+                            }
                         },
                     )),
                 )

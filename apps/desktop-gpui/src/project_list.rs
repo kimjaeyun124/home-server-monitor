@@ -126,7 +126,16 @@ impl Dashboard {
         }
         let key = &e.keystroke;
         let m = key.modifiers;
-        if p.images || p.busy || p.pending.is_some() || m.control || m.alt {
+        if p.images || p.busy || m.control || m.alt {
+            return false;
+        }
+        if p.pending.is_some() {
+            if key.key == "escape" && !m.platform && !m.shift {
+                if !e.is_held {
+                    self.back_from_project_review(w, cx);
+                }
+                return true;
+            }
             return false;
         }
         if !m.platform
