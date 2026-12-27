@@ -236,6 +236,7 @@ impl Finder {
                             Some(
                                 row()
                                     .id(("field-match", i))
+                                    .w_full()
                                     .h(px(34.))
                                     .gap(px(9.))
                                     .px(px(9.))
@@ -254,15 +255,32 @@ impl Finder {
                                         .flex_1()
                                         .truncate(),
                                     )
-                                    .child(label(
-                                        if field.saved {
-                                            "저장됨  ·  값으로 이동"
-                                        } else {
-                                            "새 변수  ·  이름으로 이동"
-                                        },
-                                        12.,
-                                        MUTED,
-                                    ))
+                                    .child(
+                                        label(
+                                            if field.saved {
+                                                "저장됨"
+                                            } else {
+                                                "새 변수"
+                                            },
+                                            12.,
+                                            MUTED,
+                                        )
+                                        .flex_shrink_0(),
+                                    )
+                                    .when(selected, |r| {
+                                        r.child(
+                                            label(
+                                                if field.saved {
+                                                    "값으로 이동  ↵"
+                                                } else {
+                                                    "이름으로 이동  ↵"
+                                                },
+                                                12.,
+                                                CPU,
+                                            )
+                                            .flex_shrink_0(),
+                                        )
+                                    })
                                     .on_click(cx.listener(move |this, _, w, cx| {
                                         if this
                                             .projects
