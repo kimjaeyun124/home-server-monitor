@@ -154,6 +154,83 @@ impl Panel {
     }
 }
 
+fn guest_badge(g: &Guest) -> String {
+    format!("{} {}", if g.kind == "qemu" { "VM" } else { "LXC" }, g.vmid)
+}
+
+pub(super) fn guest_name(g: &Guest) -> &str {
+    if g.name.trim().is_empty() {
+        "이름 없음"
+    } else {
+        &g.name
+    }
+}
+
+pub(super) fn target_hint(host: &str, guest: Option<&Guest>) -> String {
+    // 긴 호스트 이름은 공백이 없어 툴팁이 창 밖으로 이어질 수 있다.
+    fn lines(s: &str) -> String {
+        let mut out = String::new();
+        for (i, c) in s.chars().enumerate() {
+            if i > 0 && i % 42 == 0 {
+                out.push('\n');
+            }
+            out.push(if c.is_control() { ' ' } else { c });
+        }
+        out
+    }
+    let server = format!("Proxmox   {}", lines(host));
+    match guest {
+        Some(g) => format!(
+            "{}   {}\n노드   {}\n{}",
+            guest_badge(g),
+            lines(guest_name(g)),
+            lines(&g.node),
+            server
+        ),
+        None => server,
+    }
+}
+
+fn target_status(host: &str, guest: Option<&Guest>, status: &'static str, color: u32) -> Div {
+    let tip = target_hint(host, guest);
+    let target = row()
+        .id("pve-target")
+        .min_w_0()
+        .gap(px(7.))
+        .tooltip(move |_, cx| cx.new(|_| ToolLabel(tip.clone().into())).into());
+    let target = if let Some(g) = guest {
+        target
+            .child(
+                label(guest_badge(g), 12., CPU)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .bg(rgb(BLUE_BG))
+                    .px(px(7.))
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .flex_shrink_0(),
+            )
+            .child(
+                label(guest_name(g).to_owned(), 14., INK)
+                    .min_w_0()
+                    .truncate(),
+            )
+    } else {
+        target.child(label(host.to_owned(), 14., MUTED).min_w_0().truncate())
+    };
+    let status = if guest.is_some() {
+        format!("PVE {status}")
+    } else {
+        status.to_owned()
+    };
+    row()
+        .flex_1()
+        .min_w_0()
+        .gap(px(9.))
+        .child(target)
+        .child(dot(color).flex_shrink_0())
+        .child(label(status, 12., color).flex_shrink_0())
+}
+
 fn field(title: &'static str, input: &Entity<Input>) -> Div {
     col()
         .gap(px(4.))
@@ -951,9 +1028,12 @@ impl Dashboard {
                             },
                             21.,
                         ))
-                        .child(label(p.name().to_owned(), 14., MUTED).truncate())
-                        .child(dot(color))
-                        .child(label(status, 12., color))
+                        .child(target_status(
+                            p.name(),
+                            current.map(|i| &i.guest),
+                            status,
+                            color,
+                        ))
                         .child(
                             label(
                                 (if node {
