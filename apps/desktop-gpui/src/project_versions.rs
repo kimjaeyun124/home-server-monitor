@@ -214,3 +214,62 @@ impl Versions {
             }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn project() -> Project {
+        let rows = [
+            ("e6", "e6", "실패", "자동 배포", "실패한 소스"),
+            ("e5", "e1", "실패", "중지", "e1"),
+            ("e4", "e1", "성공", "롤백", "복원 시도"),
+            ("e3", "e2", "성공", "재배포", "e2"),
+            ("e2", "e2", "성공", "업데이트", "v2"),
+            ("e1", "e1", "성공", "배포", "v1"),
+        ];
+        let history=rows.into_iter().map(|(id,release,status,action,version)|json!({"id":id,"release":release,"version":version,"status":status,"action":action,"time":"01:00 UTC"})).collect::<Vec<_>>();
+        serde_json::from_value(json!({"name":"demo","config":{"kind":"image","source":"test:1","release":"e1"},"history":history})).unwrap()
+    }
+
+    fn ids(p: &Project, scope: Scope) -> Vec<&str> {
+        p.history
+            .iter()
+            .filter(|e| scope.matches(p, e))
+            .map(|e| e.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn rolled_back_version_uses_its_origin_and_keeps_failed_actions_separate() {
+        let p = project();
+        assert_eq!(version_caption(&p), "v1   ·   01:00 UTC");
+        assert_eq!(ids(&p, Scope::Current), ["e5", "e4", "e1"]);
+        assert_eq!(ids(&p, Scope::Previous), ["e2"]);
+        assert_eq!(ids(&p, Scope::Failed), ["e6", "e5"]);
+    }
+
+    #[test]
+    fn unknown_origins_never_infer_success_from_the_latest_attempt() {
+        let mut p = project();
+        p.history.pop();
+        assert!(version_caption(&p).contains("e1"));
+        assert!(version_caption(&p).contains("원본 없음"));
+        p.config.as_mut().unwrap().release.clear();
+        assert!(ids(&p, Scope::Previous).is_empty());
+        p.config = None;
+        assert!(ids(&p, Scope::Current).is_empty());
+        assert!(ids(&p, Scope::Previous).is_empty());
+        assert_eq!(ids(&p, Scope::All).len(), 5);
+    }
+
+    #[test]
+    fn malformed_success_with_empty_target_cannot_be_an_original() {
+        let mut p = project();
+        let e = &mut p.history[4];
+        e.id.clear();
+        e.release.clear();
+        assert!(!original(e));
+        assert!(ids(&p, Scope::Previous).is_empty());
+    }
+}
