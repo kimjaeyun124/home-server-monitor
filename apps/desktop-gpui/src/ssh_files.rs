@@ -80,6 +80,19 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 impl LocalFile {
+    // 대기열에서 같은 이름의 원본을 구별한다. 로컬 경로는 직렬화 대상에서 제외한다.
+    pub fn source_folder(&self) -> Option<&str> {
+        self.path
+            .parent()?
+            .file_name()?
+            .to_str()
+            .filter(|s| !s.chars().any(char::is_control))
+    }
+
+    pub fn same_selection(&self, other: &Self) -> bool {
+        self.path == other.path && self.unchanged(&other.original)
+    }
+
     pub fn prepare(path: PathBuf) -> Result<Self, String> {
         let name = path
             .file_name()
@@ -285,5 +298,27 @@ impl Connection {
             return Err(VERIFY.into());
         }
         Ok(result.listing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_source_and_identity_stay_local() {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let original = LocalFile::prepare(manifest.clone()).unwrap();
+        let mut other = original.clone();
+        assert!(original.same_selection(&other));
+        other.path = manifest.with_file_name("another-folder").join("Cargo.toml");
+        assert_eq!(other.source_folder(), Some("another-folder"));
+        assert!(!original.same_selection(&other));
+        assert_eq!(
+            serde_json::to_value(&other).unwrap(),
+            serde_json::json!({"name":"Cargo.toml","size":original.size})
+        );
+        other.path = manifest.with_file_name("line\nbreak").join("Cargo.toml");
+        assert_eq!(other.source_folder(), None);
     }
 }
