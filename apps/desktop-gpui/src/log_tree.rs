@@ -724,6 +724,24 @@ impl Workspace {
 mod tests {
     use super::*;
 
+    #[test]
+    fn returning_to_an_open_log_takes_priority_over_a_free_panel() {
+        assert_eq!(external_slot([None, Some("web")], "web"), Some(1));
+        assert_eq!(external_slot([Some("api"), None], "worker"), Some(1));
+        assert_eq!(external_slot([None, None], "api"), Some(0));
+    }
+
+    #[test]
+    fn a_shared_id_prefix_does_not_authorize_replacing_an_open_log() {
+        let first = "a".repeat(64);
+        let other = "b".repeat(64);
+        let replacement = format!("{}c", &first[..63]);
+        let panels = [Some(first.as_str()), Some(other.as_str())];
+        assert_eq!(external_slot(panels, &first), Some(0));
+        assert_eq!(external_slot(panels, &other), Some(1));
+        assert_eq!(external_slot(panels, &replacement), None);
+    }
+
     fn container(name: &str, project: Option<&str>, image: &str, state: &str) -> Container {
         let snapshot = serde_json::from_value(serde_json::json!({
             "id": "a".repeat(64), "name": name, "image": image, "state": state,
