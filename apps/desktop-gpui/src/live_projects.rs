@@ -36,6 +36,7 @@ pub(super) struct State {
     pending: Option<Request>,
     review_origin: Option<ReviewOrigin>,
     busy: bool,
+    unconfirmed: bool,
     error: String,
     message: String,
     log: Option<Viewer>,
@@ -64,6 +65,7 @@ impl State {
             pending: None,
             review_origin: None,
             busy: false,
+            unconfirmed: false,
             error: String::new(),
             message: String::new(),
             log: None,
@@ -105,10 +107,14 @@ impl State {
         cx: &mut Context<Dashboard>,
     ) {
         self.error = result.error;
+        if self.unconfirmed && !self.error.is_empty() {
+            return;
+        }
         self.message = result.message;
         self.log = (!result.log.is_empty() || (history.is_some() && self.error.is_empty()))
             .then(|| Viewer::new(&result.log, history, cx));
         if let Some(list) = result.projects {
+            self.unconfirmed = false;
             self.versions = Default::default();
             self.selected = self
                 .selected
@@ -122,6 +128,16 @@ impl State {
             edit.offer_branches(branches, cx);
         }
         self.scroll.set_offset(Default::default());
+    }
+}
+
+// 실행 직후 응답이 유실되면 기존 상태로 작업을 반복하지 않는다.
+// 작성 중인 양식은 목록 조회 시 닫히므로 사용자가 먼저 취소할 때까지 보존한다.
+fn allowed_during_recovery(req: &Request, editing: bool) -> bool {
+    match req {
+        Request::List => !editing,
+        Request::Branches { .. } => editing,
+        _ => false,
     }
 }
 
@@ -166,6 +182,10 @@ impl Dashboard {
 
     fn project_request(&mut self, req: Request, cx: &mut Context<Self>) {
         if self.projects.busy || self.page != Page::Deployments {
+            return;
+        }
+        if self.projects.unconfirmed && !allowed_during_recovery(&req, self.projects.edit.is_some())
+        {
             return;
         }
         let history = self.projects.history_link(&req);
@@ -262,6 +282,10 @@ impl Dashboard {
                 } else {
                     match reply {
                         Ok(report) => this.projects.show(report, history, cx),
+                        Err(crate::ssh::deploy::UNKNOWN) => {
+                            this.projects.unconfirmed = true;
+                            this.projects.scroll.set_offset(Default::default());
+                        }
                         Err(reason) => this.projects.error = reason.into(),
                     }
                 }
@@ -273,6 +297,9 @@ impl Dashboard {
 
     fn review_project(&mut self, request: Request, w: &mut Window, cx: &mut Context<Self>) {
         let p = &mut self.projects;
+        if p.unconfirmed {
+            return;
+        }
         let origin = ReviewOrigin {
             offset: p.scroll.offset(),
             focus: p.edit.as_ref().and_then(|_| w.focused(cx)),
@@ -359,6 +386,32 @@ impl Dashboard {
         }
         if !p.error.is_empty() {
             area = area.child(label(p.error.clone(), 13., ORANGE));
+        }
+        if p.unconfirmed {
+            let name = p.selected.as_deref().unwrap_or("프로젝트");
+            let notice = card()
+                .p(px(16.))
+                .gap(px(8.))
+                .child(bold(format!("{}  /  {name}", self.project_target(cx)), 14.))
+                .child(bold("실행 결과를 확인하지 못했습니다", 16.).text_color(rgb(ORANGE)))
+                .child(label(
+                    "작업이 이미 끝났을 수 있습니다. 최근 이력과 컨테이너 상태를 확인하세요.",
+                    13.,
+                    INK,
+                ));
+            if p.edit.is_none() {
+                return area.child(notice.child(row().justify_end().child(self.project_button(
+                    "check-project-result",
+                    "결과 다시 조회",
+                    Request::List,
+                    cx,
+                ))));
+            }
+            area = area.child(notice.child(label(
+                "입력 내용은 남아 있습니다. 양식을 취소하면 결과를 다시 조회할 수 있습니다.",
+                12.,
+                MUTED,
+            )));
         }
         if let Some(form) = &p.edit {
             return area.child(self.render_editor(form, w, cx));
@@ -807,5 +860,38 @@ impl Dashboard {
                     )))
                 }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Request, allowed_during_recovery};
+
+    #[test]
+    fn recovery_preserves_open_drafts_until_the_form_is_closed() {
+        let branches = Request::Branches {
+            source: "https://github.com/example/web.git".into(),
+        };
+        assert!(!allowed_during_recovery(&Request::List, true));
+        assert!(allowed_during_recovery(&branches, true));
+        assert!(allowed_during_recovery(&Request::List, false));
+        assert!(!allowed_during_recovery(&branches, false));
+    }
+
+    #[test]
+    fn recovery_blocks_both_publication_and_controls_from_the_previous_view() {
+        let publish = Request::Publish {
+            name: "web".into(),
+            generation: String::new(),
+            spec: Box::default(),
+        };
+        let stop = Request::Stop {
+            name: "web".into(),
+            generation: "previous".into(),
+        };
+        for editing in [false, true] {
+            assert!(!allowed_during_recovery(&publish, editing));
+            assert!(!allowed_during_recovery(&stop, editing));
+        }
     }
 }

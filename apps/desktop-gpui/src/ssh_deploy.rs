@@ -9,7 +9,7 @@ use std::{
 
 const CHANGED: &str = "배포 대상이 변경됐습니다. 게스트를 다시 선택하세요.";
 const INVALID: &str = "게스트의 배포 응답을 확인할 수 없습니다.";
-const UNKNOWN: &str =
+pub(crate) const UNKNOWN: &str =
     "실행 결과를 확인하지 못했습니다. 다시 실행하기 전에 배포 이력과 Docker 상태를 확인하세요.";
 
 fn program(host: &str) -> Result<String> {
