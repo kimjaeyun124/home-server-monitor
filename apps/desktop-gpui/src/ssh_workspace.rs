@@ -161,20 +161,13 @@ impl Dashboard {
             self.create_workspace(endpoint, None, w, cx);
         }
         if let Some(space) = &self.ssh {
-            space.update(cx, |workspace,cx| {
-                match target {
-                    Some(Target::Logs(container)) => {
-                        let slot = workspace.logs.iter().position(|p| p.as_ref().is_some_and(|pane|
-                            matches!(&pane.read(cx).target,Target::Logs(current) if current.identifier()==container.identifier())))
-                            .or_else(|| workspace.logs.iter().position(Option::is_none)).unwrap_or(0);
-                        workspace.watch(container,slot,cx);
-                        workspace.show_tree(slot,w,cx);
-                    }
-                    Some(target) => workspace.shell(target,w,cx),
-                    None if workspace.tabs.is_empty() && workspace.logs.iter().all(Option::is_none) =>
-                        workspace.shell(Target::Host,w,cx),
-                    None => workspace.select(workspace.active,w,cx),
+            space.update(cx, |workspace, cx| match target {
+                Some(Target::Logs(container)) => workspace.open_external_log(container, w, cx),
+                Some(target) => workspace.shell(target, w, cx),
+                None if workspace.tabs.is_empty() && workspace.logs.iter().all(Option::is_none) => {
+                    workspace.shell(Target::Host, w, cx)
                 }
+                None => workspace.select(workspace.active, w, cx),
             });
         }
     }
@@ -310,6 +303,7 @@ impl Workspace {
     }
     fn select(&mut self, tab: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_exit();
+        self.tree.incoming = None;
         self.tree.picking = None;
         self.active = tab;
         if let Some(i) = tab {
@@ -523,6 +517,12 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        if k.key == "escape" && self.tree.incoming.take().is_some() {
+            w.focus(&self.focus, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let m = k.modifiers;
         let showing_docker =
             self.active.is_none() && !self.tree.open && self.tree.picking.is_none();
@@ -628,6 +628,7 @@ impl Workspace {
             }))
     }
     fn watch(&mut self, c: Container, slot: usize, cx: &mut Context<Self>) {
+        self.tree.incoming = None;
         self.tree.slot = slot;
         let target = Target::Logs(c);
         let other = 1 - slot;
@@ -1295,7 +1296,7 @@ impl Render for Workspace {
                     this.keep_open(w, cx);
                     return;
                 }
-                if this.tree.picking.is_some() {
+                if this.tree.incoming.is_some() || this.tree.picking.is_some() {
                     this.select(this.active, w, cx);
                     return;
                 }
