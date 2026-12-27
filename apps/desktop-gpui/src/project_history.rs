@@ -323,3 +323,97 @@ impl Dashboard {
         panel
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(id: &str, action: &str, status: &str, time: &str) -> Event {
+        Event {
+            id: id.to_owned(),
+            release: id.to_owned(),
+            time: format!("2026-12-{time} UTC"),
+            version: "main · a19bff".into(),
+            action: action.into(),
+            status: status.into(),
+        }
+    }
+    fn project(name: &str, history: Vec<Event>) -> Project {
+        Project {
+            name: name.into(),
+            config: Some(Spec {
+                release: "base".into(),
+                ..Spec::default()
+            }),
+            runtime: None,
+            history,
+        }
+    }
+    #[test]
+    fn interleaves_by_utc_minute_without_using_random_event_suffixes() {
+        let all = [
+            project("web", vec![record("web", "배포", "실패", "21 00:00")]),
+            project(
+                "api",
+                vec![
+                    record("first", "시작", "성공", "21 00:00"),
+                    record("z-last", "중지", "실패", "21 00:00"),
+                    record("base", "배포", "성공", "20 23:59"),
+                ],
+            ),
+            project("old", vec![]),
+            project("db", vec![record("db", "배포", "진행 중", "21 00:10")]),
+        ];
+        let ids = Entry::select(&all, "", Scope::All)
+            .into_iter()
+            .map(|v| v.event.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["db", "first", "z-last", "web", "base"]);
+        assert_eq!(
+            Entry::select(&all, "", Scope::Running)[0].project.name,
+            "db"
+        );
+        assert_eq!(Entry::select(&all, "", Scope::Failed).len(), 2);
+    }
+
+    #[test]
+    fn intersects_terms_with_event_scope_without_matching_private_settings_or_ids() {
+        let mut p = project(
+            "api-frontend",
+            vec![
+                record("internal-ref", "자동 배포", "실패", "21 00:00"),
+                record("base", "배포", "성공", "20 13:32"),
+            ],
+        );
+        p.config.as_mut().unwrap().yaml = Some("private-value".into());
+        let all = [p];
+        let hits = Entry::select(&all, "  API 21  A19b 실패 ", Scope::Auto);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].event.id, "internal-ref");
+        for query in ["internal-ref", "private-value", "성공", "20 13:32"] {
+            assert!(Entry::select(&all, query, Scope::Auto).is_empty());
+        }
+        assert!(Entry::select(&[], "", Scope::All).is_empty());
+    }
+
+    #[test]
+    fn labels_only_successful_release_origin_even_after_rollback_or_failed_update() {
+        let mut rollback = record("back", "롤백", "성공", "22 00:00");
+        rollback.release = "base".into();
+        let mut p = project(
+            "api",
+            vec![rollback, record("base", "배포", "성공", "21 12:40")],
+        );
+        let labels = |p: &Project| {
+            Entry::select(std::slice::from_ref(p), "", Scope::All)
+                .iter()
+                .map(Entry::current)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&p), [false, true]);
+        p.history[1].status = "실패".into();
+        assert_eq!(labels(&p), [false, false]);
+        p.config = None;
+        assert_eq!(labels(&p), [false, false]);
+    }
+}
