@@ -466,6 +466,33 @@ impl Dashboard {
                     )
                     .child(bold(name.clone(), 16.).truncate().flex_1())
                     .when_some(project.runtime, |r, state| r.child(runtime_badge(state)))
+                    .when_some(
+                        self.projects
+                            .target
+                            .clone()
+                            .filter(|_| project.runtime.is_some()),
+                        |r, session| {
+                            if self.delivery.reading_runtime() {
+                                return r.child(label("컨테이너 조회 중", 12., MUTED));
+                            }
+                            let name = name.clone();
+                            r.child(
+                                control("project-containers", "컨테이너 보기", false).on_click(
+                                    cx.listener(move |this, _, w, cx| {
+                                        if this.page == Page::Deployments
+                                            && this.projects.selected.as_ref() == Some(&name)
+                                            && this
+                                                .pve
+                                                .route(this.monitor.read(cx))
+                                                .is_some_and(|route| session.ptr_eq(&route.session))
+                                        {
+                                            this.view_project_containers(&name, w, cx);
+                                        }
+                                    }),
+                                ),
+                            )
+                        },
+                    )
                     .when(allowed, |r| {
                         r.child(control("edit-release", "설정 및 배포", true).on_click(
                             cx.listener(|this, _, _, cx| {

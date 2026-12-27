@@ -17,6 +17,7 @@ pub(super) enum Scope {
 #[derive(Default)]
 pub(super) struct Filter {
     pub scope: Scope,
+    pub group: Option<String>,
     pub attention: bool,
     pub page: usize,
 }
@@ -47,6 +48,15 @@ fn inactive(c: &Container) -> bool {
 }
 
 impl Filter {
+    pub(super) fn for_project(name: &str) -> Self {
+        // 직접 배포에서 쓰는 Compose -p 값이다. 소유권 또는 버전 판정에는 사용하지 않는다.
+        Self {
+            scope: Scope::Compose,
+            group: Some(format!("hsp-{name}")),
+            ..Default::default()
+        }
+    }
+
     pub(super) fn select<'a>(&self, c: &'a Catalog, query: &str) -> Results<'a> {
         let mut result = Results::default();
         let query = query.trim().to_lowercase();
@@ -74,6 +84,9 @@ impl Filter {
         };
         if matches!(self.scope, Scope::All | Scope::Compose) {
             for (name, items) in &c.compose {
+                if self.group.as_ref().is_some_and(|group| name != group) {
+                    continue;
+                }
                 for item in items {
                     if matches(name, &item.name, &item.image, &item.id) && show(inactive(item)) {
                         result.compose.entry(name.as_str()).or_default().push(item);
@@ -157,6 +170,54 @@ mod tests {
         ] {
             assert!(!shortfall(value), "{value}");
         }
+    }
+
+    #[test]
+    fn deployment_group_does_not_admit_similar_names_or_unrelated_resources() {
+        let mut c = Catalog::default();
+        c.compose.insert(
+            "hsp-app".into(),
+            vec![
+                container("app-web", "running"),
+                container("app-db", "exited"),
+            ],
+        );
+        c.compose
+            .insert("hsp-app-dev".into(), vec![container("app-web", "exited")]);
+        c.compose
+            .insert("app".into(), vec![container("hsp-app", "exited")]);
+        c.local.push(container("hsp-app", "exited"));
+        c.services.push(service("hsp-app", "0/2"));
+        let mut f = Filter::for_project("app");
+        let rows = f.select(&c, "");
+        assert_eq!((rows.count, rows.attention), (2, 1));
+        assert!(rows.local.is_empty() && rows.services.is_empty());
+        assert_eq!(f.select(&c, "web").count, 1);
+        f.attention = true;
+        assert_eq!(f.select(&c, "").compose["hsp-app"][0].name, "app-db");
+        c.compose.remove("hsp-app");
+        assert_eq!(f.select(&c, "").count, 0);
+        assert_eq!(Filter::default().select(&c, "").count, 4);
+    }
+
+    #[test]
+    fn deployment_group_paginates_only_its_members() {
+        let mut c = Catalog::default();
+        c.compose
+            .insert("hsp-a".into(), vec![container("first", "running")]);
+        c.compose.insert(
+            "hsp-b".into(),
+            (0..PAGE + 1)
+                .map(|i| container(&i.to_string(), "running"))
+                .collect(),
+        );
+        let mut f = Filter::for_project("b");
+        assert_eq!(f.select(&c, "").compose["hsp-b"].len(), PAGE);
+        f.page = 1;
+        let page = f.select(&c, "");
+        assert_eq!(page.count, PAGE + 1);
+        assert_eq!(page.compose["hsp-b"].len(), 1);
+        assert_eq!(page.compose["hsp-b"][0].name, PAGE.to_string());
     }
 
     #[test]
