@@ -474,6 +474,68 @@ mod tests {
     }
 
     #[test]
+    fn routes_include_stopped_projects_but_match_only_configured_host_ports() {
+        let mut all = [
+            item("api", Some(Runtime::Running), "", "성공"),
+            item("backup", Some(Runtime::Stopped), "", "성공"),
+            item("jobs", None, "", "성공"),
+            item("empty", None, "", "실패"),
+        ];
+        let s = all[0].config.as_mut().unwrap();
+        s.port = 8080;
+        s.internal = 808;
+        s.https = true;
+        s.domain = "api.example.test".into();
+        all[1].config.as_mut().unwrap().port = 8080;
+        all[2].config.as_mut().unwrap().internal = 8080;
+        all[3].config = None;
+        let filter = Filter {
+            scope: Scope::Routes,
+            recent: false,
+        };
+        let names = |q: &str| {
+            filter
+                .rows(&all, q)
+                .into_iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(""), ["api", "backup"]);
+        assert_eq!(names("PORT:8080"), ["api", "backup"]);
+        assert_eq!(names("domain:API.EXAMPLE.TEST. port:8080"), ["api"]);
+        assert_eq!(names("https://api.example.test/"), ["api"]);
+        for query in [
+            "port:808",
+            "port:0",
+            "port:65536",
+            "port:",
+            "domain:example.test",
+            "http://api.example.test/",
+        ] {
+            assert!(names(query).is_empty(), "{query}");
+        }
+    }
+
+    #[test]
+    fn routes_keep_long_addresses_complete_and_skip_malformed_hosts() {
+        let mut spec = Spec {
+            domain: format!("{}.{}.example.test", "a".repeat(61), "b".repeat(61)),
+            https: true,
+            port: 3001,
+            ..Default::default()
+        };
+        let hint = routes::tooltip("web", &spec);
+        assert!(hint.lines().all(|line| line.len() <= 60));
+        assert!(
+            hint.replace('\n', "")
+                .contains(&format!("https://{}", spec.domain))
+        );
+        spec.domain = "user:secret@api.example.test".into();
+        assert!(routes::host(&spec).is_none());
+        assert!(!routes::tooltip("web", &spec).contains("secret"));
+    }
+
+    #[test]
     fn newest_orders_utc_minutes_then_names_and_keeps_empty_history_at_the_end() {
         let mut all = [
             item("beta", None, "2026-12-31 23:59 UTC", "실패"),
