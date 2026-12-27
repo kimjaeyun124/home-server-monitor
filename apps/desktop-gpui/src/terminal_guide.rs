@@ -270,3 +270,49 @@ impl Dashboard {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(query: &str) -> Vec<&'static str> {
+        let query = normalize(query);
+        HELP.iter()
+            .flat_map(|(group, _, rows)| {
+                rows.iter().map(move |(title, key)| (*group, *title, *key))
+            })
+            .filter(|(group, title, key)| matches(&query, group, title, key))
+            .map(|(_, _, key)| key)
+            .collect()
+    }
+
+    #[test]
+    fn modifiers_work_with_symbols_words_and_korean_terms() {
+        let expected = vec!["⌘Backspace"];
+        for q in [
+            "cmd + backspace",
+            "Command+Backspace",
+            "⌘backspace",
+            "삭제 줄",
+        ] {
+            assert_eq!(found(q), expected);
+        }
+        assert_eq!(found("alt backspace"), vec!["⌥Backspace"]);
+        assert_eq!(found("Shift + 방향키"), vec!["⇧방향키"]);
+        assert_eq!(found("분할 상하"), vec!["⇧⌘D"]);
+        assert_eq!(found("control tab"), vec!["⌃Tab  /  ⇧⌃Tab"]);
+    }
+
+    #[test]
+    fn single_letter_is_a_key_and_plus_or_minus_can_be_literal() {
+        assert_eq!(found("cmd + a"), vec!["⌘A  /  ⌘C"]);
+        for q in ["+", "⌘+", "cmd + +", "cmd -", "⌘−"] {
+            assert_eq!(found(q), vec!["⌘+  /  ⌘−"]);
+        }
+        assert!(found("단어 재부팅").is_empty());
+        assert_eq!(
+            found("  ").len(),
+            HELP.iter().map(|s| s.2.len()).sum::<usize>()
+        );
+    }
+}
