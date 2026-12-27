@@ -186,6 +186,9 @@ impl Dashboard {
                 .when(self.page == Page::Storage, |v| {
                     v.track_scroll(&self.files.scroll)
                 })
+                .when(self.page == Page::Settings, |v| {
+                    v.track_scroll(&self.settings_scroll)
+                })
                 .min_h_0()
                 .flex_1()
                 .gap(px(14.))

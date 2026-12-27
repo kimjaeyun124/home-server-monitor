@@ -623,37 +623,41 @@ impl Dashboard {
     pub(super) fn preferences(&self, m: &Monitor, cx: &Context<Self>) -> Div {
         use crate::terminal_theme::Theme;
         let theme = cx.global::<crate::Session>().terminal_theme;
+        let terminal = group("터미널")
+            .child(
+                row()
+                    .gap(px(6.))
+                    .child(pair(
+                        "화면 모드",
+                        "셸과 로그에 적용되며 앱을 종료하면 초기화됩니다.",
+                    ))
+                    .children(
+                        [
+                            (Theme::Light, "라이트"),
+                            (Theme::Dark, "다크"),
+                            (Theme::System, "시스템"),
+                        ]
+                        .map(|(choice, title)| {
+                            button(title, title, theme == choice)
+                                .border_1()
+                                .border_color(rgb(LINE))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.global_mut::<crate::Session>().terminal_theme = choice;
+                                    cx.notify();
+                                }))
+                        }),
+                    ),
+            )
+            .child(self.terminal_shortcuts(cx));
+        if m.pve.active {
+            return terminal;
+        }
         let h = m.lab.current();
         col()
             .gap(px(14.))
             .flex_shrink_0()
             .when(m.live.is_none(), |v| v.child(self.resource_alerts(m, cx)))
-            .child(
-                group("터미널").child(
-                    row()
-                        .gap(px(6.))
-                        .child(pair(
-                            "화면 모드",
-                            "셸과 로그에 적용되며 앱을 종료하면 초기화됩니다.",
-                        ))
-                        .children(
-                            [
-                                (Theme::Light, "라이트"),
-                                (Theme::Dark, "다크"),
-                                (Theme::System, "시스템"),
-                            ]
-                            .map(|(choice, title)| {
-                                button(title, title, theme == choice)
-                                    .border_1()
-                                    .border_color(rgb(LINE))
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.global_mut::<crate::Session>().terminal_theme = choice;
-                                        cx.notify();
-                                    }))
-                            }),
-                        ),
-                ),
-            )
+            .child(terminal)
             .child(
                 group("메뉴 막대")
                     .child(label("상단에 표시할 항목을 선택하세요.", 12., MUTED))
