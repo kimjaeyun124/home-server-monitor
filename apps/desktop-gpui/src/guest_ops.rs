@@ -196,6 +196,25 @@ mod tests {
         assert!(Action::Start.command(&c).is_err());
     }
     #[test]
+    fn available_blocks_exclude_reservations_and_keep_zero_distinct_from_unknown() {
+        let list = volumes(
+            b"fs blocks used available percent mount\n\
+            root 8192 1024 6000 12% /\n\
+            /dev/a 500 490 0 100% /var/data\n\
+            /dev/b 2048 2048 -16 100% /var/cache\n\
+            /dev/c 8192 2048 - 22% /var/data mirror\n\
+            /dev/d 2048 512 2048 25% /mnt/bad\n\
+            /dev/e 4096 3000 18446744073709551615 75% /mnt/big\n",
+        )
+        .unwrap();
+        assert_eq!(list.len(), 6);
+        assert_eq!(list[0].available, Some(6000 * 1024));
+        assert_eq!(list[1].available, Some(0));
+        assert!(list[2..].iter().all(|v| v.available.is_none()));
+        assert_eq!(list[3].mount, "/var/data mirror");
+    }
+
+    #[test]
     fn reads_root_and_disks_in_kib_but_not_tmpfs() {
         let list=volumes(b"Filesystem blocks used avail percent mount\nrootfs 8192 1024 7168 12% /\ntmpfs 1024 0 1024 0% /tmp\n/dev/vdb 256 4 252 2% /media/My Disk\n").unwrap();
         assert_eq!(list.len(), 2);

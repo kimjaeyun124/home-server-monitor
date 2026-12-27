@@ -225,3 +225,56 @@ impl Dashboard {
         panel.child(table)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vol(path: &str, total: u64, used: u64, available: Option<u64>) -> Volume {
+        Volume {
+            mount: path.into(),
+            total,
+            used,
+            available,
+        }
+    }
+
+    #[test]
+    fn high_usage_uses_exact_values_including_large_totals() {
+        let disks = [
+            vol("/near", 100000, 84999, Some(0)),
+            vol("/high", 100, 85, None),
+            vol("/big", u64::MAX, u64::MAX - 1, Some(1)),
+        ];
+        let mut view = View {
+            high_only: true,
+            ..Default::default()
+        };
+        let paths = |v: &View| {
+            v.rows(&disks)
+                .into_iter()
+                .map(|r| r.mount.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(paths(&view), ["/big", "/high"]);
+        view.high_only = false;
+        view.order = Sort::Free;
+        assert_eq!(paths(&view), ["/near", "/big", "/high"]);
+        view.order = Sort::Path;
+        assert_eq!(paths(&view), ["/big", "/high", "/near"]);
+    }
+
+    #[test]
+    fn clamps_when_mounts_disappear_and_keeps_small_capacities_readable() {
+        let view = View {
+            page: 15,
+            ..Default::default()
+        };
+        for (count, page) in [(64, 15), (5, 1), (4, 0), (0, 0)] {
+            assert_eq!(view.page(count), page);
+        }
+        assert_eq!(capacity(1024), "1 KiB");
+        assert_eq!(capacity(0), "0 KiB");
+        assert_eq!(capacity(1 << 40), "1.00 TiB");
+    }
+}
