@@ -87,6 +87,7 @@ impl Dashboard {
             content = content.child(bold("도메인 · DNS", 21.)).child(
                 col()
                     .id("live-dns")
+                    .track_scroll(&self.cloud.scroll)
                     .overflow_y_scroll()
                     .flex_1()
                     .min_h_0()

@@ -795,6 +795,7 @@ impl Dashboard {
         let mut body = col()
             .id((scroll_area, self.page as usize))
             .overflow_y_scroll()
+            .when(dns, |v| v.track_scroll(&self.cloud.scroll))
             .when(self.page == Page::Hosts, |v| {
                 v.track_scroll(&self.pve.list_scroll)
             })
@@ -985,6 +986,9 @@ impl Dashboard {
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                 if this.form.is_some() {
                     this.handle_key(e, w, cx);
+                    return;
+                }
+                if this.dns_search_key(e, w, cx) {
                     return;
                 }
                 if this.page == Page::Hosts && this.monitor.read(cx).pve.client.is_some() {

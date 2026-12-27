@@ -90,6 +90,9 @@ impl Dashboard {
             }
             return;
         }
+        if self.dns_search_key(e, w, cx) {
+            return;
+        }
         if self.terminal_logs.picking() {
             self.handle_log_picker_key(e, w, cx);
             return;
