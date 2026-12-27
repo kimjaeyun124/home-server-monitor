@@ -169,7 +169,19 @@ impl Dashboard {
         cx.notify();
     }
 
-    fn submit_snapshot(&mut self, cx: &mut Context<Self>) {
+    fn revise_snapshot(&mut self, event: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = &mut self.pve.selected else {
+            return;
+        };
+        let r = &mut s.recovery;
+        if r.editing && take_confirmed(&mut r.confirm, event).is_some() {
+            // 검토에 사용한 요청만 버리고 원래 입력란에서 다시 검토하도록 한다.
+            w.focus(&r.name.read(cx).focus.clone(), cx);
+            cx.notify();
+        }
+    }
+
+    fn submit_snapshot(&mut self, event: &ClickEvent, cx: &mut Context<Self>) {
         let m = self.monitor.read(cx);
         let Some(item) = self.pve.current(m) else {
             return;
@@ -188,7 +200,7 @@ impl Dashboard {
             return;
         };
         let r = &mut s.recovery;
-        let Some(create) = r.confirm.take() else {
+        let Some(create) = take_confirmed(&mut r.confirm, event) else {
             return;
         };
         r.name.update(cx, |i, c| i.set(String::new(), c));
@@ -333,15 +345,19 @@ impl Dashboard {
             .rounded(px(8.));
         if let Some(request) = &r.confirm {
             let warning = "디스크 상태를 저장합니다. 추가 공간과 일시적인 잠금이 필요할 수 있습니다. 메모리는 포함하지 않습니다.";
-            let actions = row().justify_end().gap(px(6.)).child(cancel).when(
-                m.pve.busy.is_none() && m.pve.snapshot_job.is_none(),
-                |v| {
-                    v.child(
-                        button("confirm-snapshot", "생성 확인", true)
-                            .on_click(cx.listener(|this, _, _, cx| this.submit_snapshot(cx))),
-                    )
-                },
-            );
+            let actions = row()
+                .justify_end()
+                .gap(px(6.))
+                .child(cancel)
+                .child(
+                    button("revise-snapshot", "내용 수정", false)
+                        .on_click(cx.listener(Self::revise_snapshot)),
+                )
+                .when(m.pve.busy.is_none() && m.pve.snapshot_job.is_none(), |v| {
+                    v.child(button("confirm-snapshot", "생성 확인", true).on_click(
+                        cx.listener(|this, event, _, cx| this.submit_snapshot(event, cx)),
+                    ))
+                });
             return form
                 .child(bold(item.guest.label(), 14.))
                 .child(detail_row("스냅샷 이름", &request.name))
