@@ -494,6 +494,8 @@ cargo test --locked --release
 cargo clippy --locked --release --all-targets -- -D warnings
 ```
 
+Cloudflare Tunnel 모의 검사만 반복하려면 `cargo test --release --locked --offline cloudflare::tunnel::tests::`를 실행하세요. Mac 내부에서 전송한 JSON 본문을 두 번에 나눠 보내는 경우를 포함하며 실제 Cloudflare 토큰이 필요하지 않습니다.
+
 ## Proxmox 기본 서버 검증 범위
 
 게스트별 Dokploy 연결은 모의 API로 프로젝트·환경과 배포 이력을 대조하고, 대상 변경·접근 거부·응답 단절 시 서비스 작업을 다시 보내지 않는지 확인한다. 실제 서비스는 재배포하거나 중지하지 않는다.

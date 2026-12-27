@@ -45,6 +45,8 @@ fn server(steps: Vec<(&'static str, &'static str, Value)>) -> thread::JoinHandle
                 assert!(Instant::now() < end, "{verb} {path} 요청 누락");
                 thread::sleep(Duration::from_millis(3))
             };
+            // macOS에서 수락한 연결이 리스너의 비차단 모드를 상속해도 분할 수신을 기다린다.
+            conn.set_nonblocking(false).unwrap();
             conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
             let mut input = BufReader::new(&conn);
             let mut head = String::new();
@@ -82,6 +84,19 @@ fn server(steps: Vec<(&'static str, &'static str, Value)>) -> thread::JoinHandle
 }
 fn client() -> Client {
     Client::new("fixture", true).unwrap()
+}
+
+#[test]
+fn mock_server_reads_a_json_body_split_across_packets() {
+    let response = server(vec![("POST", "/split", json!({}))]);
+    let mut sender = std::net::TcpStream::connect(("127.0.0.1", PORT.get())).unwrap();
+    sender
+        .write_all(b"POST /split HTTP/1.1\r\nAuthorization: Bearer fixture\r\nContent-Length: 11\r\n\r\n{\"ok\":")
+        .unwrap();
+    // 리스너가 첫 조각을 받아도 나머지 본문은 잠시 뒤에 도착한다.
+    thread::sleep(Duration::from_millis(40));
+    sender.write_all(b"true}").unwrap();
+    assert_eq!(response.join().unwrap(), vec![json!({"ok": true})]);
 }
 
 #[test]
