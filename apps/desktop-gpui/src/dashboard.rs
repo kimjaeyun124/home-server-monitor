@@ -125,6 +125,11 @@ fn button(id: impl Into<gpui::ElementId>, text: &'static str, active: bool) -> S
         .child(label(text, 12., if active { CPU } else { MUTED }).font_weight(FontWeight::MEDIUM))
 }
 
+// 검토를 연 버튼과 같은 자리에 실행 버튼이 나타나도 연속 클릭은 검토를 유지한다.
+fn take_confirmed<T>(pending: &mut Option<T>, event: &ClickEvent) -> Option<T> {
+    pending.take_if(|_| event.click_count() == 1)
+}
+
 const DOCKER_OVERVIEW_LIMIT: usize = 3;
 
 #[derive(Clone, Copy, PartialEq)]
