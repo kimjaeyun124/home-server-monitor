@@ -338,7 +338,6 @@ impl Dashboard {
             self.pve
                 .vm_input
                 .update(cx, |input, c| input.set(String::new(), c));
-            self.pve.vm_error = None;
             self.pve.selected = Some(Selection {
                 client,
                 guest: target.clone(),

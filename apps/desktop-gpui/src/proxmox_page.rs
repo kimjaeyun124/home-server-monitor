@@ -39,7 +39,6 @@ pub(super) struct Panel {
     secret: Entity<Input>,
     search: Entity<Input>,
     vm_input: Entity<Input>,
-    vm_error: Option<&'static str>,
     list: GuestList,
     list_scroll: gpui::ScrollHandle,
     current_row: gpui::ScrollAnchor,
@@ -55,6 +54,8 @@ pub(super) struct Panel {
 impl Panel {
     pub fn new(cx: &mut Context<Dashboard>) -> Self {
         let search = Input::new(cx, "이름 · #번호 · 태그 · 노드", "", false);
+        let vm_input = Input::new(cx, "사용자@IPv4 또는 사용자@IPv4:포트", "", false);
+        cx.observe(&vm_input, |_, _, cx| cx.notify()).detach();
         let list_scroll = gpui::ScrollHandle::new();
         cx.observe(&search, |this, field, cx| {
             this.pve.pending = None;
@@ -76,8 +77,7 @@ impl Panel {
             id: Input::new(cx, "user@realm!token", "", false),
             secret: Input::secret(cx, "API 토큰 비밀 값"),
             search,
-            vm_input: Input::new(cx, "사용자@IPv4 또는 사용자@IPv4:포트", "", false),
-            vm_error: None,
+            vm_input,
             list: GuestList::default(),
             reveal_cursor: Default::default(),
             current_row: gpui::ScrollAnchor::for_handle(list_scroll.clone()),
