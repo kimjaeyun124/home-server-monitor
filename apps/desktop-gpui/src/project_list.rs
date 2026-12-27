@@ -1,6 +1,7 @@
 //! SSH 직접 배포의 마지막 작업 결과와 현재 실행 상태는 서로 다를 수 있다.
 use super::*;
 use crate::dashboard::console::ToolLabel;
+use time::OffsetDateTime;
 
 #[path = "project_routes.rs"]
 mod routes;
@@ -12,10 +13,11 @@ enum Scope {
     Attention,
     Auto,
     Routes,
+    Certificates,
 }
 
 impl Scope {
-    fn accepts(self, p: &Project) -> bool {
+    fn accepts(self, p: &Project, now: OffsetDateTime) -> bool {
         match self {
             Self::All => true,
             Self::Attention => {
@@ -31,6 +33,11 @@ impl Scope {
                 .config
                 .as_ref()
                 .is_some_and(|s| s.port > 0 || !s.domain.is_empty()),
+            Self::Certificates => p
+                .config
+                .as_ref()
+                .and_then(|s| routes::Certificate::read(s, now))
+                .is_some_and(routes::Certificate::needs_review),
         }
     }
 }
@@ -42,12 +49,12 @@ pub(super) struct Filter {
 }
 
 impl Filter {
-    fn rows<'a>(&self, all: &'a [Project], text: &str) -> Vec<&'a Project> {
+    fn rows<'a>(&self, all: &'a [Project], text: &str, now: OffsetDateTime) -> Vec<&'a Project> {
         let query = text.trim().to_lowercase();
         let mut rows: Vec<_> = all
             .iter()
             .filter(|p| {
-                if !self.scope.accepts(p) {
+                if !self.scope.accepts(p, now) {
                     return false;
                 }
                 if query.is_empty() {
@@ -172,7 +179,10 @@ impl Dashboard {
                 if !field.composing()
                     && !e.is_held
                     && !field.text.trim().is_empty()
-                    && let [project] = p.filter.rows(list, &field.text).as_slice()
+                    && let [project] = p
+                        .filter
+                        .rows(list, &field.text, OffsetDateTime::now_utc())
+                        .as_slice()
                 {
                     p.select_row(project.name.clone());
                     w.focus(&self.focus, cx);
@@ -187,7 +197,9 @@ impl Dashboard {
     pub(super) fn project_list(&self, all: &[Project], cx: &Context<Self>) -> Div {
         let p = &self.projects;
         let query = &p.search.read(cx).text;
-        let rows = p.filter.rows(all, query);
+        // 30일과 만료 경계에 걸쳐도 개수와 행은 같은 시각 기준으로 표시한다.
+        let now = OffsetDateTime::now_utc();
+        let rows = p.filter.rows(all, query, now);
         let modified = p.filter != Filter::default() || !query.is_empty();
         let mut controls = row().gap(px(5.)).flex_wrap();
         for (i, (scope, title)) in [
@@ -195,17 +207,18 @@ impl Dashboard {
             (Scope::Attention, "확인 필요"),
             (Scope::Auto, "자동 배포"),
             (Scope::Routes, "도메인·포트"),
+            (Scope::Certificates, "인증서 점검"),
         ]
         .into_iter()
         .enumerate()
         {
-            let n = all.iter().filter(|item| scope.accepts(item)).count();
+            let n = all.iter().filter(|item| scope.accepts(item, now)).count();
             controls = controls.child(
                 button(("project-filter", i), title, p.filter.scope == scope)
                     .child(label(
                         n.to_string(),
                         12.,
-                        if scope == Scope::Attention && n > 0 {
+                        if matches!(scope, Scope::Attention | Scope::Certificates) && n > 0 {
                             ORANGE
                         } else {
                             MUTED
@@ -217,6 +230,16 @@ impl Dashboard {
                                 ToolLabel(
                                     "최근 작업 실패, 활성 버전 없음, 컨테이너 누락이나 상태 이상"
                                         .into(),
+                                )
+                            })
+                            .into()
+                        })
+                    })
+                    .when(scope == Scope::Certificates, |r| {
+                        r.tooltip(|_, cx| {
+                            cx.new(|_| {
+                                ToolLabel(
+                                    "30일 이내 만료, 이미 만료 또는 미확인인 HTTPS 인증서".into(),
                                 )
                             })
                             .into()
@@ -288,6 +311,8 @@ impl Dashboard {
                 "프로젝트 설정 기준  ·  서버 로컬 포트는 port:8080, 도메인은 domain:app.example.com으로 검색하세요.",
                 12., MUTED,
             ));
+        } else if p.filter.scope == Scope::Certificates {
+            list = list.child(label("마지막 조회 기준  ·  30일 이내 만료되거나 이미 만료된 인증서와 만료일을 확인하지 못한 항목입니다.", 12., MUTED));
         }
         if rows.is_empty() {
             return list.child(
@@ -296,6 +321,8 @@ impl Dashboard {
                         "현재 확인이 필요한 프로젝트가 없습니다."
                     } else if query.trim().is_empty() && p.filter.scope == Scope::Routes {
                         "직접 배포 설정에 도메인이나 서버 로컬 포트를 지정한 프로젝트가 없습니다."
+                    } else if query.trim().is_empty() && p.filter.scope == Scope::Certificates {
+                        "마지막으로 조회한 프로젝트에 점검 대상이 없습니다."
                     } else {
                         "조건에 맞는 프로젝트가 없습니다. 검색어나 필터를 변경하세요."
                     },
@@ -310,7 +337,7 @@ impl Dashboard {
             let route = project
                 .config
                 .as_ref()
-                .filter(|_| p.filter.scope == Scope::Routes);
+                .filter(|_| matches!(p.filter.scope, Scope::Routes | Scope::Certificates));
             let full_name = route.map_or_else(|| name.clone(), |s| routes::tooltip(&name, s));
             let source = || {
                 project.config.as_ref().map_or_else(
@@ -367,7 +394,7 @@ impl Dashboard {
                                     row()
                                         .gap(px(9.))
                                         .child(bold(name.clone(), 14.).min_w_0().truncate())
-                                        .when(Scope::Auto.accepts(project), |r| {
+                                        .when(Scope::Auto.accepts(project, now), |r| {
                                             r.child(label("자동", 11., CPU).flex_shrink_0())
                                         })
                                         .when_some(project.runtime, |r, state| {
@@ -375,7 +402,7 @@ impl Dashboard {
                                         }),
                                 )
                                 .child(if let Some(spec) = route {
-                                    routes::destination(spec)
+                                    routes::destination(spec, now)
                                 } else {
                                     label(
                                         source(),
@@ -432,21 +459,21 @@ mod tests {
             "2026-01-01 10:00 UTC",
             "실패",
         );
-        assert!(Scope::Attention.accepts(&p));
+        assert!(Scope::Attention.accepts(&p, OffsetDateTime::UNIX_EPOCH));
         p.history[0].status = "성공".into();
         for runtime in [None, Some(Runtime::Stopped), Some(Runtime::Running)] {
             p.runtime = runtime;
-            assert!(!Scope::Attention.accepts(&p));
+            assert!(!Scope::Attention.accepts(&p, OffsetDateTime::UNIX_EPOCH));
         }
         for runtime in [Runtime::Partial, Runtime::Conflict, Runtime::Missing] {
             p.runtime = Some(runtime);
-            assert!(Scope::Attention.accepts(&p));
+            assert!(Scope::Attention.accepts(&p, OffsetDateTime::UNIX_EPOCH));
         }
         p.runtime = None;
         p.history.clear();
         p.config = None;
-        assert!(Scope::Attention.accepts(&p));
-        assert!(!Scope::Auto.accepts(&p));
+        assert!(Scope::Attention.accepts(&p, OffsetDateTime::UNIX_EPOCH));
+        assert!(!Scope::Auto.accepts(&p, OffsetDateTime::UNIX_EPOCH));
     }
 
     #[test]
@@ -464,13 +491,32 @@ mod tests {
             scope: Scope::Auto,
             recent: false,
         };
-        assert_eq!(filter.rows(&all, " STORE   rEpo /ui  EXAMPLE ").len(), 1);
-        assert_eq!(filter.rows(&all, "   ").len(), 1);
+        assert_eq!(
+            filter
+                .rows(
+                    &all,
+                    " STORE   rEpo /ui  EXAMPLE ",
+                    OffsetDateTime::UNIX_EPOCH
+                )
+                .len(),
+            1
+        );
+        assert_eq!(
+            filter.rows(&all, "   ", OffsetDateTime::UNIX_EPOCH).len(),
+            1
+        );
         for word in ["secret", "private", "dbpass", "이전", "store-backup"] {
-            assert!(filter.rows(&all, word).is_empty());
+            assert!(
+                filter
+                    .rows(&all, word, OffsetDateTime::UNIX_EPOCH)
+                    .is_empty()
+            );
         }
         filter.scope = Scope::All;
-        assert_eq!(filter.rows(&all, "store").len(), 2);
+        assert_eq!(
+            filter.rows(&all, "store", OffsetDateTime::UNIX_EPOCH).len(),
+            2
+        );
     }
 
     #[test]
@@ -495,7 +541,7 @@ mod tests {
         };
         let names = |q: &str| {
             filter
-                .rows(&all, q)
+                .rows(&all, q, OffsetDateTime::UNIX_EPOCH)
                 .into_iter()
                 .map(|p| p.name.as_str())
                 .collect::<Vec<_>>()
@@ -549,7 +595,7 @@ mod tests {
                 scope: Scope::All,
                 recent,
             }
-            .rows(&all, "")
+            .rows(&all, "", OffsetDateTime::UNIX_EPOCH)
             .into_iter()
             .map(|p| p.name.as_str())
             .collect::<Vec<_>>()
