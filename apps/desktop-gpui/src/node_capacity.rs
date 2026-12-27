@@ -252,3 +252,69 @@ pub(super) fn estimates(caption: &'static str, list: &[Space], extra: u64) -> Di
     }
     rows
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn volume(total: u64, used: u64) -> Space {
+        Space {
+            name: "shared".into(),
+            total,
+            used,
+        }
+    }
+
+    #[test]
+    fn gib_input_rounds_up_to_bytes_without_overflow() {
+        assert_eq!(requested("  "), Ok(None));
+        assert_eq!(requested(".5"), Ok(Some(GIB / 2)));
+        assert_eq!(requested(" 10.125 "), Ok(Some(10 * GIB + GIB / 8)));
+        assert_eq!(requested("0.001"), Ok(Some(1_073_742)));
+        assert!(requested("17179869183.999").is_ok());
+        for v in [
+            "17179869184",
+            "99999999999999999999999",
+            "0",
+            "0.000",
+            ".",
+            "0.1001",
+            "2.1.1",
+            "-1",
+            "+2",
+            "1e6",
+            "３",
+            "NaN",
+            "5G",
+            "10,0",
+        ] {
+            assert!(requested(v).is_err(), "{v}");
+        }
+    }
+
+    #[test]
+    fn same_name_does_not_pool_free_space_and_one_byte_is_visible() {
+        let first = volume(20 * GIB, 10 * GIB);
+        let second = volume(40 * GIB, 38 * GIB);
+        assert_eq!(estimate(&first, 10 * GIB).1, "여유 없음");
+        assert_eq!(estimate(&second, 10 * GIB).1, "8.0 GiB 부족");
+        assert_eq!(
+            estimate(&first, 10 * GIB - 1),
+            (">99.9%".into(), "1 B 남음".into(), ORANGE)
+        );
+        assert_eq!(estimate(&first, 10 * GIB + 1).1, "1 B 부족");
+        assert_eq!(estimate(&volume(u64::MAX, 1), u64::MAX).1, "1 B 부족");
+    }
+
+    #[test]
+    fn warning_uses_exact_usage_before_display_rounding() {
+        let v = volume(100_000, 84_900);
+        assert_eq!(
+            estimate(&v, 99),
+            ("<85.0%".into(), "14.6 KiB 남음".into(), GREEN)
+        );
+        assert_eq!(estimate(&v, 100).2, ORANGE);
+        assert_eq!(percent(1, u64::MAX), "<0.1%");
+        assert_eq!(percent(0, u64::MAX), "0.0%");
+    }
+}
