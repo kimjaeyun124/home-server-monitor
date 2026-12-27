@@ -326,3 +326,72 @@ impl Trend {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_window_excludes_older_peak_and_prefers_the_latest_tie() {
+        let mut samples = VecDeque::from([99., 72., 80., 60., 80.]);
+        let data = Data::recent(&samples, 4).unwrap();
+        assert_eq!(data.min, 60.);
+        assert_eq!(data.mean, 73.);
+        assert_eq!(data.cursor(None), 3);
+        assert_eq!(data.cursor(Some(-0.2)), 0);
+        assert_eq!(data.cursor(Some(0.6)), 2);
+        assert_eq!(data.cursor(Some(1.2)), 3);
+        samples.push_back(67.);
+        assert_eq!(Data::recent(&samples, 4).unwrap().peak, 2);
+        assert_eq!(Data::recent(&samples, 60).unwrap().peak, 0);
+    }
+
+    #[test]
+    fn flat_lines_and_readings_over_one_hundred_fit_the_scale() {
+        for (low, high) in [
+            (0., 0.),
+            (50., 50.),
+            (99.1, 99.1),
+            (99., 106.4),
+            (12., 91.),
+            (-2.3, 1.5),
+        ] {
+            let graph = Data::recent(&VecDeque::from([low, high]), 12).unwrap();
+            assert!(graph.floor <= low && high <= graph.ceiling);
+            assert!(graph.ceiling - graph.floor >= 20.);
+            if low >= 0. {
+                assert!(graph.floor >= 0.);
+            }
+            if high <= 100. {
+                assert!(graph.ceiling <= 100.);
+            }
+        }
+    }
+
+    #[test]
+    fn ignores_missing_intervals_and_distinguishes_a_real_zero() {
+        assert!(Data::recent(&VecDeque::new(), 12).is_none());
+        assert!(Data::recent(&VecDeque::from([f32::NAN, 1.]), 12).is_none());
+        let data = Data::recent(&VecDeque::from([0.]), 60).unwrap();
+        assert_eq!(data.cursor(Some(1.)), 0);
+        assert_eq!(data.mean, 0.);
+        assert_eq!(data.min, 0.);
+    }
+
+    #[test]
+    fn top_cards_address_the_matching_series_and_clear_old_hover() {
+        let mut trend = Trend::default();
+        for (index, signal) in [Signal::Cpu, Signal::Temperature, Signal::Memory]
+            .into_iter()
+            .enumerate()
+        {
+            trend.hover = Some(0.8);
+            trend.choose(signal);
+            assert!(trend.signal == Some(signal));
+            assert_eq!(signal as usize, index);
+            assert!(trend.hover.is_none());
+        }
+        trend.choose(Signal::Memory);
+        assert!(trend.signal.is_none());
+    }
+}
