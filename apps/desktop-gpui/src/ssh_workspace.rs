@@ -86,6 +86,7 @@ impl DockerList {
 pub(super) struct Workspace {
     endpoint: ssh::Destination,
     focus: FocusHandle,
+    exit_review: Option<ExitReview>,
     items: Vec<Container>,
     filter: Option<String>,
     busy: bool,
@@ -98,6 +99,20 @@ pub(super) struct Workspace {
     collapsed: bool,
     tree: log_tree::Tree,
     docker: DockerList,
+}
+
+struct ExitReview {
+    return_to: FocusHandle,
+    summary: String,
+}
+
+fn exit_summary(shells: usize, logs: usize) -> Option<String> {
+    match (shells, logs) {
+        (0, 0) => None,
+        (0, n) => Some(format!("로그 {n}개")),
+        (n, 0) => Some(format!("셸 탭 {n}개")),
+        (n, m) => Some(format!("셸 탭 {n}개  ·  로그 {m}개")),
+    }
 }
 
 struct Exit;
@@ -188,6 +203,7 @@ impl Dashboard {
             let mut space = Workspace {
                 endpoint,
                 focus,
+                exit_review: None,
                 items: vec![],
                 filter,
                 busy: false,
@@ -293,6 +309,7 @@ impl Workspace {
         cx.notify();
     }
     fn select(&mut self, tab: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_exit();
         self.tree.picking = None;
         self.active = tab;
         if let Some(i) = tab {
@@ -393,6 +410,101 @@ impl Workspace {
         self.select(next, w, cx);
     }
 
+    pub(super) fn dismiss_exit(&mut self) {
+        self.exit_review = None;
+    }
+
+    fn request_exit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // Docker 목록이나 접힌 패널 뒤에 남은 연결도 전체 종료 시 함께 사라진다.
+        let Some(summary) = exit_summary(self.tabs.len(), self.logs.iter().flatten().count())
+        else {
+            cx.emit(Exit);
+            return;
+        };
+        self.exit_review = Some(ExitReview {
+            return_to: w
+                .focused(cx)
+                .filter(|_| self.focus.contains_focused(w, cx))
+                .unwrap_or_else(|| self.focus.clone()),
+            summary,
+        });
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn keep_open(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(review) = self.exit_review.take() {
+            w.focus(&review.return_to, cx);
+            cx.notify();
+        }
+    }
+
+    fn exit_panel(&self, review: &ExitReview, colors: &'static Palette, cx: &Context<Self>) -> Div {
+        let cancel = || cx.listener(|this, _: &ClickEvent, w, cx| this.keep_open(w, cx));
+        let close_all = row()
+            .id("ssh-confirm-exit")
+            .role(gpui::Role::Button)
+            .aria_label("모두 닫기")
+            .cursor_pointer()
+            .h(px(29.))
+            .rounded(px(6.))
+            .px(px(10.))
+            .bg(rgb(colors.button))
+            .hover(move |s| s.bg(rgb(colors.hover)))
+            .child(label("모두 닫기", 12., colors.danger))
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                if event.click_count() == 1 && this.exit_review.take().is_some() {
+                    cx.emit(Exit);
+                }
+            }));
+        let panel = col()
+            .occlude()
+            .w(px(414.))
+            .max_w(relative(0.92))
+            .rounded(px(13.))
+            .bg(rgb(colors.panel))
+            .border_1()
+            .border_color(rgb(colors.rule))
+            .p(px(18.))
+            .gap(px(12.))
+            .child(
+                row().gap(px(8.))
+                    .child(icon(TERM, colors.accent, 18.))
+                    .child(label("SSH 연결을 모두 닫을까요?", 16., colors.text).font_weight(FontWeight::SEMIBOLD)),
+            )
+            .child(
+                row().gap(px(10.)).h(px(36.)).rounded(px(7.)).px(px(10.)).bg(rgb(colors.bar))
+                    .child(label(self.endpoint.label(), 13., colors.text).min_w_0().truncate().flex_1())
+                    .child(label(review.summary.clone(), 13., colors.accent).flex_shrink_0()),
+            )
+            .child(label(
+                "보이지 않는 탭과 접어 둔 로그도 닫힙니다.\n입력 중인 내용과 이 창의 출력 기록이 사라집니다.",
+                13.,
+                colors.muted,
+            ))
+            .child(
+                row().justify_end().gap(px(8.))
+                    .child(action(colors, "ssh-keep", "계속 사용  Esc", true).on_click(cancel()))
+                    .child(close_all),
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgb(0x101726).alpha(0.42))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .id("ssh-dismiss-exit")
+                    .absolute()
+                    .inset_0()
+                    .on_click(cancel()),
+            )
+            .child(panel)
+    }
+
     fn ask_shell(&self, command: bool, cx: &mut Context<Self>) {
         if matches!(self.endpoint, ssh::Destination::Ubuntu)
             && !self.tree.open
@@ -404,6 +516,13 @@ impl Workspace {
 
     fn shortcuts(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        if self.exit_review.is_some() {
+            if k.key == "escape" {
+                self.keep_open(w, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         let m = k.modifiers;
         let showing_docker =
             self.active.is_none() && !self.tree.open && self.tree.picking.is_none();
@@ -1160,9 +1279,11 @@ impl Render for Workspace {
             })
             .child(
                 action(colors, "exit-ssh", "연결 닫기", false)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Exit))),
+                    .on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default())
+                    .on_click(cx.listener(|this, _, w, cx| this.request_exit(w, cx))),
             );
         col()
+            .relative()
             .size_full()
             .bg(rgb(colors.surface))
             .text_size(px(13.))
@@ -1170,6 +1291,10 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .key_context("SshWorkspace")
             .on_action(cx.listener(|this, _: &crate::Close, w, cx| {
+                if this.exit_review.is_some() {
+                    this.keep_open(w, cx);
+                    return;
+                }
                 if this.tree.picking.is_some() {
                     this.select(this.active, w, cx);
                     return;
@@ -1187,7 +1312,7 @@ impl Render for Workspace {
                 } else if let Some(i) = this.active {
                     this.close(i, w, cx);
                 } else {
-                    cx.emit(Exit);
+                    this.request_exit(w, cx);
                 }
             }))
             .on_key_down(cx.listener(Self::shortcuts))
@@ -1272,6 +1397,9 @@ impl Render for Workspace {
                         .when(split, |r| r.child(self.logs(colors, cx)))
                     }),
             )
+            .when_some(self.exit_review.as_ref(), |view, review| {
+                view.child(self.exit_panel(review, colors, cx))
+            })
     }
 }
 
