@@ -1199,6 +1199,74 @@ impl Render for TrayPanel {
 mod tests {
     use super::*;
 
+    fn guest(id: u32) -> Item {
+        serde_json::from_value(serde_json::json!({
+            "type":"qemu","node":"lab","vmid":id,"status":"running"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn menu_leaders_separate_cpu_and_memory_and_exclude_other_nodes_or_stopped_items() {
+        let mut a = guest(210);
+        a.cpu = Some(0.4);
+        a.mem = Some(900);
+        a.maxmem = Some(1000);
+        let mut b = guest(100);
+        b.guest.kind = "lxc".into();
+        b.cpu = Some(0.3);
+        b.mem = Some(1600);
+        b.maxmem = Some(10000);
+        let mut c = guest(301);
+        c.guest.node = "remote".into();
+        c.cpu = Some(1.);
+        c.mem = Some(4000);
+        let mut d = guest(205);
+        d.guest.status = "stopped".into();
+        d.cpu = Some(0.95);
+        d.mem = Some(3000);
+        let items = [a, b, c, d];
+        let best = leaders(&items, "lab");
+        assert_eq!((best.vm, best.lxc, best.running), (2, 1, 2));
+        assert_eq!(best.cpu.unwrap().0.vmid, 210);
+        assert_eq!(best.memory.unwrap().0.vmid, 100);
+    }
+
+    #[test]
+    fn menu_uses_lower_id_on_ties_and_shrinks_only_when_both_readings_are_missing() {
+        let mut items = [guest(280), guest(102)];
+        items[0].cpu = Some(f64::NAN);
+        items[1].cpu = Some(-1.);
+        let empty = leaders(&items, "lab");
+        assert!(empty.cpu.is_none() && empty.memory.is_none());
+        let short = empty.height();
+        items[0].mem = Some(0);
+        let normal = leaders(&items, "lab").height();
+        assert_eq!(normal - short, RANK_ROW);
+        items[1].mem = Some(0);
+        for item in &mut items {
+            item.cpu = Some(0.);
+        }
+        let tied = leaders(&items, "lab");
+        assert_eq!(tied.height(), normal);
+        assert_eq!(tied.memory.unwrap().0.vmid, 102);
+        assert_eq!(tied.cpu.unwrap().0.vmid, 102);
+    }
+
+    #[test]
+    fn system_disk_never_substitutes_another_mount_or_an_impossible_size() {
+        let space = |name: &str, used: u64, total: u64| Space {
+            name: name.into(),
+            used,
+            total,
+        };
+        assert!(root_disk(&[space("/boot", 1, 2)]).is_none());
+        assert!(root_disk(&[space("/", 0, 0)]).is_none());
+        assert!(root_disk(&[space("/", 2, 1)]).is_none());
+        let mounts = [space("/data", 1, 1), space("/", 0, 15)];
+        assert_eq!(root_disk(&mounts).unwrap().used, 0);
+    }
+
     fn tray_rect(x: f64, y: f64, width: u32, height: u32) -> Rect {
         let mut rect = Rect::default();
         rect.position.x = x;
