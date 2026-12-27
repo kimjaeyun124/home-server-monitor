@@ -145,3 +145,100 @@ impl Hints {
 pub(super) fn hint(view: Div, issue: &'static str) -> Div {
     view.child(label(issue, 12., ORANGE).w_full())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repository_requires_a_github_owner_and_one_repository() {
+        for valid in [
+            "https://github.com/lab/app-1",
+            "git@github.com:owner/app.v3.git",
+            "https://github.com/abc/.github",
+        ] {
+            assert!(github(valid));
+        }
+        for invalid in [
+            "",
+            "https://github.com/lab",
+            "https://github.com//app",
+            "git@github.com:lab/",
+            "https://github.com/lab/../app",
+            "https://github.com/lab/app/tree/dev",
+            "https://github.com/lab/app?ref=a",
+            "https://github.com.example.com/lab/app",
+            "https://u@github.com/lab/app",
+        ] {
+            assert!(!github(invalid));
+        }
+    }
+    #[test]
+    fn validates_git_paths_and_counts_unicode_characters() {
+        for branch in ["release/한글-2.0", "_staging", "main"] {
+            assert!(branch_or_file(branch, true));
+        }
+        for branch in ["", ".dev", "-b", "main test", "dev..v2", "dev:next"] {
+            assert!(!branch_or_file(branch, true));
+        }
+        assert!(branch_or_file(&"가".repeat(200), true));
+        assert!(!branch_or_file(&"가".repeat(201), true));
+        assert!(branch_or_file(&"가".repeat(241), false));
+        assert!(!branch_or_file(&"가".repeat(242), false));
+        assert!(branch_or_file("./.github/build/app..yaml", false));
+        for path in [
+            "",
+            "../Dockerfile",
+            "a/../app",
+            "a/..",
+            "/Dockerfile",
+            "dir a/Dockerfile",
+        ] {
+            assert!(!branch_or_file(path, false));
+        }
+    }
+    #[test]
+    fn deployment_requires_hostname_without_scheme_path_port_or_service_label() {
+        assert!(domain("App.Example.COM"));
+        assert!(domain(&format!("{}.net", "a".repeat(63))));
+        assert!(!domain(&format!("{}.net", "a".repeat(64))));
+        for input in [
+            "https://example.com",
+            "app:8080",
+            "app.test/a",
+            "app-test",
+            "a_.net",
+            "a-.net",
+            "a.1",
+            "a.2b",
+            "a.n",
+            "127.0.0.1",
+            "api..test",
+            "app.test.",
+        ] {
+            assert!(!domain(input));
+        }
+    }
+    #[test]
+    fn environment_names_are_case_sensitive_unique_and_do_not_leak_into_errors() {
+        let max = "X".repeat(128);
+        let mut names = BTreeSet::new();
+        for key in ["APP", "app", "_A2", "docker_url", "DOCKER", max.as_str()] {
+            assert!(variable(key, &mut names).is_none());
+        }
+        for key in [
+            "APP",
+            "DOCKER_HOST",
+            "COMPOSE_PROJECT_NAME",
+            "BUILDKIT_PROGRESS",
+            "2APP",
+            "A-B",
+            "한글",
+        ] {
+            let msg = variable(key, &mut names).unwrap();
+            assert!(!msg.contains(key));
+        }
+        assert!(variable("", &mut names).is_some());
+        assert!(variable(&"X".repeat(129), &mut names).is_some());
+    }
+}
