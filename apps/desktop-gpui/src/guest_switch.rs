@@ -364,6 +364,43 @@ mod tests {
     }
 
     #[test]
+    fn changing_vm_address_requires_the_same_session_guest_and_endpoint() {
+        let active = Arc::new(());
+        let other = Arc::new(());
+        let route = GuestRoute {
+            client: std::sync::Weak::new(),
+            guest: item(701).guest,
+            vm: Some(Vm::parse("user@192.0.2.1").unwrap()),
+            session: Arc::downgrade(&active),
+        };
+        let change = VmChange {
+            session: route.session.clone(),
+            guest: route.guest.clone(),
+            address: "user@192.0.2.1:22".into(),
+            warnings: vec![],
+        };
+        assert!(change.matches(Some(&route)));
+        assert!(!change.matches(None));
+        for changed in [
+            GuestRoute {
+                session: Arc::downgrade(&other),
+                ..route.clone()
+            },
+            GuestRoute {
+                guest: item(702).guest,
+                ..route.clone()
+            },
+            GuestRoute {
+                vm: Some(Vm::parse("user@192.0.2.1:2222").unwrap()),
+                ..route.clone()
+            },
+            GuestRoute { vm: None, ..route },
+        ] {
+            assert!(!change.matches(Some(&changed)));
+        }
+    }
+
+    #[test]
     fn usage_change_is_safe_but_reusing_a_guest_number_cancels_the_review() {
         let session = Arc::new(());
         let mut pending = review(&session);
