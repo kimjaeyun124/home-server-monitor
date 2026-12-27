@@ -92,7 +92,7 @@ impl State {
             self.images = false;
         }
         if let (Some(branches), Some(edit)) = (result.branches, &mut self.edit) {
-            edit.branches = branches;
+            edit.offer_branches(branches, cx);
         }
         self.scroll.set_offset(Default::default());
     }
@@ -309,7 +309,7 @@ impl Dashboard {
             area = area.child(label(p.error.clone(), 13., ORANGE));
         }
         if let Some(form) = &p.edit {
-            return area.child(self.render_editor(form, cx));
+            return area.child(self.render_editor(form, w, cx));
         }
         if let Some(log) = &p.log {
             return area.child(log.view(p, w, cx));

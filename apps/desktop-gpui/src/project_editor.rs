@@ -1,5 +1,7 @@
 use super::*;
 use gpui::App;
+#[path = "project_branches.rs"]
+mod branches;
 
 struct Variable {
     key: Entity<Input>,
@@ -31,7 +33,7 @@ pub(super) struct Editor {
     kind: Kind,
     source: Entity<Input>,
     branch: Entity<Input>,
-    pub(super) branches: Vec<String>,
+    picker: Option<branches::Picker>,
     branch_source: String,
     file: Entity<Input>,
     port: Entity<Input>,
@@ -79,7 +81,7 @@ impl Editor {
                 false,
             ),
             branch: Input::new(cx, "main", &spec.branch, false),
-            branches: vec![],
+            picker: None,
             branch_source: String::new(),
             file: Input::new(cx, "저장소의 상대 경로", &spec.file, false),
             internal: Input::new(cx, "80", &spec.internal.to_string(), false),
@@ -199,7 +201,10 @@ impl Dashboard {
             cx.notify();
         }
     }
-    pub(super) fn render_editor(&self, e: &Editor, cx: &Context<Self>) -> Div {
+    pub(super) fn render_editor(&self, e: &Editor, w: &Window, cx: &Context<Self>) -> Div {
+        if let Some(picker) = e.branch_picker(cx) {
+            return picker.view(e, w, cx);
+        }
         let mut form =
             card()
                 .p(px(16.))
@@ -246,7 +251,7 @@ impl Dashboard {
                                                     "",
                                                     false,
                                                 );
-                                                editor.branches.clear();
+                                                editor.picker = None;
                                             }
                                             editor.kind = kind;
                                             editor.file = Input::new(
@@ -282,40 +287,13 @@ impl Dashboard {
                                 if let Some(edit) = this.projects.edit.as_mut() {
                                     let source = text(&edit.source, cx);
                                     edit.branch_source = source.clone();
-                                    edit.branches.clear();
+                                    edit.picker = None;
                                     this.project_request(Request::Branches { source }, cx);
                                 }
                             }),
                         ))
                         .child(field("파일 경로", &e.file)),
                 );
-            if !e.branches.is_empty() && e.branch_source == text(&e.source, cx) {
-                form = form.child(
-                    col()
-                        .id("available-branches")
-                        .max_h(px(135.))
-                        .overflow_y_scroll()
-                        .children(e.branches.iter().enumerate().map(|(i, branch)| {
-                            let b = branch.clone();
-                            row()
-                                .id(("branch", i))
-                                .cursor_pointer()
-                                .gap(px(7.))
-                                .px(px(8.))
-                                .h(px(28.))
-                                .flex_shrink_0()
-                                .hover(|r| r.bg(rgb(BLUE_BG)))
-                                .child(label(b.clone(), 12., CPU).truncate())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.edit_project(cx, |edit, cx| {
-                                        edit.branch
-                                            .update(cx, |field, cx| field.set(b.clone(), cx));
-                                        edit.branches.clear();
-                                    })
-                                }))
-                        })),
-                );
-            }
             form = form.child(
                 row()
                     .gap(px(7.))
