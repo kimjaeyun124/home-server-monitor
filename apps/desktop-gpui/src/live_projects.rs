@@ -665,7 +665,14 @@ impl Dashboard {
         {
             let previous = project.and_then(|p| p.config.as_ref());
             match project_review::baseline(previous, generation) {
-                Ok(previous) => view = view.child(project_review::publish(previous, spec)),
+                Ok(previous) => {
+                    if let Some(list) = &self.projects.list
+                        && let Some(warning) = project_review::overlaps(list, name, spec, cx)
+                    {
+                        view = view.child(warning);
+                    }
+                    view = view.child(project_review::publish(previous, spec));
+                }
                 Err(message) => {
                     can_confirm = false;
                     view = view.child(label(message, 13., ORANGE));
