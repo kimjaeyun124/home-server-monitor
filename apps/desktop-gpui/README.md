@@ -494,6 +494,8 @@ cargo test --locked --release
 cargo clippy --locked --release --all-targets -- -D warnings
 ```
 
+Cloudflare Tunnel의 모의 검사는 루프백에서 요청 헤더와 JSON 본문이 분할되어 도착하는 경우도 포함해야 합니다.
+
 ## Proxmox 기본 서버 검증 범위
 
 게스트별 Dokploy 연결은 모의 API로 프로젝트·환경과 배포 이력을 대조하고, 대상 변경·접근 거부·응답 단절 시 서비스 작업을 다시 보내지 않는지 확인한다. 실제 서비스는 재배포하거나 중지하지 않는다.
