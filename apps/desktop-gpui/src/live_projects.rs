@@ -7,6 +7,9 @@ mod editor;
 use editor::Editor;
 #[path = "project_list.rs"]
 mod project_list;
+#[path = "project_log.rs"]
+mod project_log;
+use project_log::{HistoryLink, Viewer};
 
 pub(super) struct State {
     search: Entity<Input>,
@@ -21,7 +24,7 @@ pub(super) struct State {
     busy: bool,
     error: String,
     message: String,
-    log: String,
+    log: Option<Viewer>,
     pub(super) scroll: gpui::ScrollHandle,
 }
 
@@ -46,7 +49,7 @@ impl State {
             busy: false,
             error: String::new(),
             message: String::new(),
-            log: String::new(),
+            log: None,
             scroll: gpui::ScrollHandle::new(),
         }
     }
@@ -58,15 +61,21 @@ impl State {
     fn reset_info(&mut self) {
         self.error.clear();
         self.message.clear();
-        self.log.clear();
+        self.log = None;
         self.pending = None;
         self.scroll.set_offset(Default::default());
     }
 
-    fn show(&mut self, result: Response) {
+    fn show(
+        &mut self,
+        result: Response,
+        history: Option<HistoryLink>,
+        cx: &mut Context<Dashboard>,
+    ) {
         self.error = result.error;
         self.message = result.message;
-        self.log = result.log;
+        self.log = (!result.log.is_empty() || (history.is_some() && self.error.is_empty()))
+            .then(|| Viewer::new(&result.log, history, cx));
         if let Some(list) = result.projects {
             self.selected = self
                 .selected
@@ -126,6 +135,7 @@ impl Dashboard {
         if self.projects.busy || self.page != Page::Deployments {
             return;
         }
+        let history = self.projects.history_link(&req);
         self.projects.reset_info();
         let model = self.monitor.read(cx);
         let change = req.change().map(|(name, _)| name.to_owned());
@@ -218,7 +228,7 @@ impl Dashboard {
                     this.projects.error = "연결이 변경됐습니다. 프로젝트를 다시 불러오세요.".into();
                 } else {
                     match reply {
-                        Ok(report) => this.projects.show(report),
+                        Ok(report) => this.projects.show(report, history, cx),
                         Err(reason) => this.projects.error = reason.into(),
                     }
                 }
@@ -273,7 +283,12 @@ impl Dashboard {
         cx.notify();
     }
 
-    pub(super) fn live_projects(&self, s: Option<&Snapshot>, cx: &Context<Self>) -> Div {
+    pub(super) fn live_projects(
+        &self,
+        s: Option<&Snapshot>,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let p = &self.projects;
         let mut area = col().w_full().gap(px(12.)).flex_shrink_0();
         if p.busy {
@@ -289,6 +304,9 @@ impl Dashboard {
         }
         if let Some(form) = &p.edit {
             return area.child(self.render_editor(form, cx));
+        }
+        if let Some(log) = &p.log {
+            return area.child(log.view(p, w, cx));
         }
         let mut bar = row().gap(px(7.)).flex_wrap();
         if s.is_some() {
@@ -349,37 +367,6 @@ impl Dashboard {
                     INK
                 },
             ));
-        }
-        if !p.log.is_empty() {
-            area = area.child(
-                card()
-                    .p(px(14.))
-                    .gap(px(9.))
-                    .child(
-                        row().child(bold("빌드 및 실행 로그", 14.)).child(
-                            control("dismiss-log", "닫기", false)
-                                .ml_auto()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.projects.log.clear();
-                                    cx.notify();
-                                })),
-                        ),
-                    )
-                    .child(
-                        col()
-                            .id("build-log")
-                            .max_h(px(290.))
-                            .overflow_y_scroll()
-                            .p(px(12.))
-                            .rounded(px(7.))
-                            .bg(rgb(0xf4f6fa))
-                            .child(
-                                label(p.log.clone(), 12., INK)
-                                    .font_family("Menlo")
-                                    .line_height(px(19.)),
-                            ),
-                    ),
-            );
         }
         if p.images
             && let Some(s) = s

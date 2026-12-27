@@ -784,7 +784,7 @@ impl Dashboard {
                     body.child(self.guest_access(m, item, cx))
                 } else if self.page == Page::Deployments {
                     if self.pve.route(m).is_some() {
-                        body.child(self.guest_deployments(&item.guest, cx))
+                        body.child(self.guest_deployments(&item.guest, w, cx))
                     } else {
                         body.child(self.guest_access(m, item, cx))
                     }

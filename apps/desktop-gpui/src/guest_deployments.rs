@@ -153,7 +153,7 @@ impl Dashboard {
         .detach();
     }
 
-    pub(super) fn guest_deployments(&self, guest: &Guest, cx: &Context<Self>) -> Div {
+    pub(super) fn guest_deployments(&self, guest: &Guest, w: &Window, cx: &Context<Self>) -> Div {
         let p = &self.delivery;
         let tabs = row()
             .gap(px(6.))
@@ -193,7 +193,7 @@ impl Dashboard {
             .flex_shrink_0()
             .child(tabs)
             .child(match p.tab {
-                Tab::Projects => self.live_projects(None, cx),
+                Tab::Projects => self.live_projects(None, w, cx),
                 Tab::Runtime => self.runtime_catalog(cx),
                 Tab::Dokploy => self.dokploy_page(guest, cx),
             })

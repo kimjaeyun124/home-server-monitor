@@ -227,7 +227,7 @@ impl Dashboard {
             } else if let Some(s) = &live.latest {
                 body = match self.page {
                     Page::Docker => body.child(self.live_docker(s, narrow, cx)),
-                    Page::Deployments => body.child(self.live_projects(Some(s), cx)),
+                    Page::Deployments => body.child(self.live_projects(Some(s), window, cx)),
                     Page::Storage => body
                         .child(live_storage(s, m.disk_alert))
                         .child(self.storage_files(cx)),
