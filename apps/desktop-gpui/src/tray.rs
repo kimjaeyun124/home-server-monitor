@@ -427,6 +427,9 @@ mod tests {
 
     #[test]
     fn node_title_keeps_low_cpu_visible_and_distinguishes_absent_readings() {
+        let node_title = |host: &str, status: &str, metrics| {
+            format_node_title(NodeBar::default(), host, status, metrics, None, (0, 0))
+        };
         let readings = Some([Some(0.6), Some(54.6), Some(7.3)]);
         assert_eq!(
             node_title("pve", "연결됨", readings),
@@ -439,6 +442,55 @@ mod tests {
         for state in ["일시 정지", "연결 실패", "측정 중", "SSH 조회 실패"] {
             assert_eq!(node_title("pve", state, None), format!("pve · {state}"));
         }
+    }
+
+    #[test]
+    fn selected_indicators_distinguish_missing_traffic_and_stopped_guests() {
+        let mut bar = NodeBar {
+            visible: [false, false, false, true, true, true],
+            short_host: true,
+            show_names: true,
+        };
+        let title = |options, network| {
+            format_node_title(
+                options,
+                "pve.lab.invalid",
+                "연결됨",
+                Some([None; 3]),
+                network,
+                (0, 7),
+            )
+        };
+        assert_eq!(title(bar, None), "pve · 수신 ↓— · 송신 ↑— · 게스트 0/7");
+        assert_eq!(
+            title(bar, Some([0., 2_100_000.])),
+            "pve · 수신 ↓0 B/s · 송신 ↑2.1 MB/s · 게스트 0/7"
+        );
+        bar.show_names = false;
+        assert_eq!(
+            title(bar, Some([1_500., 1e9])),
+            "pve · ↓1.5 KB/s · ↑1.0 GB/s · 0/7"
+        );
+        bar.visible.fill(false);
+        assert_eq!(title(bar, None), "pve");
+        assert_eq!(
+            format_node_title(bar, "pve.lab.invalid", "측정 중", None, None, (0, 0)),
+            "pve · 측정 중"
+        );
+    }
+
+    #[test]
+    fn short_host_preserves_addresses_and_ubuntu_selections() {
+        for name in ["pve", "192.0.2.14", "::1", "[::ffff:192.0.2.14]"] {
+            assert_eq!(short_node_name(name), name);
+        }
+        let mut m = Monitor::demo();
+        let original = (m.indicators, m.show_names);
+        m.node_bar.visible.fill(false);
+        m.node_bar.show_names = true;
+        m.paused = true;
+        assert_eq!(node_title(&m), "Proxmox · 일시 정지");
+        assert_eq!((m.indicators, m.show_names), original);
     }
 
     #[test]
