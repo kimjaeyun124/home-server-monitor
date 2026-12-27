@@ -47,6 +47,7 @@ pub(super) struct Panel {
     compare: Option<guest_compare::Comparison>,
     selected: Option<Selection>,
     switch: Option<guest_switch::Review>,
+    vm_change: Option<guest_switch::VmChange>,
     pending: Option<(Arc<Client>, Guest, Power)>,
     forget: bool,
 }
@@ -84,6 +85,7 @@ impl Panel {
             compare: None,
             selected: None,
             switch: None,
+            vm_change: None,
             pending: None,
             forget: false,
         }
@@ -109,6 +111,13 @@ impl Panel {
     // 끊긴 뒤 같은 ID와 상태가 돌아와도 이전 확인을 되살리지 않는다.
     pub fn check_pending(&mut self, m: &Monitor) {
         self.check_switch(m);
+        if self
+            .vm_change
+            .as_ref()
+            .is_some_and(|change| !change.matches(self.route(m).as_ref()))
+        {
+            self.vm_change = None;
+        }
         if self.compare.as_ref().is_some_and(|c| !c.same_server(m)) {
             self.compare = None;
         }
@@ -135,6 +144,7 @@ impl Panel {
     pub fn dismiss(&mut self, cx: &mut gpui::App) {
         self.list.cursor = None;
         self.dismiss_switch();
+        self.vm_change = None;
         self.pending = None;
         self.compare = None;
         self.cancel_snapshot();
@@ -1067,6 +1077,14 @@ impl Dashboard {
             .text_size(px(13.))
             .text_color(rgb(INK))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                if this.pve.vm_change.is_some() {
+                    if e.keystroke.key == "escape" {
+                        this.pve.vm_change = None;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.form.is_some() {
                     this.handle_key(e, w, cx);
                     return;
@@ -1190,5 +1208,8 @@ impl Dashboard {
             .when(!narrow, |r| r.child(self.sidebar(colors, cx)))
             .child(content.child(body))
             .when_some(self.form.as_ref(), |r, d| r.child(self.dialog(d, cx)))
+            .when_some(self.pve.vm_change.as_ref(), |r, change| {
+                r.child(change.view(cx))
+            })
     }
 }

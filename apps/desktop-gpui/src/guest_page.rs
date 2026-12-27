@@ -295,13 +295,10 @@ impl Dashboard {
                         .child(
                             button("vm-unbind", "SSH 대상 변경", false)
                                 .ml_auto()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(s) = &mut this.pve.selected {
-                                        s.vm = None;
-                                        s.session = Arc::new(())
+                                .on_click(cx.listener(|this, event: &ClickEvent, w, cx| {
+                                    if event.click_count() == 1 {
+                                        this.review_vm_change(w, cx);
                                     }
-                                    this.reset_inside(cx);
-                                    cx.notify()
                                 })),
                         ),
                 );
