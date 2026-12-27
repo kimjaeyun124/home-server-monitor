@@ -53,6 +53,7 @@ pub(super) struct Editor {
     yaml: Option<String>,
     stored_yaml: bool,
     discard: Option<discard::Review>,
+    reveal_focus: std::cell::Cell<bool>,
 }
 
 fn default_file(kind: Kind) -> &'static str {
@@ -130,7 +131,46 @@ impl Editor {
             yaml: None,
             stored_yaml: spec.kind == Kind::Yaml,
             discard: None,
+            reveal_focus: Default::default(),
         }
+    }
+
+    pub(super) fn tab(&self, reverse: bool, w: &mut Window, cx: &mut Context<Dashboard>) -> bool {
+        if self.discard.is_some() || self.branch_picker(cx).is_some() {
+            return true;
+        }
+        let mut fields = Vec::new();
+        if !self.existing {
+            fields.push(&self.name);
+        }
+        if self.kind != Kind::Yaml {
+            fields.push(&self.source);
+        }
+        if self.kind.repository() {
+            fields.extend([&self.branch, &self.file]);
+        }
+        if !self.kind.compose() {
+            fields.push(&self.internal);
+        }
+        fields.extend([&self.port, &self.domain]);
+        for var in &self.variables {
+            if !var.saved {
+                fields.push(&var.key);
+            }
+            fields.push(&var.value);
+        }
+        let current = fields.iter().position(|f| f.read(cx).focus.is_focused(w));
+        if current.is_some_and(|i| fields[i].read(cx).composing()) {
+            // 입력기로 Tab이 전달되면 조합 범위가 제어 문자로 대체될 수 있다.
+            return true;
+        }
+        let Some(next) = next_field(current, fields.len(), reverse) else {
+            return false;
+        };
+        self.reveal_focus.set(true);
+        w.focus(&fields[next].read(cx).focus.clone(), cx);
+        cx.notify();
+        true
     }
 
     fn request(&self, cx: &App) -> Result<Request, &'static str> {
@@ -213,13 +253,32 @@ impl Editor {
     }
 }
 
-fn field(title: &'static str, input: &Entity<Input>) -> Div {
-    col()
-        .gap(px(5.))
-        .min_w_0()
-        .flex_1()
-        .child(label(title, 12., MUTED))
-        .child(input.clone())
+fn next_field(current: Option<usize>, len: usize, reverse: bool) -> Option<usize> {
+    let last = len.checked_sub(1)?;
+    Some(match (reverse, current) {
+        (true, Some(i)) if i > 0 => i - 1,
+        (true, _) => last,
+        (false, Some(i)) if i < last => i + 1,
+        (false, _) => 0,
+    })
+}
+
+// 화면 안에 있는 입력 칸은 제자리에 둔다. 화면을 벗어날 때만 제목까지 드러낸다.
+fn show_field(scroll: gpui::ScrollHandle) -> impl IntoElement {
+    gpui::canvas(
+        move |bounds, w, _| {
+            let view = scroll.bounds();
+            let shift = (view.top() + px(8.) - bounds.top()).max(px(0.))
+                + (view.bottom() - px(8.) - bounds.bottom()).min(px(0.));
+            if shift != px(0.) {
+                scroll.set_offset(scroll.offset() + gpui::point(px(0.), shift));
+                w.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 impl Dashboard {
@@ -295,6 +354,19 @@ impl Dashboard {
         let target = gpui::ScrollAnchor::for_handle(self.projects.scroll.clone());
         let anchor =
             |field: &Entity<Input>| (hints.first.as_ref() == Some(field)).then(|| target.clone());
+        let reveal = e.reveal_focus.take();
+        let focused = |field: &Entity<Input>| reveal && field.read(cx).focus.is_focused(w);
+        let field = |title: &'static str, input: &Entity<Input>| {
+            col()
+                .gap(px(5.))
+                .min_w_0()
+                .flex_1()
+                .child(label(title, 12., MUTED))
+                .child(input.clone())
+                .when(focused(input), |r| {
+                    r.relative().child(show_field(self.projects.scroll.clone()))
+                })
+        };
         // 변경 확인을 취소하면 마지막으로 편집하던 입력 칸에 돌아가야 한다.
         let keep_focus =
             |_: &gpui::MouseDownEvent, w: &mut Window, _: &mut App| w.prevent_default();
@@ -460,8 +532,13 @@ impl Dashboard {
                 }))))
             .child(row().gap(px(6.)).child(bold("환경 변수",14.))
                 .child(label(if e.kind.compose(){"Compose 치환용"}else{"실행 시 주입"},12.,MUTED))
-                .child(control("add-var","＋ 변수",false).ml_auto().on_click(cx.listener(|this,_,_,cx|{
-                    this.edit_project(cx,|edit,cx| edit.variables.push(Variable::new("",cx)));
+                .child(control("add-var","＋ 변수",false).ml_auto().on_click(cx.listener(|this,_,w,cx|{
+                    this.edit_project(cx,|edit,cx| {
+                        let variable=Variable::new("",cx);
+                        w.focus(&variable.key.read(cx).focus.clone(),cx);
+                        edit.variables.push(variable);
+                        edit.reveal_focus.set(true);
+                    });
                 }))));
         for (i, v) in e.variables.iter().enumerate() {
             let key = if v.saved {
@@ -474,6 +551,9 @@ impl Dashboard {
                     row()
                         .id(("variable-check", i))
                         .anchor_scroll(anchor(&v.key))
+                        .when(focused(&v.key) || focused(&v.value), |r| {
+                            r.relative().child(show_field(self.projects.scroll.clone()))
+                        })
                         .gap(px(7.))
                         .child(key.flex_1().min_w_0())
                         .child(div().flex_1().min_w_0().child(v.value.clone()))
