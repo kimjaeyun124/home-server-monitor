@@ -108,6 +108,18 @@ impl Dashboard {
             }
             return;
         }
+        if self.page == Page::Deployments
+            && self
+                .monitor
+                .read(cx)
+                .live
+                .as_ref()
+                .is_some_and(|l| l.latest.is_some())
+            && self.project_key(e, w, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" {
             self.live_selected = None;
             self.pending_action = None;

@@ -821,6 +821,14 @@ impl Dashboard {
                     this.handle_key(e, w, cx);
                     return;
                 }
+                if this.page == Page::Deployments
+                    && this.delivery.native()
+                    && this.pve.route(this.monitor.read(cx)).is_some()
+                    && this.project_key(e, w, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.page == Page::Docker
                     && this.pve.route(this.monitor.read(cx)).is_some()
                     && this.guest_tools.search_key(e, w, cx)
