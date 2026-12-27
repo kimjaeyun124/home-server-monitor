@@ -92,3 +92,95 @@ impl Filter {
         result
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn container(name: &str, state: &str) -> Container {
+        Container {
+            name: name.into(),
+            state: state.into(),
+            image: "example/db:16".into(),
+            created: String::new(),
+        }
+    }
+
+    fn service(id: &str, replicas: &str) -> Service {
+        Service {
+            id: id.into(),
+            replicas: replicas.into(),
+            name: "preview-web".into(),
+            image: "example/web".into(),
+        }
+    }
+
+    #[test]
+    fn shortages_require_explicit_comparable_replica_counts() {
+        assert!(shortfall("0/3"));
+        assert!(shortfall(" 1 / 2 "));
+        for value in [
+            "0/0",
+            "1/1",
+            "3/2",
+            "-1/1",
+            "?/2",
+            "1/5 (2/5 completed)",
+            "1/3/4",
+            "1/99999999999999999999999",
+        ] {
+            assert!(!shortfall(value), "{value}");
+        }
+    }
+
+    #[test]
+    fn compose_search_returns_only_matching_rows_and_counts_after_scope_and_query() {
+        let mut data = Catalog::default();
+        data.compose.insert(
+            "preview".into(),
+            vec![container("one", "running"), container("two", "restarting")],
+        );
+        data.local.push(container("preview-db", "exited"));
+        data.services.push(service("known", "0/1"));
+        let mut f = Filter {
+            scope: Scope::Compose,
+            ..Default::default()
+        };
+        let rows = f.select(&data, " Preview DB two ");
+        assert_eq!((rows.count, rows.attention), (1, 1));
+        assert_eq!(rows.compose["preview"][0].name, "two");
+        f.attention = true;
+        assert_eq!(f.select(&data, "").count, 1);
+        f.scope = Scope::All;
+        assert_eq!(f.select(&data, "preview").count, 3);
+        assert_eq!(f.select(&data, "known").services[0].1.id, "known");
+    }
+
+    #[test]
+    fn a_page_can_end_mid_group_without_hiding_or_duplicating_subsequent_services() {
+        let mut data = Catalog::default();
+        data.compose.insert(
+            "app".into(),
+            (0..=PAGE)
+                .map(|i| container(&format!("c{i}"), "running"))
+                .collect(),
+        );
+        data.services = vec![service("alpha", "2/2"), service("beta", "1/2")];
+        data.local.push(container("last", "dead"));
+        let mut f = Filter::default();
+        let first = f.select(&data, "");
+        assert_eq!((first.count, first.attention), (PAGE + 4, 2));
+        assert_eq!(first.compose["app"].len(), PAGE);
+        assert!(first.services.is_empty() && first.local.is_empty());
+        f.page = 1;
+        let rest = f.select(&data, "");
+        assert_eq!(rest.compose["app"][0].name, format!("c{PAGE}"));
+        assert_eq!(rest.services[1].1.id, "beta");
+        assert_eq!(rest.local[0].name, "last");
+        f.page = 0;
+        f.attention = true;
+        let attention = f.select(&data, "");
+        assert_eq!(attention.services[0].0, 1);
+        assert_eq!(attention.services[0].1.id, "beta");
+    }
+}
