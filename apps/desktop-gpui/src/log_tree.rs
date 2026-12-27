@@ -118,6 +118,7 @@ impl Filter {
 pub(super) struct Tree {
     pub(super) open: bool,
     pub(super) slot: usize,
+    pub(super) incoming: Option<Container>,
     // 셸 옆의 선택기는 기존 두 로그와 분할 배치를 바꾸지 않고 대상을 고른다.
     pub(super) picking: Option<usize>,
     search: Entity<Input>,
@@ -139,6 +140,7 @@ impl Tree {
         Self {
             open: false,
             slot: 0,
+            incoming: None,
             picking: None,
             search,
             filter: Filter::default(),
@@ -173,7 +175,146 @@ fn service_icon(c: &Container, colors: &Palette) -> Svg {
     icon(shape, color, 16.)
 }
 
+// 화면 밖에서 온 요청에는 교체 위치가 없다. 일치하는 전체 ID를 빈 자리보다 먼저 찾는다.
+fn external_slot(ids: [Option<&str>; 2], requested: &str) -> Option<usize> {
+    ids.iter()
+        .position(|&id| id == Some(requested))
+        .or_else(|| ids.iter().position(Option::is_none))
+}
+
 impl Workspace {
+    pub(super) fn open_external_log(
+        &mut self,
+        target: Container,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ids = self.logs.each_ref().map(|pane| {
+            pane.as_ref().and_then(|p| match &p.read(cx).target {
+                Target::Logs(current) => Some(current.identifier()),
+                _ => None,
+            })
+        });
+        if let Some(slot) = external_slot(ids, target.identifier()) {
+            self.watch(target, slot, cx);
+            self.show_tree(slot, w, cx);
+        } else {
+            self.show_tree(self.tree.slot, w, cx);
+            self.tree.incoming = Some(target);
+        }
+    }
+
+    fn log_replacement(
+        &self,
+        target: &Container,
+        colors: &'static Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        let identity = |c: &Container| {
+            let name: SharedString = c.name.clone().into();
+            row()
+                .gap(px(7.))
+                .child(service_icon(c, colors).flex_shrink_0())
+                .child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(3.))
+                        .child(label(name, 13., colors.text).truncate())
+                        .child(label(
+                            format!("{}  ·  {}", &c.identifier()[..12], c.label()),
+                            11.,
+                            colors.muted,
+                        )),
+                )
+        };
+        let mut list = col()
+            .id("log-replacement")
+            .overflow_y_scroll()
+            .p(px(12.))
+            .gap(px(10.))
+            .h_full()
+            .child(
+                row()
+                    .justify_between()
+                    .child(label("새 로그", 14., colors.text).font_weight(FontWeight::SEMIBOLD))
+                    .child(
+                        action(colors, "keep-log-pair", "취소  Esc", false)
+                            .on_click(cx.listener(|this, _, w, cx| this.select(None, w, cx))),
+                    ),
+            )
+            .child(
+                col()
+                    .id("incoming-log")
+                    .tooltip({
+                        let name: SharedString = target.name.clone().into();
+                        move |_, cx| cx.new(|_| ToolLabel(name.clone())).into()
+                    })
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .bg(rgb(colors.tint))
+                    .child(identity(target)),
+            )
+            .child(
+                label("어느 로그를 교체할까요?", 13., colors.text)
+                    .mt(px(6.))
+                    .font_weight(FontWeight::SEMIBOLD),
+            );
+        for (slot, pane) in self.logs.iter().enumerate() {
+            let Some(pane) = pane else { continue };
+            let Target::Logs(old) = &pane.read(cx).target else {
+                continue;
+            };
+            let title = if slot == 0 {
+                "1  위 로그 교체"
+            } else {
+                "2  아래 로그 교체"
+            };
+            let previous = pane.entity_id();
+            let next = target.identifier().to_owned();
+            let name: SharedString = old.name.clone().into();
+            list = list.child(
+                col()
+                    .id(("replace-log", slot))
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("{title} · {}", old.name))
+                    .tooltip(move |_, cx| cx.new(|_| ToolLabel(name.clone())).into())
+                    .cursor_pointer()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(rgb(colors.rule))
+                    .bg(rgb(colors.bar))
+                    .hover(move |r| r.bg(rgb(colors.hover)))
+                    .p(px(10.))
+                    .gap(px(7.))
+                    .child(label(title, 12., colors.accent).font_weight(FontWeight::SEMIBOLD))
+                    .child(identity(old))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                        if event.click_count() == 1
+                            && this.logs[slot]
+                                .as_ref()
+                                .is_some_and(|p| p.entity_id() == previous)
+                            && this
+                                .tree
+                                .incoming
+                                .as_ref()
+                                .is_some_and(|c| c.identifier() == next)
+                            && let Some(c) = this.tree.incoming.take()
+                        {
+                            this.watch(c, slot, cx);
+                            this.show_tree(slot, w, cx);
+                        }
+                    })),
+            );
+        }
+        col()
+            .w(px(242.))
+            .flex_shrink_0()
+            .h_full()
+            .bg(rgb(colors.panel))
+            .child(list.child(label("선택한 로그 하나만 교체합니다.", 12., colors.muted)))
+    }
+
     pub(super) fn pick_log(&mut self, slot: usize, w: &mut Window, cx: &mut Context<Self>) {
         if self.active.is_none() {
             return self.show_tree(slot, w, cx);
@@ -229,6 +370,9 @@ impl Workspace {
     }
 
     pub(super) fn log_tree(&self, colors: &'static Palette, cx: &Context<Self>) -> Div {
+        if let Some(target) = &self.tree.incoming {
+            return self.log_replacement(target, colors, cx);
+        }
         let picker = self.tree.picking;
         let filter = &self.tree.filter;
         let filtering = filter.active();
