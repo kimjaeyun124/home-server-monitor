@@ -601,6 +601,27 @@ impl Dashboard {
                 )
                 .when_some(hints.keys[i], validation::hint);
         }
+        if self.projects.unconfirmed {
+            return form.child(
+                row()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .child(label(
+                        "결과를 다시 조회하기 전에는 배포할 수 없습니다.",
+                        13.,
+                        ORANGE,
+                    ))
+                    .child(
+                        control("cancel-unconfirmed", "양식 취소", false)
+                            .ml_auto()
+                            .on_click(cx.listener(|this, event: &ClickEvent, w, cx| {
+                                if event.click_count() == 1 {
+                                    this.leave_form(Leave::Cancel, w, cx);
+                                }
+                            })),
+                    ),
+            );
+        }
         if hints.count() > 0 {
             form = form.child(label(
                 format!(

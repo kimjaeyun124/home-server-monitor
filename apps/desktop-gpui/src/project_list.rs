@@ -121,6 +121,9 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) -> bool {
         let p = &mut self.projects;
+        if p.unconfirmed && p.edit.is_none() {
+            return false;
+        }
         if p.log.is_some() {
             return self.project_log_key(e, w, cx);
         }
