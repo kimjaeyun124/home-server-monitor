@@ -193,8 +193,9 @@ pub(super) fn target_hint(host: &str, guest: Option<&Guest>) -> String {
 
 fn target_status(host: &str, guest: Option<&Guest>, status: &'static str, color: u32) -> Div {
     let tip = target_hint(host, guest);
+    // 포인터가 고정돼 있어도 이전 대상의 툴팁을 새 대상에 재사용하지 않는다.
     let target = row()
-        .id("pve-target")
+        .id((gpui::ElementId::from("pve-target"), tip.clone()))
         .min_w_0()
         .gap(px(7.))
         .tooltip(move |_, cx| cx.new(|_| ToolLabel(tip.clone().into())).into());

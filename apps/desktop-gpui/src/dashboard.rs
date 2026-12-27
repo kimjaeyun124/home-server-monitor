@@ -616,7 +616,7 @@ impl Dashboard {
                     .child(label("서버", 11., muted).ml(px(9.)))
                     .child(
                         card()
-                            .id("server-picker")
+                            .id((gpui::ElementId::from("server-picker"), name.to_owned()))
                             .when(model.pve.active, |r| {
                                 let tip = proxmox_page::target_hint(name, None);
                                 r.tooltip(move |_, cx| {
@@ -685,7 +685,7 @@ impl Dashboard {
                 let tip = proxmox_page::target_hint(name, Some(g));
                 bar.child(
                     col()
-                        .id("sidebar-guest")
+                        .id((gpui::ElementId::from("sidebar-guest"), tip.clone()))
                         .tooltip(move |_, cx| {
                             cx.new(|_| console::ToolLabel(tip.clone().into())).into()
                         })
