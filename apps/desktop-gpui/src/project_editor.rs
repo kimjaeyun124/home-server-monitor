@@ -7,6 +7,8 @@ mod discard;
 use discard::Leave;
 #[path = "project_validation.rs"]
 mod validation;
+#[path = "project_variable_find.rs"]
+mod variable_find;
 
 struct Variable {
     key: Entity<Input>,
@@ -50,6 +52,7 @@ pub(super) struct Editor {
     https: bool,
     auto: bool,
     variables: Vec<Variable>,
+    finder: Option<variable_find::Finder>,
     yaml: Option<String>,
     stored_yaml: bool,
     discard: Option<discard::Review>,
@@ -127,6 +130,7 @@ impl Editor {
             binding_anchor: None,
             https: spec.https,
             auto: spec.auto,
+            finder: None,
             variables: spec.env.keys().map(|k| Variable::new(k, cx)).collect(),
             yaml: None,
             stored_yaml: spec.kind == Kind::Yaml,
@@ -136,7 +140,7 @@ impl Editor {
     }
 
     pub(super) fn tab(&self, reverse: bool, w: &mut Window, cx: &mut Context<Dashboard>) -> bool {
-        if self.discard.is_some() || self.branch_picker(cx).is_some() {
+        if self.discard.is_some() || self.branch_picker(cx).is_some() || self.finder.is_some() {
             return true;
         }
         let mut fields = Vec::new();
@@ -360,6 +364,9 @@ impl Dashboard {
         if let Some(picker) = e.branch_picker(cx) {
             return picker.view(e, w, cx);
         }
+        if let Some(finder) = &e.finder {
+            return finder.view(e.variables.len(), w, cx);
+        }
         let hints = validation::Hints::read(e, cx, e.reviewed);
         let target = gpui::ScrollAnchor::for_handle(self.projects.scroll.clone());
         let anchor =
@@ -542,7 +549,12 @@ impl Dashboard {
                 }))))
             .child(row().gap(px(6.)).child(bold("환경 변수",14.))
                 .child(label(if e.kind.compose(){"Compose 치환용"}else{"실행 시 주입"},12.,MUTED))
-                .child(control("add-var","＋ 변수",false).ml_auto().on_click(cx.listener(|this,_,w,cx|{
+                .when(!e.variables.is_empty(),|row| row.child(
+                    control("find-variable", "변수 찾기  ⌘F", false)
+                    .ml_auto()
+                    .on_mouse_down(gpui::MouseButton::Left,keep_focus)
+                    .on_click(cx.listener(|this,_,w,cx|this.find_variable(w,cx)))))
+                .child(control("add-var","＋ 변수",false).when(e.variables.is_empty(),|v|v.ml_auto()).on_click(cx.listener(|this,_,w,cx|{
                     this.edit_project(cx,|edit,cx| {
                         let variable=Variable::new("",cx);
                         w.focus(&variable.key.read(cx).focus.clone(),cx);
