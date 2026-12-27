@@ -173,6 +173,54 @@ mod tests {
     }
 
     #[test]
+    fn deployment_group_does_not_admit_similar_names_or_unrelated_resources() {
+        let mut c = Catalog::default();
+        c.compose.insert(
+            "hsp-app".into(),
+            vec![
+                container("app-web", "running"),
+                container("app-db", "exited"),
+            ],
+        );
+        c.compose
+            .insert("hsp-app-dev".into(), vec![container("app-web", "exited")]);
+        c.compose
+            .insert("app".into(), vec![container("hsp-app", "exited")]);
+        c.local.push(container("hsp-app", "exited"));
+        c.services.push(service("hsp-app", "0/2"));
+        let mut f = Filter::for_project("app");
+        let rows = f.select(&c, "");
+        assert_eq!((rows.count, rows.attention), (2, 1));
+        assert!(rows.local.is_empty() && rows.services.is_empty());
+        assert_eq!(f.select(&c, "web").count, 1);
+        f.attention = true;
+        assert_eq!(f.select(&c, "").compose["hsp-app"][0].name, "app-db");
+        c.compose.remove("hsp-app");
+        assert_eq!(f.select(&c, "").count, 0);
+        assert_eq!(Filter::default().select(&c, "").count, 4);
+    }
+
+    #[test]
+    fn deployment_group_paginates_only_its_members() {
+        let mut c = Catalog::default();
+        c.compose
+            .insert("hsp-a".into(), vec![container("first", "running")]);
+        c.compose.insert(
+            "hsp-b".into(),
+            (0..PAGE + 1)
+                .map(|i| container(&i.to_string(), "running"))
+                .collect(),
+        );
+        let mut f = Filter::for_project("b");
+        assert_eq!(f.select(&c, "").compose["hsp-b"].len(), PAGE);
+        f.page = 1;
+        let page = f.select(&c, "");
+        assert_eq!(page.count, PAGE + 1);
+        assert_eq!(page.compose["hsp-b"].len(), 1);
+        assert_eq!(page.compose["hsp-b"][0].name, PAGE.to_string());
+    }
+
+    #[test]
     fn compose_search_returns_only_matching_rows_and_counts_after_scope_and_query() {
         let mut data = Catalog::default();
         data.compose.insert(
