@@ -1080,3 +1080,26 @@ impl Render for Workspace {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::LogAction;
+
+    #[test]
+    fn log_toggle_cancels_selection_before_changing_existing_panes() {
+        for collapsed in [false, true] {
+            for logs in [false, true] {
+                assert_eq!(
+                    LogAction::for_state(true, logs, collapsed),
+                    LogAction::Cancel
+                );
+            }
+            assert_eq!(
+                LogAction::for_state(false, false, collapsed),
+                LogAction::Pick
+            );
+        }
+        assert_eq!(LogAction::for_state(false, true, false), LogAction::Hide);
+        assert_eq!(LogAction::for_state(false, true, true), LogAction::Show);
+    }
+}

@@ -587,6 +587,40 @@ mod tests {
     }
 
     #[test]
+    fn picker_enter_requires_one_visible_search_hit() {
+        let items = [
+            container("worker", Some("shop"), "api:1", "running"),
+            container("worker-old", Some("shop"), "api:1", "exited"),
+        ];
+        let mut filter = Filter::default();
+        assert!(filter.single_visible(&items[..1]).is_none());
+        filter.change("  ", Scope::Running);
+        assert!(filter.single_visible(&items).is_none());
+        filter.change("worker", Scope::All);
+        assert!(filter.single_visible(&items).is_none());
+        filter.change("api:2", Scope::All);
+        assert!(filter.single_visible(&items).is_none());
+        filter.change("SHOP  Worker", Scope::Running);
+        assert_eq!(filter.single_visible(&items).unwrap().name, "worker");
+        filter.folds().insert(Group::of(&items[0]));
+        assert!(filter.single_visible(&items).is_none());
+        filter.change("worker", Scope::Other);
+        assert_eq!(filter.single_visible(&items).unwrap().name, "worker-old");
+    }
+
+    #[test]
+    fn folding_one_match_never_makes_a_different_log_the_only_choice() {
+        let items = [
+            container("api", Some("shop"), "api:1", "running"),
+            container("api", Some("staging"), "api:1", "running"),
+        ];
+        let mut filter = Filter::default();
+        filter.change("api", Scope::All);
+        filter.folds().insert(Group::of(&items[0]));
+        assert!(filter.single_visible(&items).is_none());
+    }
+
+    #[test]
     fn all_search_terms_must_match_the_same_container_across_fields() {
         let items = [
             container("Cache-1", Some("SHOP"), "redis:7", "running"),
