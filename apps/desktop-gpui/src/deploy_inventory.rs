@@ -13,6 +13,7 @@ case "$(timeout 4 docker info --format '{{.Swarm.LocalNodeState}}/{{.Swarm.Contr
 esac"#;
 
 pub struct Container {
+    pub id: String,
     pub name: String,
     pub image: String,
     pub state: String,
@@ -39,6 +40,27 @@ pub struct Catalog {
     pub services: Vec<Service>,
     pub local: Vec<Container>,
     pub partial: bool,
+}
+
+impl Catalog {
+    // 로그는 같은 그룹에서 확인한 전체 ID로만 연다. 교체된 동명 컨테이너는 포함하지 않는다.
+    pub fn log_target(&self, project: Option<&str>, id: &str) -> Option<super::Target> {
+        if !valid_id(id) {
+            return None;
+        }
+        let items = match project {
+            Some(name) => self.compose.get(name)?,
+            None => &self.local,
+        };
+        let c = items.iter().find(|item| item.id == id)?;
+        Some(super::Target::Logs(super::Container {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            state: c.state.clone(),
+            project: project.map(str::to_owned),
+            image: c.image.clone(),
+        }))
+    }
 }
 
 fn fields<const N: usize>(line: &str) -> Result<[String; N]> {
@@ -108,6 +130,7 @@ fn parse(data: &[u8]) -> Result<Catalog> {
             continue;
         }
         let container = Container {
+            id,
             name,
             image,
             state,
@@ -209,6 +232,40 @@ mod tests {
         }
         let escaped = container('a', "x\\nnew", "");
         assert!(parse(format!("{escaped}\n\x1einactive").as_bytes()).is_err());
+    }
+
+    #[test]
+    fn logs_keep_the_exact_group_and_identity_even_when_names_repeat() {
+        let one = container('a', "web", "");
+        let local = container('b', "", "")
+            .replace("web-b", "web-a")
+            .replace("running", "exited");
+        let data = format!("{one}\n{local}\n\x1einactive\n");
+        let mut list = parse(data.as_bytes()).unwrap();
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let running = list.log_target(Some("web"), &a).unwrap();
+        assert!(running.read_only());
+        assert!(
+            running
+                .command()
+                .unwrap()
+                .ends_with(&format!("--follow {a}"))
+        );
+        let stopped = list.log_target(None, &b).unwrap();
+        assert!(stopped.read_only());
+        assert!(
+            stopped
+                .command()
+                .unwrap()
+                .ends_with(&format!("--tail 100 {b}"))
+        );
+        assert!(list.log_target(None, &a).is_none());
+        assert!(list.log_target(Some("web"), &b).is_none());
+        assert!(list.log_target(Some("new"), &a).is_none());
+        assert!(list.log_target(Some("web"), &a[..12]).is_none());
+        list.compose.get_mut("web").unwrap()[0].id = "c".repeat(64);
+        assert!(list.log_target(Some("web"), &a).is_none());
     }
 
     #[test]
