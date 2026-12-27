@@ -355,3 +355,98 @@ impl Dashboard {
         list
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deploy_client::Event;
+
+    fn item(name: &str, runtime: Option<Runtime>, time: &str, status: &str) -> Project {
+        Project {
+            name: name.into(),
+            config: Some(Spec::default()),
+            runtime,
+            history: vec![Event {
+                id: String::new(),
+                release: String::new(),
+                action: "배포".into(),
+                version: "이전 버전".into(),
+                time: time.into(),
+                status: status.into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn attention_keeps_a_failed_update_visible_while_the_old_version_runs() {
+        let mut p = item(
+            "web",
+            Some(Runtime::Running),
+            "2026-01-01 10:00 UTC",
+            "실패",
+        );
+        assert!(Scope::Attention.accepts(&p));
+        p.history[0].status = "성공".into();
+        for runtime in [None, Some(Runtime::Stopped), Some(Runtime::Running)] {
+            p.runtime = runtime;
+            assert!(!Scope::Attention.accepts(&p));
+        }
+        for runtime in [Runtime::Partial, Runtime::Conflict, Runtime::Missing] {
+            p.runtime = Some(runtime);
+            assert!(Scope::Attention.accepts(&p));
+        }
+        p.runtime = None;
+        p.history.clear();
+        p.config = None;
+        assert!(Scope::Attention.accepts(&p));
+        assert!(!Scope::Auto.accepts(&p));
+    }
+
+    #[test]
+    fn search_combines_public_fields_with_scope_without_matching_secrets_or_history() {
+        let mut p = item("store", None, "", "성공");
+        let s = p.config.as_mut().unwrap();
+        s.source = "org/repo".into();
+        s.domain = "web.example.test".into();
+        s.branch = "Feature/UI".into();
+        s.auto = true;
+        s.env.insert("SECRET".into(), Some("private".into()));
+        s.yaml = Some("dbpass".into());
+        let all = [p, item("store-backup", None, "", "성공")];
+        let mut filter = Filter {
+            scope: Scope::Auto,
+            recent: false,
+        };
+        assert_eq!(filter.rows(&all, " STORE   rEpo /ui  EXAMPLE ").len(), 1);
+        assert_eq!(filter.rows(&all, "   ").len(), 1);
+        for word in ["secret", "private", "dbpass", "이전", "store-backup"] {
+            assert!(filter.rows(&all, word).is_empty());
+        }
+        filter.scope = Scope::All;
+        assert_eq!(filter.rows(&all, "store").len(), 2);
+    }
+
+    #[test]
+    fn newest_orders_utc_minutes_then_names_and_keeps_empty_history_at_the_end() {
+        let mut all = [
+            item("beta", None, "2026-12-31 23:59 UTC", "실패"),
+            item("alpha", None, "2026-12-31 23:59 UTC", "성공"),
+            item("web", None, "2027-01-01 00:00 UTC", "성공"),
+            item("archive", None, "", "성공"),
+        ];
+        all[3].history.clear();
+        let names = |recent| {
+            Filter {
+                scope: Scope::All,
+                recent,
+            }
+            .rows(&all, "")
+            .into_iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(names(true), ["web", "alpha", "beta", "archive"]);
+        assert_eq!(names(false), ["alpha", "archive", "beta", "web"]);
+        assert_eq!(all[0].name, "beta");
+    }
+}
