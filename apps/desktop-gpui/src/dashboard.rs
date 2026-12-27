@@ -310,7 +310,7 @@ impl Dashboard {
             codex_return: None,
             cloud: Default::default(),
             deployment: Default::default(),
-            projects: Default::default(),
+            projects: live_projects::State::new(cx),
             files: storage_files::State::new(cx),
         };
         dashboard.cloud_restore(cx);

@@ -5,9 +5,13 @@ use crate::ubuntu::{Container, Snapshot};
 #[path = "project_editor.rs"]
 mod editor;
 use editor::Editor;
+#[path = "project_list.rs"]
+mod project_list;
 
-#[derive(Default)]
 pub(super) struct State {
+    search: Entity<Input>,
+    filter: project_list::Filter,
+    list_offset: gpui::Point<gpui::Pixels>,
     target: Option<std::sync::Weak<()>>,
     images: bool,
     list: Option<Vec<Project>>,
@@ -22,6 +26,31 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn new(cx: &mut Context<Dashboard>) -> Self {
+        let search = Input::new(cx, "프로젝트, 소스, 브랜치, 도메인 검색", "", false);
+        cx.observe(&search, |this, _, cx| {
+            this.projects.scroll.set_offset(Default::default());
+            cx.notify();
+        })
+        .detach();
+        Self {
+            search,
+            filter: Default::default(),
+            list_offset: Default::default(),
+            target: None,
+            images: false,
+            list: None,
+            selected: None,
+            edit: None,
+            pending: None,
+            busy: false,
+            error: String::new(),
+            message: String::new(),
+            log: String::new(),
+            scroll: gpui::ScrollHandle::new(),
+        }
+    }
+
     pub(super) fn cancel_confirmation(&mut self) {
         self.pending = None;
     }
@@ -39,6 +68,10 @@ impl State {
         self.message = result.message;
         self.log = result.log;
         if let Some(list) = result.projects {
+            self.selected = self
+                .selected
+                .take()
+                .filter(|name| list.iter().any(|p| p.name == *name));
             self.list = Some(list);
             self.edit = None;
             self.images = false;
@@ -55,7 +88,7 @@ fn runtime_badge(state: Runtime) -> Div {
         Runtime::Running => ("실행 중", GREEN),
         Runtime::Partial => ("일부 실행 또는 상태 확인 필요", ORANGE),
         Runtime::Stopped => ("정지", MUTED),
-        Runtime::Missing => ("컨테이너 없음", MUTED),
+        Runtime::Missing => ("컨테이너 없음", ORANGE),
         Runtime::Conflict => ("관리 대상 불일치", ORANGE),
     };
     row()
@@ -110,7 +143,7 @@ impl Dashboard {
                     .as_ref()
                     .is_some_and(|s| s.ptr_eq(&session) && self.projects.list.is_some())
             {
-                self.projects = State::default();
+                self.projects = State::new(cx);
                 self.projects.error = "대상이 바뀌었습니다. 프로젝트를 다시 불러오세요.".into();
                 cx.notify();
                 return;
@@ -151,7 +184,7 @@ impl Dashboard {
                 .as_ref()
                 .is_some_and(|s| !s.ptr_eq(&session))
             {
-                self.projects = State::default();
+                self.projects = State::new(cx);
                 self.projects.error = "G10 연결이 변경됐습니다. 프로젝트를 다시 불러오세요.".into();
                 cx.notify();
                 return;
@@ -181,7 +214,7 @@ impl Dashboard {
                 }
                 this.projects.busy = false;
                 if session.upgrade().is_none() {
-                    this.projects = State::default();
+                    this.projects = State::new(cx);
                     this.projects.error = "연결이 변경됐습니다. 프로젝트를 다시 불러오세요.".into();
                 } else {
                     match reply {
@@ -281,7 +314,7 @@ impl Dashboard {
                 self.project_button(
                     "load-projects",
                     if p.list.is_some() {
-                        "새로고침"
+                        "목록 새로고침"
                     } else if s.is_some() {
                         "G10에서 불러오기"
                     } else {
@@ -361,80 +394,26 @@ impl Dashboard {
         {
             return area.child(self.project_detail(project, cx));
         }
-        let mut list = card().gap(px(12.)).p(px(17.)).child(bold(
-            if s.is_some() {
-                "G10 프로젝트".to_owned()
-            } else {
-                format!("배포 프로젝트  {}", p.list.as_ref().map_or(0, Vec::len))
-            },
-            15.,
-        ));
-        if p.list.as_ref().is_none_or(Vec::is_empty) {
-            list = list.child(label(if p.list.is_none() && s.is_none() {
+        if let Some(list) = p.list.as_ref().filter(|v| !v.is_empty()) {
+            return area.child(self.project_list(list, cx));
+        }
+        let prompt = match (p.list.is_none(), s.is_some()) {
+            (true, false) => {
                 "프로젝트를 불러오려면 게스트의 SSH 연결과 Docker Compose 설치를 확인하세요."
-            } else if p.list.is_none() {
-                "G10에서 기존 프로젝트를 불러오거나 새 프로젝트를 만드세요."
-            } else {
+            }
+            (true, true) => "G10에서 기존 프로젝트를 불러오거나 새 프로젝트를 만드세요.",
+            (false, _) => {
                 "등록된 프로젝트가 없습니다. GitHub 저장소, 이미지 또는 Compose로 시작하세요."
-            },13.,INK)).child(label(if s.is_some() {
+            }
+        };
+        area.child(card().gap(px(12.)).p(px(17.))
+            .child(bold("배포 프로젝트", 15.))
+            .child(label(prompt, 13., INK))
+            .child(label(if s.is_some() {
                 "앱으로 배포한 프로젝트만 표시합니다. 기존 컨테이너는 ‘사용 중인 이미지’에서 확인하세요."
             } else {
                 "이 앱에서 배포한 프로젝트만 관리합니다. 기존 Dokploy 서비스는 ‘실행 현황’에서 확인하세요."
-            },12.,MUTED));
-        }
-        for (i, project) in p.list.iter().flatten().enumerate() {
-            let name = project.name.clone();
-            let status = project.history.first().map_or("기록 없음", |e| &e.status);
-            list = list.child(
-                row()
-                    .id(("project", i))
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .py(px(11.))
-                    .gap(px(10.))
-                    .cursor_pointer()
-                    .hover(|v| v.bg(rgb(0xf6f8fc)))
-                    .child(icon(deployment_page::CLOUD, CPU, 17.))
-                    .child(
-                        col()
-                            .min_w_0()
-                            .flex_1()
-                            .gap(px(3.))
-                            .child(bold(name.clone(), 14.))
-                            .child(
-                                label(
-                                    project.config.as_ref().map_or_else(
-                                        || "활성 버전 없음".into(),
-                                        |s| format!("{}  ·  {}", s.kind.title(), s.source),
-                                    ),
-                                    12.,
-                                    MUTED,
-                                )
-                                .truncate(),
-                            ),
-                    )
-                    .when(project.config.as_ref().is_some_and(|s| s.auto), |v| {
-                        v.child(label("자동 배포", 12., CPU))
-                    })
-                    .when_some(project.runtime, |r, state| r.child(runtime_badge(state)))
-                    .child(label(
-                        if project.runtime.is_some() {
-                            format!("최근 작업 {status}")
-                        } else {
-                            status.to_owned()
-                        },
-                        12.,
-                        if status == "성공" { GREEN } else { ORANGE },
-                    ))
-                    .child(icon("m9 5 7 7-7 7", MUTED, 15.))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.projects.reset_info();
-                        this.projects.selected = Some(name.clone());
-                        cx.notify();
-                    })),
-            );
-        }
-        area.child(list)
+            }, 12., MUTED)))
     }
 
     fn project_detail(&self, project: &Project, cx: &Context<Self>) -> Div {
@@ -447,8 +426,7 @@ impl Dashboard {
                     .child(
                         control("projects-back", "‹ 목록", false).on_click(cx.listener(
                             |this, _, _, cx| {
-                                this.projects.selected = None;
-                                this.projects.reset_info();
+                                this.projects.return_to_list();
                                 cx.notify();
                             },
                         )),

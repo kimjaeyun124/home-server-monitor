@@ -227,7 +227,7 @@ impl Dashboard {
         self.ssh = None;
         self.guest_tools = guest_tools::Tools::new(cx);
         self.delivery = guest_deployments::Panel::new(cx);
-        self.projects = Default::default();
+        self.projects = live_projects::State::new(cx);
         self.dokploy.disconnect(cx);
         self.files = storage_files::State::new(cx);
     }

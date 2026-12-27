@@ -1,0 +1,357 @@
+//! SSH 직접 배포의 마지막 작업 결과와 현재 실행 상태는 서로 다를 수 있다.
+use super::*;
+use crate::dashboard::console::ToolLabel;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Scope {
+    #[default]
+    All,
+    Attention,
+    Auto,
+}
+
+impl Scope {
+    fn accepts(self, p: &Project) -> bool {
+        match self {
+            Self::All => true,
+            Self::Attention => {
+                p.config.is_none()
+                    || matches!(
+                        p.runtime,
+                        Some(Runtime::Conflict | Runtime::Partial | Runtime::Missing)
+                    )
+                    || p.history.first().is_some_and(|e| e.status == "실패")
+            }
+            Self::Auto => p.config.as_ref().is_some_and(|s| s.auto),
+        }
+    }
+}
+
+#[derive(Default, PartialEq)]
+pub(super) struct Filter {
+    scope: Scope,
+    recent: bool,
+}
+
+impl Filter {
+    fn rows<'a>(&self, all: &'a [Project], text: &str) -> Vec<&'a Project> {
+        let query = text.trim().to_lowercase();
+        let mut rows: Vec<_> = all
+            .iter()
+            .filter(|p| {
+                if !self.scope.accepts(p) {
+                    return false;
+                }
+                if query.is_empty() {
+                    return true;
+                }
+                let mut terms = p.name.to_lowercase();
+                if let Some(s) = &p.config {
+                    for v in [&s.source, &s.branch, &s.domain] {
+                        terms.push(' ');
+                        terms.push_str(&v.to_lowercase());
+                    }
+                }
+                query.split_whitespace().all(|q| terms.contains(q))
+            })
+            .collect();
+        // 서버의 첫 항목이 마지막 작업이다. 고정 형식 UTC 분까지 같으면 이름으로 정렬한다.
+        fn last(p: &Project) -> Option<&str> {
+            p.history.first().map(|e| e.time.as_str())
+        }
+        rows.sort_by(|a, b| {
+            let by_time = if self.recent {
+                last(b).cmp(&last(a))
+            } else {
+                std::cmp::Ordering::Equal
+            };
+            by_time.then_with(|| a.name.cmp(&b.name))
+        });
+        rows
+    }
+}
+
+impl State {
+    fn select_row(&mut self, name: String) {
+        self.list_offset = self.scroll.offset();
+        self.reset_info();
+        self.selected = Some(name);
+    }
+
+    pub(super) fn return_to_list(&mut self) {
+        self.selected = None;
+        self.reset_info();
+        self.scroll.set_offset(self.list_offset);
+    }
+
+    fn clear_filter(&mut self, cx: &mut Context<Dashboard>) {
+        self.filter = Filter::default();
+        self.search.update(cx, |f, cx| f.set(String::new(), cx));
+        self.scroll.set_offset(Default::default());
+    }
+}
+
+impl Dashboard {
+    pub(in crate::dashboard) fn project_key(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let p = &mut self.projects;
+        let key = &e.keystroke;
+        let m = key.modifiers;
+        if p.images
+            || p.busy
+            || p.edit.is_some()
+            || p.pending.is_some()
+            || m.control
+            || m.shift
+            || m.alt
+        {
+            return false;
+        }
+        if p.selected.is_some() {
+            if key.key == "escape" && !m.platform && !e.is_held && p.log.is_empty() {
+                p.return_to_list();
+                w.focus(&self.focus, cx);
+                cx.notify();
+                return true;
+            }
+            return false;
+        }
+        let Some(list) = p.list.as_deref().filter(|v| !v.is_empty()) else {
+            return false;
+        };
+        let field = p.search.read(cx);
+        match (m.platform, key.key.as_str()) {
+            (true, "f") => {
+                p.scroll.set_offset(Default::default());
+                w.focus(&field.focus.clone(), cx);
+            }
+            (false, "escape") if field.focus.is_focused(w) => {
+                if field.composing() || e.is_held {
+                    return true;
+                }
+                if field.text.is_empty() {
+                    w.focus(&self.focus, cx);
+                } else {
+                    p.search.update(cx, |f, cx| f.set(String::new(), cx));
+                }
+            }
+            (false, "enter") if field.focus.is_focused(w) => {
+                if !field.composing()
+                    && !e.is_held
+                    && !field.text.trim().is_empty()
+                    && let [project] = p.filter.rows(list, &field.text).as_slice()
+                {
+                    p.select_row(project.name.clone());
+                    w.focus(&self.focus, cx);
+                }
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn project_list(&self, all: &[Project], cx: &Context<Self>) -> Div {
+        let p = &self.projects;
+        let query = &p.search.read(cx).text;
+        let rows = p.filter.rows(all, query);
+        let modified = p.filter != Filter::default() || !query.is_empty();
+        let mut controls = row().gap(px(5.)).flex_wrap();
+        for (i, (scope, title)) in [
+            (Scope::All, "전체"),
+            (Scope::Attention, "확인 필요"),
+            (Scope::Auto, "자동 배포"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let n = all.iter().filter(|item| scope.accepts(item)).count();
+            controls = controls.child(
+                button(("project-filter", i), title, p.filter.scope == scope)
+                    .child(label(
+                        n.to_string(),
+                        12.,
+                        if scope == Scope::Attention && n > 0 {
+                            ORANGE
+                        } else {
+                            MUTED
+                        },
+                    ))
+                    .when(scope == Scope::Attention, |r| {
+                        r.tooltip(|_, cx| {
+                            cx.new(|_| {
+                                ToolLabel(
+                                    "최근 작업 실패, 활성 버전 없음, 컨테이너 누락이나 상태 이상"
+                                        .into(),
+                                )
+                            })
+                            .into()
+                        })
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.projects.filter.scope = scope;
+                        cx.notify();
+                    })),
+            );
+        }
+        controls = controls.child(
+            row().gap(px(3.)).ml_auto().children(
+                [(false, "이름순"), (true, "최근순")]
+                    .into_iter()
+                    .map(|(recent, title)| {
+                        button(
+                            ("project-order", recent as usize),
+                            title,
+                            p.filter.recent == recent,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.projects.filter.recent = recent;
+                            cx.notify();
+                        }))
+                    }),
+            ),
+        );
+        let mut list = card()
+            .gap(px(10.))
+            .p(px(16.))
+            .child(
+                row()
+                    .gap(px(9.))
+                    .child(bold("배포 프로젝트", 15.))
+                    .child(label(
+                        if rows.len() == all.len() {
+                            format!("{}개", all.len())
+                        } else {
+                            format!("{} / {}개", rows.len(), all.len())
+                        },
+                        12.,
+                        MUTED,
+                    ))
+                    .child(
+                        div()
+                            .ml_auto()
+                            .flex_1()
+                            .min_w(px(150.))
+                            .max_w(px(315.))
+                            .child(p.search.clone()),
+                    )
+                    .child(row().w(px(56.)).justify_center().child(if modified {
+                        button("project-reset", "초기화", false)
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.projects.clear_filter(cx);
+                                w.focus(&this.projects.search.read(cx).focus.clone(), cx);
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    } else {
+                        label("⌘F", 11., MUTED).into_any_element()
+                    })),
+            )
+            .child(controls);
+        if rows.is_empty() {
+            return list.child(
+                label(
+                    if query.trim().is_empty() && p.filter.scope == Scope::Attention {
+                        "현재 확인이 필요한 프로젝트가 없습니다."
+                    } else {
+                        "조건에 맞는 프로젝트가 없습니다. 검색어나 필터를 변경하세요."
+                    },
+                    13.,
+                    MUTED,
+                )
+                .py(px(16.)),
+            );
+        }
+        for (i, project) in rows.into_iter().enumerate() {
+            let name = project.name.clone();
+            let full_name = name.clone();
+            let source = project.config.as_ref().map_or_else(
+                || "활성 버전 없음".to_owned(),
+                |s| {
+                    [s.kind.title(), &s.source, &s.branch]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("  ·  ")
+                },
+            );
+            let recent = match project.history.first() {
+                Some(e) => col()
+                    .gap(px(4.))
+                    .items_end()
+                    .child(
+                        label(
+                            format!("{} {}", e.action, e.status),
+                            12.,
+                            match e.status.as_str() {
+                                "성공" => GREEN,
+                                "실패" => ORANGE,
+                                _ => MUTED,
+                            },
+                        )
+                        .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(label(e.time.clone(), 11., MUTED)),
+                None => col().child(label("작업 기록 없음", 12., MUTED)),
+            };
+            list = list.child(
+                row().border_t_1().border_color(rgb(LINE)).pt(px(7.)).child(
+                    row()
+                        .id(("project", i))
+                        .w_full()
+                        .gap(px(11.))
+                        .px(px(7.))
+                        .py(px(6.))
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .hover(|v| v.bg(rgb(0xf5f8fd)))
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| ToolLabel(full_name.clone().into())).into()
+                        })
+                        .child(icon(deployment_page::CLOUD, CPU, 18.))
+                        .child(
+                            col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(4.))
+                                .child(
+                                    row()
+                                        .gap(px(9.))
+                                        .child(bold(name.clone(), 14.).min_w_0().truncate())
+                                        .when(Scope::Auto.accepts(project), |r| {
+                                            r.child(label("자동", 11., CPU).flex_shrink_0())
+                                        })
+                                        .when_some(project.runtime, |r, state| {
+                                            r.child(runtime_badge(state).flex_shrink_0())
+                                        }),
+                                )
+                                .child(
+                                    label(
+                                        source,
+                                        12.,
+                                        if project.config.is_some() {
+                                            MUTED
+                                        } else {
+                                            ORANGE
+                                        },
+                                    )
+                                    .truncate(),
+                                ),
+                        )
+                        .child(recent.flex_shrink_0())
+                        .child(icon("m9 5 7 7-7 7", MUTED, 15.))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.projects.select_row(name.clone());
+                            w.focus(&this.focus, cx);
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
+        list
+    }
+}
