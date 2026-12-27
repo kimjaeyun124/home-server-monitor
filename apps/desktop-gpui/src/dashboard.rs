@@ -1498,7 +1498,9 @@ impl Dashboard {
                 Page::Storage => scroll
                     .child(self.storage(m))
                     .when(h.docker, |r| r.child(self.cleanup_page(h, cx))),
-                Page::Dns => scroll.child(self.dns_page(m, cx)),
+                Page::Dns => scroll
+                    .track_scroll(&self.cloud.scroll)
+                    .child(self.dns_page(m, cx)),
                 Page::Activity => scroll.child(self.activity(m)),
                 Page::Settings => scroll.child(self.preferences(m, cx)),
                 Page::Terminal | Page::Chat => unreachable!(),

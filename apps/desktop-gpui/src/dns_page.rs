@@ -4,6 +4,9 @@ use crate::cloudflare::{Change, Client, Listing, PageInfo, Record, RequestError,
 use crate::lab::Result;
 use std::time::Duration;
 
+#[path = "dns_filter.rs"]
+mod filter;
+
 const CHECK_INTERVAL: u64 = 60;
 const FIRST_RETRY: u64 = 5;
 
@@ -19,6 +22,8 @@ const CF_CONSOLE: &str = "https://dash.cloudflare.com/?to=/:account/:zone/dns/re
 pub(super) struct State {
     pub client: Option<Arc<Client>>,
     pub(super) tunnels: tunnel_page::State,
+    pub(super) scroll: gpui::ScrollHandle,
+    search: Option<filter::Search>,
     zones: Option<Listing<Zone>>,
     zone: Option<Zone>,
     records: Option<Listing<Record>>,
@@ -214,6 +219,8 @@ impl Dashboard {
             return;
         }
         self.cloud.notice = None;
+        self.cloud.search = None;
+        self.cloud.scroll.set_offset(Default::default());
         self.cloud.tunnels = Default::default();
         self.cloud.zone = None;
         self.cloud.records = None;
@@ -224,6 +231,8 @@ impl Dashboard {
         if self.cloud.busy.is_some() {
             return;
         }
+        self.cloud.search = None;
+        self.cloud.scroll.set_offset(Default::default());
         self.cloud.zone = Some(zone);
         self.cloud.records = None;
         self.cloud_read(page, None, None, cx);
@@ -559,12 +568,21 @@ impl Dashboard {
                     }),
             );
             if let Some(list) = list {
+                let rows: Vec<_> = list
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| state.search.as_ref().is_none_or(|s| s.record(zone, r, cx)))
+                    .collect();
                 box_view = box_view
                     .child(self.dns_pager(&list.info, Some(zone), cx))
+                    .when_some(state.search.as_ref(), |v, s| {
+                        v.child(self.dns_search_controls(s, list.items.len(), rows.len(), cx))
+                    })
                     .when(idle && list.items.is_empty(), |r| {
                         r.child(label("등록된 레코드가 없습니다.", 13., MUTED))
                     })
-                    .children(list.items.iter().enumerate().map(|(index, record)| {
+                    .children(rows.into_iter().map(|(index, record)| {
                         let record = Arc::new(record.clone());
                         let fields = &record.fields;
                         row()
@@ -623,14 +641,21 @@ impl Dashboard {
             page = page.child(box_view);
         } else {
             let current = state.retry.map_or(zones.info.page, |(page, _)| page);
+            let rows: Vec<_> = zones
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, z)| state.search.as_ref().is_none_or(|s| s.zone(z, cx)))
+                .collect();
             let zone_list = card().p(px(16.)).gap(px(12.))
                 .child(row().child(bold("도메인", 15.)).when(idle, |r| r.child(
                     button("cf-refresh-zones", "새로고침", false).ml_auto()
                         .on_click(cx.listener(move |this, _, _, cx| this.cloud_zones(current, cx))))))
                 .child(self.dns_pager(&zones.info, None, cx))
+                .when_some(state.search.as_ref(),|v,s|v.child(self.dns_search_controls(s,zones.items.len(),rows.len(),cx)))
                 .when(zones.items.is_empty(), |r| r.child(label(
                     "조회할 수 있는 도메인이 없습니다. 토큰의 영역 범위와 Zone 읽기 권한을 확인하세요.", 13., MUTED)))
-                .children(zones.items.iter().enumerate().map(|(index, z)| {
+                .children(rows.into_iter().map(|(index, z)| {
                     let zone = z.clone();
                     row().gap(px(10.)).border_t_1().border_color(rgb(LINE)).pt(px(10.))
                         .child(col().flex_1().min_w_0().gap(px(3.))
@@ -653,7 +678,8 @@ impl Dashboard {
     fn dns_pager(&self, info: &PageInfo, zone: Option<&Zone>, cx: &Context<Self>) -> Div {
         let mut pages = row()
             .gap(px(6.))
-            .child(label(format!("총 {}개", info.total_count), 12., MUTED).mr_auto());
+            .child(label(format!("총 {}개", info.total_count), 12., MUTED))
+            .child(self.dns_search_button(cx).mr_auto());
         if info.total_pages > 1 && self.cloud.busy.is_none() {
             pages = pages.child(label(
                 format!("{} / {}", info.page, info.total_pages),
