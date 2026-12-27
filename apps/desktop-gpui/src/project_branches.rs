@@ -248,3 +248,38 @@ impl Picker {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranks_exact_case_before_similar_names_and_preserves_the_actual_ref() {
+        let names = ["feature/main", "Main", "maint", "main", "main-2"].map(str::to_string);
+        assert_eq!(matches(&names, " main ", "feature/main"), [3, 1, 2, 4, 0]);
+        assert_eq!(matches(&names, "Main", "main"), [1, 3, 2, 4, 0]);
+        assert_eq!(matches(&names, " maIN feat ", "main"), [0]);
+        assert_eq!(names[0], "feature/main");
+    }
+
+    #[test]
+    fn retains_server_order_around_current_input_without_inventing_missing_branches() {
+        let names = ["a", "b", "c", "릴리스/한글-기능"].map(str::to_string);
+        assert_eq!(matches(&names, "", "b"), [1, 0, 2, 3]);
+        assert_eq!(matches(&names, "  ", "main"), [0, 1, 2, 3]);
+        assert_eq!(matches(&names, "한글 기능", "a"), [3]);
+        assert!(matches(&names, "not-in-repo", "c").is_empty());
+        assert!(matches(&[], "", "").is_empty());
+    }
+
+    #[test]
+    fn search_includes_the_last_name_at_the_server_limit() {
+        let names = (1..=1000)
+            .map(|n| format!("release/{n:04}"))
+            .collect::<Vec<_>>();
+        assert_eq!(matches(&names, "lease 1000", "release/0011"), [999]);
+        let rows = matches(&names, "", "release/1000");
+        assert_eq!(rows[0], 999);
+        assert_eq!(rows.len(), 1000);
+    }
+}
