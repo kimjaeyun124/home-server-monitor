@@ -99,7 +99,27 @@ impl Reading {
 
 const REARM_SAMPLES: u8 = 5;
 
+pub const NODE_INDICATORS: [&str; 6] = ["CPU", "온도", "메모리", "수신", "송신", "게스트"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NodeBar {
+    pub visible: [bool; 6],
+    pub show_names: bool,
+    pub short_host: bool,
+}
+
+impl Default for NodeBar {
+    fn default() -> Self {
+        Self {
+            visible: [true, true, true, false, false, false],
+            show_names: false,
+            short_host: false,
+        }
+    }
+}
+
 pub struct Monitor {
+    pub node_bar: NodeBar,
     pub pve: crate::proxmox::State,
     pub live: Option<crate::ubuntu::Live>,
     pub samples: VecDeque<Sample>,
@@ -122,6 +142,7 @@ impl Monitor {
     pub fn demo() -> Self {
         Self {
             pve: Default::default(),
+            node_bar: NodeBar::default(),
             live: None,
             samples: (0..HISTORY as u64)
                 .map(|t| Sample::for_host(t, 1))

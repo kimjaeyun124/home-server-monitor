@@ -620,6 +620,105 @@ impl Dashboard {
             }))
     }
 
+    fn node_bar_preferences(&self, m: &Monitor, cx: &Context<Self>) -> Div {
+        use crate::monitor::{NODE_INDICATORS, NodeBar};
+        let bar = m.node_bar;
+        let preview = crate::tray::node_title(m);
+        let mut items = row().gap(px(6.)).flex_wrap();
+        for (i, title) in NODE_INDICATORS.into_iter().enumerate() {
+            items = items.child(
+                button(("node-indicator", i), title, bar.visible[i])
+                    .border_1()
+                    .border_color(rgb(if bar.visible[i] { CPU } else { LINE }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.monitor.update(cx, |m, cx| {
+                            m.node_bar.visible[i] = !m.node_bar.visible[i];
+                            cx.notify();
+                        });
+                    })),
+            );
+        }
+        group("메뉴 막대")
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(label("미리보기", 12., MUTED).flex_shrink_0())
+                    .child(row().gap(px(6.)).flex_1().min_w_0().flex_wrap().children(
+                        preview.split(" · ").enumerate().map(|(i, value)| {
+                            bold(
+                                if i == 0 {
+                                    value.to_string()
+                                } else {
+                                    format!("·  {value}")
+                                },
+                                13.,
+                            )
+                            .min_w_0()
+                            .truncate()
+                        }),
+                    ))
+                    .rounded(px(8.))
+                    .bg(rgb(BLUE_BG))
+                    .px(px(12.))
+                    .py(px(10.)),
+            )
+            .child(items)
+            .child(label(
+                if bar.visible.iter().any(|v| *v) {
+                    "수신·송신은 본체의 네트워크 속도, 게스트는 실행 중인 수와 전체 수입니다."
+                } else {
+                    "정상 연결 시 서버 이름만 표시합니다. 수치를 보려면 원하는 항목을 선택하세요."
+                },
+                12.,
+                MUTED,
+            ))
+            .child(
+                line()
+                    .child(
+                        button("node-names", "항목 이름 표시", bar.show_names)
+                            .border_1()
+                            .border_color(rgb(LINE))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.monitor.update(cx, |m, cx| {
+                                    m.node_bar.show_names = !m.node_bar.show_names;
+                                    cx.notify();
+                                })
+                            })),
+                    )
+                    .when(
+                        crate::tray::short_node_name(m.pve.name()) != m.pve.name(),
+                        |v| {
+                            v.child(
+                                button("node-short", "짧은 서버 이름", bar.short_host)
+                                    .border_1()
+                                    .border_color(rgb(LINE))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.monitor.update(cx, |m, cx| {
+                                            m.node_bar.short_host = !m.node_bar.short_host;
+                                            cx.notify();
+                                        })
+                                    })),
+                            )
+                        },
+                    )
+                    .child(
+                        button("node-reset", "기본값 복원", false)
+                            .ml_auto()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.monitor.update(cx, |m, cx| {
+                                    m.node_bar = NodeBar::default();
+                                    cx.notify();
+                                })
+                            })),
+                    ),
+            )
+            .child(label(
+                "이 앱을 종료할 때까지 Proxmox에만 적용됩니다. 일시 정지나 연결 오류는 표시됩니다.",
+                12.,
+                MUTED,
+            ))
+    }
+
     pub(super) fn preferences(&self, m: &Monitor, cx: &Context<Self>) -> Div {
         use crate::terminal_theme::Theme;
         let theme = cx.global::<crate::Session>().terminal_theme;
@@ -650,7 +749,11 @@ impl Dashboard {
             )
             .child(self.terminal_shortcuts(cx));
         if m.pve.active {
-            return terminal;
+            return col()
+                .gap(px(12.))
+                .flex_shrink_0()
+                .child(terminal)
+                .child(self.node_bar_preferences(m, cx));
         }
         let h = m.lab.current();
         col()

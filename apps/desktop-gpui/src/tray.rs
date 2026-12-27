@@ -1,4 +1,4 @@
-use crate::monitor::{METRIC_NAMES, Monitor, Status};
+use crate::monitor::{METRIC_NAMES, Monitor, NODE_INDICATORS, NodeBar, Status};
 use crate::ubuntu::{Live, value};
 use async_channel::Sender;
 use tray_icon::{
@@ -33,17 +33,87 @@ impl TitleSettings {
     }
 }
 
-// 낮은 부하에서도 0%로 보이지 않게 사용률은 소수 첫째 자리까지 표시한다.
-fn node_title(name: &str, status: &str, metrics: Option<[Option<f32>; 3]>) -> String {
-    let Some([cpu, temperature, ram]) = metrics else {
+pub(crate) fn node_title(m: &Monitor) -> String {
+    let p = &m.pve;
+    let readings = if m.paused || p.error.is_some() || p.updated.is_none() || p.node.error.is_some()
+    {
+        None
+    } else {
+        p.node.metrics()
+    };
+    let guests = (p.counts().2, p.items.len());
+    format_node_title(
+        m.node_bar,
+        p.name(),
+        p.node_status(m.paused),
+        readings,
+        p.node.traffic,
+        guests,
+    )
+}
+
+fn transfer(rate: Option<f64>, arrow: &str) -> String {
+    let Some(n) = rate else {
+        return format!("{arrow}—");
+    };
+    let (amount, unit) = if n >= 1e9 {
+        (n / 1e9, "GB")
+    } else if n >= 1e6 {
+        (n / 1e6, "MB")
+    } else if n >= 1e3 {
+        (n / 1e3, "KB")
+    } else {
+        return format!("{arrow}{n:.0} B/s");
+    };
+    format!("{arrow}{amount:.1} {unit}/s")
+}
+
+pub(crate) fn short_node_name(host: &str) -> &str {
+    // IP 주소는 점 앞만 남기면 실제로 다른 서버처럼 보일 수 있다.
+    if host.contains(':') || host.parse::<std::net::IpAddr>().is_ok() {
+        return host;
+    }
+    host.split_once('.').map_or(host, |(name, _)| name)
+}
+
+fn format_node_title(
+    bar: NodeBar,
+    host: &str,
+    status: &str,
+    readings: Option<[Option<f32>; 3]>,
+    traffic: Option<[f64; 2]>,
+    guests: (usize, usize),
+) -> String {
+    let name = if bar.short_host {
+        short_node_name(host)
+    } else {
+        host
+    };
+    let Some([cpu, temperature, ram]) = readings else {
         return format!("{name} · {status}");
     };
-    let temp = temperature.map_or_else(|| "—".to_owned(), |t| format!("{t:.0}°"));
-    format!(
-        "{name} · {} · {temp} · {}",
-        value(cpu, "%"),
-        value(ram, "%")
-    )
+    let mut title = name.to_owned();
+    for (i, label) in NODE_INDICATORS.iter().enumerate() {
+        if !bar.visible[i] {
+            continue;
+        }
+        title.push_str(" · ");
+        if bar.show_names {
+            title.push_str(label);
+            title.push(' ');
+        }
+        // 낮은 부하에서도 0%로 보이지 않게 사용률은 소수 첫째 자리까지 표시한다.
+        let item = match i {
+            0 => value(cpu, "%"),
+            1 => temperature.map_or_else(|| "—".to_owned(), |t| format!("{t:.0}°")),
+            2 => value(ram, "%"),
+            3 => transfer(traffic.map(|v| v[0]), "↓"),
+            4 => transfer(traffic.map(|v| v[1]), "↑"),
+            _ => format!("{}/{}", guests.0, guests.1),
+        };
+        title.push_str(&item);
+    }
+    title
 }
 
 pub struct StatusBar {
@@ -248,7 +318,7 @@ impl StatusBar {
             let metrics = pve.node.metrics();
             self.paused = monitor.paused;
             self.next_title = 0;
-            let title = node_title(name, status, metrics);
+            let title = node_title(monitor);
             if self.last_title != title {
                 self.tray.set_title(Some(&title));
                 self.last_title = title;
