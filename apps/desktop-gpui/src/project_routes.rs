@@ -148,3 +148,69 @@ pub(super) fn tooltip(name: &str, spec: &Spec) -> String {
     }
     tip
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn https() -> Spec {
+        Spec {
+            domain: "api.example.test".into(),
+            https: true,
+            certificate: "인증서 만료 Dec 31 22:05:06 2026 GMT".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn expiry_uses_exact_utc_boundaries_and_displays_the_korean_date() {
+        let spec = https();
+        let end = OffsetDateTime::parse(
+            "2026-12-31T22:05:06Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+        let state = |before| Certificate::read(&spec, end - before).unwrap();
+        let month = Duration::days(30);
+        assert!(!state(month + Duration::SECOND).needs_review());
+        assert!(matches!(state(month), Certificate::Soon(_)));
+        assert_eq!(
+            state(Duration::SECOND).caption(),
+            "만료 임박  2027.01.01 07:05 KST"
+        );
+        assert!(matches!(state(Duration::ZERO), Certificate::Expired(_)));
+        assert!(state(-Duration::DAY).needs_review());
+    }
+
+    #[test]
+    fn missing_results_and_invalid_dates_do_not_imply_expiry() {
+        let mut spec = https();
+        for result in [
+            "",
+            "인증서 발급 대기 또는 연결 확인 필요",
+            "인증서 만료 Feb 29 20:35:01 2026 GMT",
+            "인증서 만료 Dec 31 23:59:59 9999 GMT",
+            "인증서 만료 Feb 29 20:35:01 2028 KST",
+            "인증서 만료 Mar 13 03:01:09 2029 GMT extra",
+        ] {
+            spec.certificate = result.into();
+            assert_eq!(
+                Certificate::read(&spec, OffsetDateTime::UNIX_EPOCH),
+                Some(Certificate::Unknown),
+                "{result}"
+            );
+        }
+        assert!(expiry("인증서 만료 Feb 29 20:35:01 2028 GMT").is_some());
+        assert!(expiry("인증서 만료 Mar  2 03:01:09 2029 GMT").is_some());
+    }
+
+    #[test]
+    fn certificate_review_excludes_http_and_local_only_projects() {
+        let mut spec = https();
+        spec.https = false;
+        assert_eq!(Certificate::read(&spec, OffsetDateTime::UNIX_EPOCH), None);
+        spec.domain.clear();
+        spec.https = true;
+        assert_eq!(Certificate::read(&spec, OffsetDateTime::UNIX_EPOCH), None);
+    }
+}
