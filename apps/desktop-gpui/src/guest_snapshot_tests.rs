@@ -104,6 +104,29 @@ fn snapshot_validation_denies_reserved_names_duplicates_and_inconsistent_state()
 }
 
 #[test]
+fn a_revised_snapshot_must_pass_validation_with_its_new_fields() {
+    for kind in ["qemu", "lxc"] {
+        let (mut item, details) = load(kind);
+        let initial = details.prepare(&item, "save-1", "업데이트 전").unwrap();
+        assert!(
+            details
+                .prepare(&item, "recent", &initial.description)
+                .is_err()
+        );
+        let revised = details.prepare(&item, " save-2 ", " 수정된 설명 ").unwrap();
+        assert_eq!(revised.name, "save-2");
+        assert_eq!(revised.description, "수정된 설명");
+
+        item.snapshot = false;
+        assert!(
+            details
+                .prepare(&item, &revised.name, &revised.description)
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn sends_snapshot_form_once_and_polls_only_matching_task() {
     let owner = Arc::new(());
     for (kind, job, exit) in [
