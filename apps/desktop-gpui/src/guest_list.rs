@@ -52,34 +52,54 @@ pub(super) fn ram(i: &Item) -> Option<u64> {
     i.mem.filter(|_| i.guest.status == "running")
 }
 
+pub(super) const PAGE_SIZE: usize = 20;
+
 #[derive(Default)]
 pub(super) struct GuestList {
     pub kind: &'static str,
     pub state: StatusFilter,
     pub order: Order,
+    pub page: usize,
+}
+
+fn matches(item: &Item, terms: &[&str]) -> bool {
+    if terms.is_empty() {
+        return true;
+    }
+    let guest = &item.guest;
+    let label = guest.label().to_lowercase();
+    let tags = item.tags.as_deref().unwrap_or_default().to_lowercase();
+    terms.iter().copied().all(|term| {
+        if let Some(id) = term.strip_prefix('#') {
+            return id.bytes().all(|c| c.is_ascii_digit())
+                && id.parse::<u32>().ok() == Some(guest.vmid);
+        }
+        if let Some(node) = term.strip_prefix("node:") {
+            return !node.is_empty() && node.eq_ignore_ascii_case(&guest.node);
+        }
+        if let Some(tag) = term.strip_prefix("tag:") {
+            return !tag.is_empty() && tags.split(';').any(|t| t.trim() == tag);
+        }
+        label.contains(term) || tags.contains(term)
+    })
 }
 
 impl GuestList {
+    // 조회 중 목록이 줄어들어도 비어 있는 마지막 페이지에 머물지 않는다.
+    pub fn range(&self, count: usize) -> std::ops::Range<usize> {
+        let start = self.page.min(count.saturating_sub(1) / PAGE_SIZE) * PAGE_SIZE;
+        start..count.min(start.saturating_add(PAGE_SIZE))
+    }
+
     pub fn select<'a>(&self, items: &'a [Item], query: &str) -> Vec<&'a Item> {
         let query = query.trim().to_lowercase();
-        let exact_id = query
-            .strip_prefix('#')
-            .filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
-            .map(|id| id.parse::<u32>().ok());
+        let terms: Vec<_> = query.split_whitespace().collect();
         let mut shown: Vec<_> = items
             .iter()
             .filter(|i| {
                 (self.kind.is_empty() || i.guest.kind == self.kind)
                     && self.state.matches(i)
-                    && if let Some(id) = exact_id {
-                        id == Some(i.guest.vmid)
-                    } else {
-                        query.is_empty()
-                            || i.guest.label().to_lowercase().contains(&query)
-                            || i.tags
-                                .as_deref()
-                                .is_some_and(|tags| tags.to_lowercase().contains(&query))
-                    }
+                    && matches(i, &terms)
             })
             .collect();
         // 실제 0과 미측정을 구분하고, 갱신 시 동률인 행이 뒤섞이지 않도록 한다.
