@@ -193,3 +193,17 @@ impl Pane {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::log_position;
+    #[test]
+    fn log_indicator_tracks_history_bounds_even_in_a_small_split() {
+        assert_eq!(log_position(100., 10, 0, 0), None);
+        assert_eq!(log_position(100., 10, 30, 30), Some((0., 25.)));
+        assert_eq!(log_position(100., 10, 30, 15), Some((37.5, 25.)));
+        assert_eq!(log_position(100., 10, 30, 0), Some((75., 25.)));
+        assert_eq!(log_position(15., 2, 600, 600), Some((0., 15.)));
+        assert_eq!(log_position(70., 3, 600, 999), Some((0., 18.)));
+    }
+}
