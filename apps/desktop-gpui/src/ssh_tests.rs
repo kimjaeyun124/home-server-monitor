@@ -191,3 +191,35 @@ fn g10_live_sessions() {
     assert_eq!(shells + unsupported, running);
     assert!(shells > 0);
 }
+
+#[test]
+fn log_page_moves_overlap_one_row_and_skip_selection_shortcuts() {
+    let step = |key| LogMove::for_key(&gpui::Keystroke::parse(key).unwrap(), 10);
+    assert_eq!(step("pageup"), Some(LogMove::Lines(9)));
+    assert_eq!(step("pagedown"), Some(LogMove::Lines(-9)));
+    assert_eq!(step("cmd-up"), Some(LogMove::Oldest));
+    assert_eq!(step("cmd-down"), Some(LogMove::Latest));
+    for key in ["shift-up", "cmd-shift-down", "ctrl-up", "alt-down", "cmd-f"] {
+        assert_eq!(step(key), None);
+    }
+}
+
+#[test]
+fn log_navigation_stays_in_retained_history_and_resumes_at_the_end() {
+    let mut log = new_engine(true);
+    LogMove::Oldest.apply(&mut log);
+    assert_eq!(log.render_snapshot(Default::default()).scrollback_offset, 0);
+    log.process_output("line\r\n".repeat(850).as_bytes());
+    LogMove::Oldest.apply(&mut log);
+    let first = log.render_snapshot(Default::default());
+    assert_eq!(first.scrollback_offset, first.history_size);
+    assert_eq!(first.history_size, 600);
+    LogMove::Lines(-23).apply(&mut log);
+    assert_eq!(
+        log.render_snapshot(Default::default()).scrollback_offset,
+        577
+    );
+    LogMove::Latest.apply(&mut log);
+    log.process_output(b"another line\r\n");
+    assert_eq!(log.render_snapshot(Default::default()).scrollback_offset, 0);
+}
