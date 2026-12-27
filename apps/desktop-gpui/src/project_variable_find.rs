@@ -285,3 +285,39 @@ impl Finder {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn name_lookup_keeps_row_numbers_and_prioritizes_exact_case() {
+        let keys = [
+            "DATABASE_URL",
+            "DB_URL_OLD",
+            "db_url",
+            "DB_URL",
+            "",
+            "DB_URL",
+        ];
+        assert_eq!(matches(keys.into_iter(), ""), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(matches(keys.into_iter(), "DB_URL"), [3, 5, 2, 1]);
+        assert_eq!(matches(keys.into_iter(), "  url  DB "), [1, 2, 3, 5]);
+        assert_eq!(matches(keys.into_iter(), "#5"), [4]);
+        assert_eq!(matches(keys.into_iter(), "#6"), [5]);
+        for wrong in ["#0", "#7", "#-1", "#3x", "#999999999999999999999999"] {
+            assert!(matches(keys.into_iter(), wrong).is_empty());
+        }
+    }
+    #[test]
+    fn accidental_value_in_a_key_field_is_hidden_and_unsearchable() {
+        let keys = [" APP_NAME ", "PASSWORD=sample", "API KEY", "X\nY"];
+        assert_eq!(display_key(keys[0]), "APP_NAME");
+        assert!(keys[1..].iter().all(|s| display_key(s).is_empty()));
+        assert!(matches(keys.into_iter(), "sample").is_empty());
+        assert!(matches(keys.into_iter(), "PASSWORD").is_empty());
+        assert_eq!(matches(keys.into_iter(), "#2"), [1]);
+        assert_eq!(display_key(&"a".repeat(128)).len(), 128);
+        assert!(display_key(&"b".repeat(129)).is_empty());
+    }
+}
