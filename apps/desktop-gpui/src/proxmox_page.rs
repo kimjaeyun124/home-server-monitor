@@ -43,6 +43,7 @@ pub(super) struct Panel {
     list: GuestList,
     list_scroll: gpui::ScrollHandle,
     current_row: gpui::ScrollAnchor,
+    reveal_cursor: std::cell::Cell<bool>,
     compare: Option<guest_compare::Comparison>,
     selected: Option<Selection>,
     switch: Option<guest_switch::Review>,
@@ -54,9 +55,17 @@ impl Panel {
     pub fn new(cx: &mut Context<Dashboard>) -> Self {
         let search = Input::new(cx, "이름 · #번호 · 태그 · 노드", "", false);
         let list_scroll = gpui::ScrollHandle::new();
-        cx.observe(&search, |this, _, cx| {
+        cx.observe(&search, |this, field, cx| {
             this.pve.pending = None;
-            this.pve.list.page = 0;
+            let input = field.read(cx);
+            let query = if this.pve.compare.is_some() || input.composing() {
+                ""
+            } else {
+                input.text.as_str()
+            };
+            this.pve
+                .list
+                .search_changed(&this.monitor.read(cx).pve.items, query);
             this.pve.list_scroll.set_offset(Default::default());
             cx.notify()
         })
@@ -69,6 +78,7 @@ impl Panel {
             vm_input: Input::new(cx, "사용자@IPv4 또는 사용자@IPv4:포트", "", false),
             vm_error: None,
             list: GuestList::default(),
+            reveal_cursor: Default::default(),
             current_row: gpui::ScrollAnchor::for_handle(list_scroll.clone()),
             list_scroll,
             compare: None,
@@ -123,6 +133,7 @@ impl Panel {
     }
 
     pub fn dismiss(&mut self, cx: &mut gpui::App) {
+        self.list.cursor = None;
         self.dismiss_switch();
         self.pending = None;
         self.compare = None;
@@ -149,6 +160,24 @@ pub(super) fn memory(bytes: u64) -> String {
         format!("{mib:.0} MiB")
     }
 }
+// 새 페이지의 행은 레이아웃 후에 위치가 정해진다. 방향키 입력 때만 잘린 만큼 이동한다.
+fn reveal_row(scroll: gpui::ScrollHandle) -> impl IntoElement {
+    gpui::canvas(
+        move |item, w, _| {
+            let view = scroll.bounds();
+            let shift =
+                (view.top() - item.top()).max(px(0.)) + (view.bottom() - item.bottom()).min(px(0.));
+            if shift != px(0.) {
+                scroll.set_offset(scroll.offset() + gpui::point(px(0.), shift));
+                w.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
 fn metric(title: &'static str, value: String) -> Div {
     col()
         .gap(px(3.))
@@ -338,6 +367,7 @@ impl Dashboard {
                 .when(to != page, |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| {
                         this.pve.list.page = to;
+                        this.pve.list.cursor = None;
                         this.pve.pending = None;
                         this.pve.list_scroll.set_offset(Default::default());
                         cx.notify();
@@ -366,6 +396,7 @@ impl Dashboard {
                                 return;
                             }
                             this.pve.list.page = index;
+                            this.pve.list.cursor = None;
                             this.pve.pending = None;
                             this.pve.list_scroll.set_offset(Default::default());
                             // 다른 페이지의 행은 레이아웃을 마친 후에야 실제 위치를 알 수 있다.
@@ -383,7 +414,52 @@ impl Dashboard {
             .when(last > 1, |r| r.child(go("끝", last)))
     }
 
-    fn pve_list(&self, m: &Monitor, cx: &Context<Self>) -> Div {
+    fn guest_result_key(
+        &mut self,
+        event: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke.key;
+        let mods = event.keystroke.modifiers;
+        let input = self.pve.search.read(cx);
+        if self.pve.compare.is_some()
+            || !input.focus.is_focused(w)
+            || input.composing()
+            || mods.platform
+            || mods.shift
+            || mods.alt
+            || mods.control
+            || !matches!(key.as_str(), "up" | "down" | "enter" | "escape")
+        {
+            return false;
+        }
+        if key == "escape" {
+            if !input.text.is_empty() {
+                return false;
+            }
+            self.pve.list.cursor = None;
+            w.focus(&self.focus, cx);
+        } else {
+            let items = &self.monitor.read(cx).pve.items;
+            let shown = self.pve.list.select(items, &input.text);
+            if key == "enter" {
+                if !event.is_held
+                    && let Some(i) = self.pve.list.pointed(&shown)
+                {
+                    let target = shown[i].guest.clone();
+                    self.choose_guest(&target, w, cx);
+                }
+            } else {
+                self.pve.list.step(&shown, key == "up");
+                self.pve.reveal_cursor.set(true);
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    fn pve_list(&self, m: &Monitor, w: &Window, cx: &Context<Self>) -> Div {
         if let Some(choice) = &self.pve.switch {
             return choice.view(cx);
         }
@@ -393,6 +469,8 @@ impl Dashboard {
             return c.summary(m, cx);
         }
         let picking = compare.is_some();
+        let keyboard = !picking && self.pve.search.read(cx).focus.is_focused(w);
+        let reveal = self.pve.reveal_cursor.take();
         let (vm, lxc, running) = p.counts();
         let query = self.pve.search.read(cx).text.trim();
         let list = &self.pve.list;
@@ -417,6 +495,7 @@ impl Dashboard {
                         MUTED,
                     ))
                     .child(div().ml_auto())
+                    .when(keyboard, |r| r.child(label("↑↓ 탐색   ↵ 열기", 11., MUTED)))
                     .when(p.items.len() >= 2 || picking, |r| {
                         r.child(self.compare_button(picking, cx))
                     })
@@ -438,6 +517,7 @@ impl Dashboard {
                             .child(label(count.to_string(), 11., MUTED))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pve.list.kind = kind;
+                                this.pve.list.cursor = None;
                                 this.pve.list.page = 0;
                                 this.pve.pending = None;
                                 cx.notify();
@@ -471,6 +551,7 @@ impl Dashboard {
                         button(title, title, list.state == state).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.pve.list.state = state;
+                                this.pve.list.cursor = None;
                                 this.pve.list.page = 0;
                                 this.pve.pending = None;
                                 cx.notify();
@@ -482,6 +563,7 @@ impl Dashboard {
                         button(title, title, list.order == order).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.pve.list.order = order;
+                                this.pve.list.cursor = None;
                                 this.pve.list.page = 0;
                                 this.pve.pending = None;
                                 cx.notify();
@@ -508,6 +590,7 @@ impl Dashboard {
             let guest = &item.guest;
             let id = guest.vmid;
             let selected = compare.map_or(current_id == Some(id), |c| c.contains(guest));
+            let pointed = keyboard && list.cursor.as_ref() == Some(guest);
             let full = compare.is_some_and(|c| c.full() && !selected);
             let target = guest.clone();
             let running = guest.status == "running";
@@ -552,6 +635,12 @@ impl Dashboard {
                     .rounded(px(8.))
                     .when(!full, |r| r.cursor_pointer())
                     .when(selected, |r| r.bg(rgb(BLUE_BG)))
+                    .when(pointed && reveal, |r| {
+                        r.relative().child(reveal_row(self.pve.list_scroll.clone()))
+                    })
+                    .when(pointed, |r| {
+                        r.border_1().border_color(rgb(CPU)).bg(rgb(0xf4f8ff))
+                    })
                     .hover(|r| r.bg(rgb(0xf0f5ff)))
                     .child(icon(
                         if kind == "VM" {
@@ -594,6 +683,12 @@ impl Dashboard {
                                 "선택 한도"
                             } else {
                                 "＋ 비교"
+                            }
+                        } else if pointed {
+                            if selected {
+                                "선택됨  ↵"
+                            } else {
+                                "열기  ↵"
                             }
                         } else if selected {
                             "선택됨  ›"
@@ -961,7 +1056,7 @@ impl Dashboard {
                         .child(self.guest_access(m, item, cx))
                 };
             } else {
-                body = body.child(self.pve_list(m, cx))
+                body = body.child(self.pve_list(m, w, cx))
             }
         }
         row()
@@ -991,6 +1086,10 @@ impl Dashboard {
                         {
                             cx.stop_propagation();
                         }
+                        return;
+                    }
+                    if this.guest_result_key(e, w, cx) {
+                        cx.stop_propagation();
                         return;
                     }
                     let m = k.modifiers;

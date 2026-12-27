@@ -1,5 +1,5 @@
 //! 원본 인벤토리와 선택 상태를 유지하고 표시할 행만 필터링한다.
-use super::Item;
+use super::{Guest, Item};
 use std::cmp::Ordering;
 
 #[derive(Copy, Clone, Default, PartialEq)]
@@ -60,6 +60,7 @@ pub(super) struct GuestList {
     pub state: StatusFilter,
     pub order: Order,
     pub page: usize,
+    pub cursor: Option<Guest>,
 }
 
 fn matches(item: &Item, terms: &[&str]) -> bool {
@@ -85,6 +86,38 @@ fn matches(item: &Item, terms: &[&str]) -> bool {
 }
 
 impl GuestList {
+    pub fn search_changed(&mut self, items: &[Item], query: &str) {
+        self.page = 0;
+        self.cursor = None;
+        if !query.trim().is_empty()
+            && let [only] = self.select(items, query).as_slice()
+        {
+            self.cursor = Some(only.guest.clone());
+        }
+    }
+
+    // 갱신으로 순위가 바뀌어도 같은 행 번호에 들어온 다른 게스트를 열지 않는다.
+    pub fn pointed(&self, shown: &[&Item]) -> Option<usize> {
+        let cursor = self.cursor.as_ref()?;
+        self.range(shown.len()).find(|&i| &shown[i].guest == cursor)
+    }
+
+    pub fn step(&mut self, shown: &[&Item], up: bool) {
+        if shown.is_empty() {
+            self.cursor = None;
+            return;
+        }
+        let page = self.range(shown.len());
+        let index = match (self.pointed(shown), up) {
+            (None, true) => page.end - 1,
+            (None, false) => page.start,
+            (Some(i), true) => i.saturating_sub(1),
+            (Some(i), false) => (i + 1).min(shown.len() - 1),
+        };
+        self.page = index / PAGE_SIZE;
+        self.cursor = Some(shown[index].guest.clone());
+    }
+
     // 조회 중 목록이 줄어들어도 비어 있는 마지막 페이지에 머물지 않는다.
     pub fn range(&self, count: usize) -> std::ops::Range<usize> {
         let start = self.page.min(count.saturating_sub(1) / PAGE_SIZE) * PAGE_SIZE;
@@ -135,6 +168,60 @@ mod tests {
             .iter()
             .map(|i| i.guest.vmid)
             .collect()
+    }
+
+    #[test]
+    fn points_to_a_unique_match_but_never_substitutes_a_different_guest_on_enter() {
+        let mut list = GuestList::default();
+        let mut items = inventory();
+        for query in ["", "db", "missing"] {
+            list.search_changed(&items, query);
+            assert!(list.cursor.is_none());
+        }
+        list.search_changed(&items, "#2");
+        assert_eq!(list.pointed(&list.select(&items, "#2")), Some(0));
+        items[1].guest.name = "replacement".into();
+        assert!(list.pointed(&list.select(&items, "#2")).is_none());
+        list.search_changed(&items, "replacement");
+        items[1].guest.status = "stopped".into();
+        assert!(list.pointed(&list.select(&items, "replacement")).is_none());
+    }
+
+    #[test]
+    fn arrows_cross_both_page_edges_and_clamp_at_the_last_item() {
+        let mut items = vec![inventory()[1].clone(); PAGE_SIZE + 1];
+        for (i, item) in items.iter_mut().enumerate() {
+            item.guest.vmid = i as u32 + 200;
+        }
+        let mut list = GuestList::default();
+        let shown = list.select(&items, "");
+        list.step(&shown, true);
+        assert_eq!(list.pointed(&shown), Some(PAGE_SIZE - 1));
+        list.step(&shown, false);
+        list.step(&shown, false);
+        assert_eq!(list.page, 1);
+        assert_eq!(list.pointed(&shown), Some(PAGE_SIZE));
+        list.step(&shown, true);
+        assert_eq!(list.page, 0);
+        assert_eq!(list.pointed(&shown), Some(PAGE_SIZE - 1));
+        list.step(&[], false);
+        assert!(list.cursor.is_none());
+    }
+
+    #[test]
+    fn keeps_the_candidate_when_only_measurements_change() {
+        let mut items = inventory();
+        let mut list = GuestList {
+            order: Order::Cpu,
+            ..Default::default()
+        };
+        list.step(&list.select(&items, ""), false);
+        assert_eq!(list.cursor.as_ref().unwrap().vmid, 2);
+        items[0].cpu = Some(0.9);
+        let shown = list.select(&items, "");
+        assert_eq!(list.pointed(&shown), Some(1));
+        list.step(&shown, true);
+        assert_eq!(list.cursor.unwrap().vmid, 4);
     }
 
     #[test]
