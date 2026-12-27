@@ -7,6 +7,11 @@ use crate::{
     ubuntu::value,
 };
 
+#[path = "node_trend.rs"]
+mod node_trend;
+use node_trend::Signal;
+pub(super) use node_trend::Trend;
+
 fn speed(n: f64) -> String {
     if n >= 1_000_000. {
         format!("{:.1} MB/s", n / 1_000_000.)
@@ -24,14 +29,13 @@ fn title(path: &str, text: &'static str) -> Div {
         .child(label(text, 13., MUTED))
 }
 
-fn metrics(s: &Snapshot, summary: &Overview) -> Div {
+fn metrics(s: &Snapshot, summary: &Overview, trend: &Trend, cx: &Context<Dashboard>) -> Div {
     let used = memory(s.ram - s.available);
     let specs = [
-        (CHIP, "CPU", "%", format!("논리 코어 {}개", s.cores), 30.),
+        (CHIP, Signal::Cpu, format!("논리 코어 {}개", s.cores), 30.),
         (
             TEMP,
-            "CPU 온도",
-            "°C",
+            Signal::Temperature,
             if s.temperature.is_some() {
                 "CPU 센서"
             } else {
@@ -42,8 +46,7 @@ fn metrics(s: &Snapshot, summary: &Overview) -> Div {
         ),
         (
             MEMORY_ICON,
-            "메모리",
-            "%",
+            Signal::Memory,
             format!("{used} / {}", memory(s.ram)),
             20.,
         ),
@@ -57,14 +60,37 @@ fn metrics(s: &Snapshot, summary: &Overview) -> Div {
         .gap(px(10.))
         .flex_shrink_0()
         .children(specs.into_iter().zip(&summary.series).map(
-            |((path, name, unit, detail, span), samples)| {
+            |((path, signal, detail, span), samples)| {
+                let active = trend.signal == Some(signal);
                 card()
+                    .id(("node-trend", signal as usize))
+                    .role(gpui::Role::Button)
+                    .aria_label(format!(
+                        "{} 추이 {}",
+                        signal.name(),
+                        if active { "접기" } else { "보기" }
+                    ))
+                    .cursor_pointer()
+                    .hover(|v| v.bg(rgb(0xf5f8ff)))
+                    .when(active, |v| v.border_color(rgb(CPU)).bg(rgb(0xf5f8ff)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.node_trend.choose(signal);
+                        cx.notify();
+                    }))
                     .p(px(14.))
                     .gap(px(6.))
                     .flex_1()
                     .min_w_0()
-                    .child(title(path, name))
-                    .child(bold(value(samples.back().copied(), unit), 22.))
+                    .child(title(path, signal.name()).child(div().ml_auto().child(icon(
+                        if active {
+                            "M6 15l6-6 6 6"
+                        } else {
+                            "M6 9l6 6 6-6"
+                        },
+                        MUTED,
+                        14.,
+                    ))))
+                    .child(bold(value(samples.back().copied(), signal.unit()), 22.))
                     .child(label(detail, 12., MUTED).truncate())
                     .child(crate::tray_panel::sparkline(
                         samples.iter().copied().collect(),
@@ -219,7 +245,10 @@ impl Dashboard {
             };
             return body.child(card().p(px(16.)).child(label(message, 13., MUTED)));
         };
-        body.child(metrics(s, summary))
+        body.child(metrics(s, summary, &self.node_trend, cx))
+            .when_some(self.node_trend.signal, |body, signal| {
+                body.child(self.node_trend.view(signal, summary, cx))
+            })
             .child(system(s))
             .child(self.node_guest_card(&m.pve.items, &s.node, cx))
             .child(storage(s))
