@@ -1,5 +1,7 @@
 //! 저장 공간에서 사용하는 파일 목록과 전송 확인 화면.
+use super::storage_sort::regular_bytes;
 use super::*;
+use crate::dashboard::console::ToolLabel;
 use time::{OffsetDateTime, UtcOffset};
 
 const FOLDER: &str = "M3 5h7l2 3h9v11H3z M3 10h18";
@@ -95,6 +97,10 @@ impl Dashboard {
                 if this.files.busy.is_some() || e.is_held {
                     return;
                 }
+                if this.files.browser_key(e, w, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 let field = match this.files.mode {
                     Mode::Open => Some(&this.files.root),
                     Mode::Name(_) => Some(&this.files.name),
@@ -152,7 +158,10 @@ impl Dashboard {
         let location = folder.display();
         let moving = matches!(f.mode, Mode::Move { .. });
         if normal || moving {
-            let mut path = row().gap(px(7.));
+            let mut path = row()
+                .id("storage-path")
+                .anchor_scroll(Some(f.path_anchor.clone()))
+                .gap(px(7.));
             if !folder.path.is_empty() && idle && ready {
                 path =
                     path.child(control("root-folder", "처음", false).on_click(
@@ -173,6 +182,7 @@ impl Dashboard {
             path = path
                 .child(label(location.clone(), 12., INK).flex_1().min_w_0())
                 .child(div().w(px(162.)).child(f.search.clone()))
+                .child(label("⌘F", 11., MUTED))
                 .when(idle && ready, |r| {
                     r.child(
                         control("files-refresh", "새로고침", false).on_click(cx.listener(
@@ -262,23 +272,21 @@ impl Dashboard {
 
     fn folder_rows(&self, list: &Listing, active: bool, cx: &Context<Self>) -> Div {
         let f = &self.files;
-        let filter = f.search.read(cx).text.trim().to_lowercase();
-        let mut items = list.entries.iter().filter(|item| {
-            if let Mode::Move {
-                source,
-                item: original,
-            } = &f.mode
-                && (item.kind != Kind::Folder
-                    || (source == &list.folder && original.name == item.name))
-            {
-                return false;
-            }
-            filter.is_empty() || item.name.to_lowercase().contains(&filter)
-        });
-        let count = items.clone().count();
-        let mut summary = row()
-            .gap(px(6.))
-            .child(label(format!("{count}개 항목"), 12., MUTED));
+        let filter = &f.search.read(cx).text;
+        let items = f.view.items(list, &f.mode, filter);
+        let count = items.len();
+        let browsing = matches!(f.mode, Mode::Browse);
+        let mut summary =
+            row()
+                .flex_wrap()
+                .gap(px(6.))
+                .child(label(format!("{count}개 항목"), 12., MUTED));
+        if browsing && items.iter().any(|i| i.kind == Kind::File) {
+            let size = regular_bytes(&items)
+                .map(size_label)
+                .unwrap_or_else(|| "합계 범위 초과".into());
+            summary = summary.child(label(format!("  ·  파일 합계 {size}"), 12., INK));
+        }
         if list.skipped > 0 {
             summary = summary.child(label(
                 format!("표시할 수 없는 항목 {}개 제외", list.skipped),
@@ -289,6 +297,9 @@ impl Dashboard {
         let (summary, start) = self.file_pages(summary, count, cx);
         col()
             .gap(px(4.))
+            .when(browsing, |v| {
+                v.child(self.file_filters(!filter.is_empty(), cx))
+            })
             .child(summary)
             .child(
                 row()
@@ -296,13 +307,25 @@ impl Dashboard {
                     .px(px(8.))
                     .bg(rgb(0xf6f8fb))
                     .rounded(px(6.))
-                    .child(label("이름", 12., MUTED).flex_1())
-                    .child(label("크기", 12., MUTED).text_right().w(px(85.)))
-                    .child(label("수정일 (KST)", 12., MUTED).text_right().w(px(126.)))
+                    .child(
+                        self.file_column(Column::Name, "이름", browsing, cx)
+                            .flex_1(),
+                    )
+                    .child(
+                        self.file_column(Column::Size, "크기", browsing, cx)
+                            .justify_end()
+                            .w(px(85.)),
+                    )
+                    .child(
+                        self.file_column(Column::Modified, "수정일 (KST)", browsing, cx)
+                            .justify_end()
+                            .w(px(126.)),
+                    )
                     .child(div().w(px(135.))),
             )
             .when(count == 0, |r| {
-                let hint = if !filter.is_empty() {
+                let hint = if !filter.trim().is_empty() || (browsing && f.view.scope != Scope::All)
+                {
                     "검색 결과가 없습니다."
                 } else if matches!(f.mode, Mode::Move { .. }) {
                     "이 위치에는 다른 하위 폴더가 없습니다."
@@ -313,12 +336,79 @@ impl Dashboard {
             })
             .children(
                 items
-                    .by_ref()
+                    .into_iter()
                     .skip(start)
                     .take(PAGE)
                     .enumerate()
                     .map(|(i, item)| self.file_row(i, item, active, cx)),
             )
+            .when(count > PAGE, |v| {
+                v.child(
+                    div()
+                        .id("file-footer")
+                        .pt(px(4.))
+                        .child(self.file_pages(row().gap(px(6.)), count, cx).0),
+                )
+            })
+    }
+
+    fn file_filters(&self, searching: bool, cx: &Context<Self>) -> Div {
+        let mut tabs = row().gap(px(4.)).flex_wrap();
+        for (id, (scope, title)) in [
+            (Scope::All, "전체"),
+            (Scope::Files, "파일"),
+            (Scope::Folders, "폴더"),
+            (Scope::Other, "링크 · 기타"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tabs = tabs.child(
+                button(("file-type", id), title, self.files.view.scope == scope).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.files.view.scope = scope;
+                        this.files.page = 0;
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        tabs.when(searching || self.files.view != View::default(), |v| {
+            v.child(
+                button("file-reset", "초기화", false)
+                    .ml_auto()
+                    .on_click(cx.listener(|this, _, _, cx| this.files.reset_view(cx))),
+            )
+        })
+    }
+
+    fn file_column(
+        &self,
+        column: Column,
+        title: &'static str,
+        browsing: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let view = &self.files.view;
+        let selected = browsing && view.column == column;
+        let color = if selected { CPU } else { MUTED };
+        row()
+            .id(title)
+            .h_full()
+            .gap(px(5.))
+            .child(label(title, 12., color))
+            .when(selected, |v| {
+                v.child(label(if view.descending { "↓" } else { "↑" }, 12., color))
+            })
+            .when(browsing, |v| {
+                v.cursor_pointer()
+                    .hover(|s| s.bg(rgb(BLUE_BG)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.files.view.sort_by(column);
+                        this.files.page = 0;
+                        cx.notify();
+                    }))
+            })
     }
 
     fn file_pages(&self, mut summary: Div, count: usize, cx: &Context<Self>) -> (Div, usize) {
@@ -328,7 +418,8 @@ impl Dashboard {
                 .child(div().flex_1())
                 .when(page > 0, |r| {
                     r.child(control("files-prev", "이전", false).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                        move |this, _, w, cx| {
+                            this.files.path_anchor.scroll_to(w, cx);
                             this.files.page = page - 1;
                             cx.notify();
                         },
@@ -341,7 +432,8 @@ impl Dashboard {
                 ))
                 .when((page + 1) * PAGE < count, |r| {
                     r.child(control("files-next", "다음", false).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                        move |this, _, w, cx| {
+                            this.files.path_anchor.scroll_to(w, cx);
                             this.files.page = page + 1;
                             cx.notify();
                         },
@@ -360,6 +452,7 @@ impl Dashboard {
             Kind::Other => "기타".into(),
         };
         let name = item.name.clone();
+        let full_name = name.clone();
         let mut actions = row().w(px(135.)).justify_end().gap(px(4.));
         if active
             && matches!(self.files.mode, Mode::Browse)
@@ -398,6 +491,7 @@ impl Dashboard {
             .child(
                 row()
                     .id(("entry", i))
+                    .tooltip(move |_, cx| cx.new(|_| ToolLabel(full_name.clone().into())).into())
                     .gap(px(8.))
                     .min_w_0()
                     .flex_1()

@@ -669,6 +669,9 @@ impl Dashboard {
             .when(self.page == Page::Docker, |v| {
                 v.track_scroll(&self.guest_tools.scroll)
             })
+            .when(self.page == Page::Storage, |v| {
+                v.track_scroll(&self.files.scroll)
+            })
             .when(
                 self.page == Page::Deployments && self.delivery.native(),
                 |v| v.track_scroll(&self.projects.scroll),
@@ -882,6 +885,13 @@ impl Dashboard {
                 if this.page == Page::Deployments
                     && this.pve.route(this.monitor.read(cx)).is_some()
                     && this.delivery.search_key(e, w, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.page == Page::Storage
+                    && this.pve.route(this.monitor.read(cx)).is_some()
+                    && this.files.browser_key(e, w, cx)
                 {
                     cx.stop_propagation();
                     return;
