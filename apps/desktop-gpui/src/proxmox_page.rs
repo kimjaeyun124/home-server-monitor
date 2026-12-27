@@ -1298,3 +1298,41 @@ impl Dashboard {
             })
     }
 }
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+
+    fn sample(kind: &str, name: &str) -> Guest {
+        serde_json::from_value(serde_json::json!({
+            "type":kind,"name":name,"node":"lab-1","vmid":711,"status":"running"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn target_preserves_type_id_node_and_host_even_if_no_guest_name_is_set() {
+        let vm = sample("qemu", "  ");
+        let host = "192.0.2.105";
+        assert_eq!(guest_badge(&vm), "VM 711");
+        assert_eq!(guest_name(&vm), "이름 없음");
+        assert_eq!(target_hint(host, None), "Proxmox   192.0.2.105");
+        let container = sample("lxc", "workshop");
+        let hint = target_hint(host, Some(&container));
+        assert!(hint.contains("LXC 711") && hint.contains("workshop"));
+        assert!(hint.contains("lab-1") && hint.contains(host));
+    }
+
+    #[test]
+    fn long_names_wrap_without_loss_or_extra_control_lines() {
+        let host = format!("{}.lab.test", "pve".repeat(18));
+        let name = "가".repeat(86);
+        let hint = target_hint(&host, Some(&sample("qemu", &name)));
+        let joined = hint.replace('\n', "");
+        assert!(joined.contains(&name) && joined.contains(&host));
+        assert!(hint.lines().all(|row| row.chars().count() <= 56));
+        let hint = target_hint("lab.test", Some(&sample("lxc", "lab\nserver")));
+        assert_eq!(hint.lines().count(), 3);
+        assert!(hint.contains("lab server"));
+    }
+}
