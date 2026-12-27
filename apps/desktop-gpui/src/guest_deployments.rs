@@ -104,6 +104,10 @@ impl Panel {
         self.tab == Tab::Dokploy
     }
 
+    pub(super) fn reading_runtime(&self) -> bool {
+        self.busy
+    }
+
     pub(super) fn native(&self) -> bool {
         self.tab == Tab::Projects
     }
@@ -188,6 +192,25 @@ fn container_line(
 }
 
 impl Dashboard {
+    pub(super) fn view_project_containers(
+        &mut self,
+        name: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.delivery.native() || self.delivery.busy {
+            return;
+        }
+        self.delivery.tab = Tab::Runtime;
+        self.delivery.filter = Filter::for_project(name);
+        self.delivery
+            .search
+            .update(cx, |input, cx| input.set(String::new(), cx));
+        self.open_guest_deployments(cx);
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     pub(super) fn open_guest_deployments(&mut self, cx: &mut Context<Self>) {
         match self.delivery.tab {
             Tab::Projects => self.load_guest_projects(false, cx),
@@ -282,6 +305,9 @@ impl Dashboard {
                             }
                             this.dokploy.dismiss(cx);
                             this.projects.cancel_confirmation();
+                            if this.delivery.filter.group.is_some() {
+                                this.delivery.reset(cx);
+                            }
                             this.delivery.tab = tab;
                             this.open_guest_deployments(cx);
                             w.focus(&this.focus, cx);
@@ -330,23 +356,29 @@ impl Dashboard {
     fn runtime_filters(&self, results: &Results<'_>, cx: &Context<Self>) -> Div {
         let p = &self.delivery;
         let mut line = row().gap(px(5.)).flex_wrap();
-        for (index, (value, title)) in [
-            (Scope::All, "전체"),
-            (Scope::Compose, "Compose"),
-            (Scope::Swarm, "Swarm"),
-            (Scope::Local, "기타"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            line = line.child(
-                button(("runtime-scope", index), title, p.filter.scope == value).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.delivery.filter.scope = value;
-                        this.delivery.go_to(0, cx);
-                    }),
-                ),
-            );
+        if let Some(group) = &p.filter.group {
+            line = line
+                .child(label("Compose", 12., CPU))
+                .child(bold(group.clone(), 13.).min_w_0().truncate());
+        } else {
+            for (index, (value, title)) in [
+                (Scope::All, "전체"),
+                (Scope::Compose, "Compose"),
+                (Scope::Swarm, "Swarm"),
+                (Scope::Local, "기타"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                line = line.child(
+                    button(("runtime-scope", index), title, p.filter.scope == value).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.delivery.filter.scope = value;
+                            this.delivery.go_to(0, cx);
+                        }),
+                    ),
+                );
+            }
         }
         let changed = p.filter.scope != Scope::All
             || p.filter.attention
@@ -369,8 +401,16 @@ impl Dashboard {
                 .child(div().ml_auto())
                 .when(changed, |v| {
                     v.child(
-                        button("runtime-reset", "초기화", false)
-                            .on_click(cx.listener(|this, _, _, cx| this.delivery.reset(cx))),
+                        button(
+                            "runtime-reset",
+                            if p.filter.group.is_some() {
+                                "전체 현황"
+                            } else {
+                                "초기화"
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.delivery.reset(cx))),
                     )
                 }),
             )
@@ -390,7 +430,9 @@ impl Dashboard {
         let overview = p.catalog.as_ref().map_or_else(
             || "기존 서비스를 조회합니다. 빌드 이력은 각 배포 도구에서 확인하세요.".to_owned(),
             |c| {
-                if p.filter.attention {
+                if p.filter.group.is_some() {
+                    "Compose 이름으로 찾은 결과입니다. 이 목록에서는 소유자와 배포 버전을 확인하지 않습니다.".to_owned()
+                } else if p.filter.attention {
                     "실행 중이 아닌 컨테이너와 복제본 수가 목표보다 적은 서비스를 표시합니다."
                         .to_owned()
                 } else {
@@ -548,7 +590,9 @@ impl Dashboard {
         }
         if results.count == 0 {
             area = area.child(card().p(px(18.)).child(label(
-                if c.compose.is_empty() && c.services.is_empty() && c.local.is_empty() {
+                if p.filter.group.as_ref().is_some_and(|name| !c.compose.contains_key(name)) {
+                    "이름이 일치하는 Compose 컨테이너가 없습니다. 전체 현황에서 다른 서비스를 확인하세요."
+                } else if c.compose.is_empty() && c.services.is_empty() && c.local.is_empty() {
                     "등록된 Docker 서비스가 없습니다."
                 } else {
                     "현재 조건에 맞는 항목이 없습니다."

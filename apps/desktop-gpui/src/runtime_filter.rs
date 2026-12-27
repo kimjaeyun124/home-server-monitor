@@ -17,6 +17,7 @@ pub(super) enum Scope {
 #[derive(Default)]
 pub(super) struct Filter {
     pub scope: Scope,
+    pub group: Option<String>,
     pub attention: bool,
     pub page: usize,
 }
@@ -47,6 +48,15 @@ fn inactive(c: &Container) -> bool {
 }
 
 impl Filter {
+    pub(super) fn for_project(name: &str) -> Self {
+        // 직접 배포에서 쓰는 Compose -p 값이다. 소유권 또는 버전 판정에는 사용하지 않는다.
+        Self {
+            scope: Scope::Compose,
+            group: Some(format!("hsp-{name}")),
+            ..Default::default()
+        }
+    }
+
     pub(super) fn select<'a>(&self, c: &'a Catalog, query: &str) -> Results<'a> {
         let mut result = Results::default();
         let query = query.trim().to_lowercase();
@@ -74,6 +84,9 @@ impl Filter {
         };
         if matches!(self.scope, Scope::All | Scope::Compose) {
             for (name, items) in &c.compose {
+                if self.group.as_ref().is_some_and(|group| name != group) {
+                    continue;
+                }
                 for item in items {
                     if matches(name, &item.name, &item.image, &item.id) && show(inactive(item)) {
                         result.compose.entry(name.as_str()).or_default().push(item);
