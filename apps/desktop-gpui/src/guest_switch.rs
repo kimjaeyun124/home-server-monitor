@@ -206,3 +206,62 @@ impl Dashboard {
         w.focus(&self.focus, cx);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: u32) -> Item {
+        serde_json::from_value(serde_json::json!({
+            "type": "qemu", "node": "lab", "vmid": id, "name": "worker", "status": "running"
+        }))
+        .unwrap()
+    }
+
+    fn review(session: &Arc<()>) -> Review {
+        Review {
+            source: item(701).guest,
+            session: Arc::downgrade(session),
+            target: item(702).guest,
+            offset: Default::default(),
+            warnings: vec![],
+            invalid: false,
+        }
+    }
+
+    #[test]
+    fn usage_change_is_safe_but_reusing_a_guest_number_cancels_the_review() {
+        let session = Arc::new(());
+        let mut pending = review(&session);
+        let current = item(701);
+        let mut target = item(702);
+        let observe = |p: &mut Review, other: &Item| {
+            p.observe(
+                Some((&current.guest, &session)),
+                std::slice::from_ref(other),
+            );
+        };
+        target.mem = Some(123456);
+        observe(&mut pending, &target);
+        assert!(!pending.invalid);
+        target.guest.name = "other".into();
+        observe(&mut pending, &target);
+        assert!(pending.invalid);
+        observe(&mut pending, &item(702));
+        assert!(pending.invalid);
+    }
+
+    #[test]
+    fn new_session_or_interrupted_connection_needs_a_new_decision() {
+        let session = Arc::new(());
+        let other = Arc::new(());
+        let source = item(701).guest;
+        let items = [item(702)];
+        for current in [Some((&source, &other)), None] {
+            let mut pending = review(&session);
+            pending.observe(current, &items);
+            pending.observe(Some((&source, &session)), &items);
+            assert!(pending.invalid);
+        }
+    }
+}
