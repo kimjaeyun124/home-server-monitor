@@ -191,6 +191,8 @@ pub struct Dashboard {
     pve: proxmox_page::Panel,
     node_guests: node_page::Ranking,
     node_trend: node_page::Trend,
+    node_scroll: gpui::ScrollHandle,
+    node_capacity: Option<Entity<Input>>,
     guest_tools: guest_tools::Tools,
     delivery: guest_deployments::Panel,
     dokploy: dokploy_page::Panel,
@@ -287,6 +289,8 @@ impl Dashboard {
             pve: proxmox_page::Panel::new(cx),
             node_guests: Default::default(),
             node_trend: Default::default(),
+            node_scroll: gpui::ScrollHandle::new(),
+            node_capacity: None,
             guest_tools: guest_tools::Tools::new(cx),
             delivery: guest_deployments::Panel::new(cx),
             dokploy: dokploy_page::Panel::new(cx),
@@ -338,6 +342,8 @@ impl Dashboard {
         self.shortcuts = None;
         self.settings_scroll.set_offset(Default::default());
         self.node_trend = Default::default();
+        self.node_capacity = None;
+        self.node_scroll.set_offset(Default::default());
         self.deployment.targets = false;
         self.form = None;
         self.fullscreen = false;
