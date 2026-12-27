@@ -7,6 +7,8 @@ use crate::{
     ubuntu::value,
 };
 
+#[path = "node_capacity.rs"]
+mod node_capacity;
 #[path = "node_trend.rs"]
 mod node_trend;
 use node_trend::Signal;
@@ -197,7 +199,7 @@ fn volumes(caption: &'static str, list: &[Space]) -> Div {
     group
 }
 
-fn storage(s: &Snapshot) -> Div {
+fn storage(s: &Snapshot, dashboard: &Dashboard, cx: &Context<Dashboard>) -> Div {
     let total = if s.disks.is_empty() {
         "물리 디스크 용량 미확인".into()
     } else {
@@ -207,16 +209,53 @@ fn storage(s: &Snapshot) -> Div {
             memory(s.disks.iter().sum())
         )
     };
-    card()
-        .p(px(16.))
-        .gap(px(13.))
-        .child(
-            row()
-                .gap(px(8.))
-                .child(icon(DRIVE, CPU, 17.))
-                .child(bold("저장 공간", 15.))
-                .child(label(total, 13., MUTED).ml_auto()),
-        )
+    let anchor = gpui::ScrollAnchor::for_handle(dashboard.node_scroll.clone());
+    let open = dashboard.node_capacity.is_some();
+    let mut panel = card().p(px(16.)).gap(px(13.)).child(
+        row()
+            .gap(px(8.))
+            .id("storage-summary")
+            .anchor_scroll(Some(anchor.clone()))
+            .child(icon(DRIVE, CPU, 17.))
+            .child(bold("저장 공간", 15.))
+            .child(label(total, 13., MUTED).min_w_0().truncate())
+            .when(
+                open || !s.stores.is_empty() || !s.filesystems.is_empty(),
+                |r| {
+                    r.child(
+                        button(
+                            "capacity-toggle",
+                            if open {
+                                "계산 닫기"
+                            } else {
+                                "공간 계산"
+                            },
+                            open,
+                        )
+                        .ml_auto()
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.toggle_capacity(&anchor, w, cx);
+                        })),
+                    )
+                },
+            ),
+    );
+    if let Some(field) = &dashboard.node_capacity {
+        let (form, extra) = node_capacity::controls(field, cx);
+        panel = panel
+            .min_h(dashboard.node_scroll.bounds().size.height)
+            .child(form);
+        if let Some(extra) = extra {
+            return panel
+                .child(node_capacity::estimates("Proxmox 저장소", &s.stores, extra))
+                .child(node_capacity::estimates(
+                    "파일시스템",
+                    &s.filesystems,
+                    extra,
+                ));
+        }
+    }
+    panel
         .child(volumes("Proxmox 저장소", &s.stores))
         .child(div().h(px(1.)).bg(rgb(LINE)))
         .child(volumes("파일시스템", &s.filesystems))
@@ -251,7 +290,7 @@ impl Dashboard {
             })
             .child(system(s))
             .child(self.node_guest_card(&m.pve.items, &s.node, cx))
-            .child(storage(s))
+            .child(storage(s, self, cx))
     }
 
     fn node_guest_card(&self, items: &[Item], node: &str, cx: &Context<Self>) -> Div {

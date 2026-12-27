@@ -796,6 +796,7 @@ impl Dashboard {
             .id((scroll_area, self.page as usize))
             .overflow_y_scroll()
             .when(dns, |v| v.track_scroll(&self.cloud.scroll))
+            .when(node, |v| v.track_scroll(&self.node_scroll))
             .when(self.page == Page::Hosts, |v| {
                 v.track_scroll(&self.pve.list_scroll)
             })
