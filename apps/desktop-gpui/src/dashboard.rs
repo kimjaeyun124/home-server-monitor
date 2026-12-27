@@ -1589,6 +1589,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repeated_clicks_keep_the_review_until_a_separate_confirmation() {
+        let click = |click_count| {
+            ClickEvent::Mouse(gpui::MouseClickEvent {
+                up: gpui::MouseUpEvent {
+                    click_count,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let mut pending = Some(("vm", 711, "reboot"));
+        for count in [2, 3] {
+            assert_eq!(take_confirmed(&mut pending, &click(count)), None);
+            assert_eq!(pending, Some(("vm", 711, "reboot")));
+        }
+        assert_eq!(
+            take_confirmed(&mut pending, &click(1)),
+            Some(("vm", 711, "reboot"))
+        );
+        assert_eq!(take_confirmed(&mut pending, &click(1)), None);
+    }
+
+    #[test]
     fn proxmox_navigation_requires_a_node_or_its_guest() {
         let mut m = Monitor::demo();
         for (id, show) in [
