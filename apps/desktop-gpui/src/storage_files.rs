@@ -13,6 +13,9 @@ use std::{
 
 #[path = "storage_list.rs"]
 mod list;
+#[path = "storage_sort.rs"]
+mod storage_sort;
+use storage_sort::{Column, Scope, View};
 
 enum Mode {
     Open,
@@ -37,6 +40,8 @@ pub(super) struct State {
     root: Entity<Input>,
     name: Entity<Input>,
     search: Entity<Input>,
+    view: View,
+    path_anchor: gpui::ScrollAnchor,
     page: usize,
     busy: Option<&'static str>,
     progress: Arc<AtomicU64>,
@@ -52,8 +57,11 @@ impl State {
             cx.notify();
         })
         .detach();
+        let scroll = gpui::ScrollHandle::new();
         Self {
-            scroll: Default::default(),
+            path_anchor: gpui::ScrollAnchor::for_handle(scroll.clone()),
+            scroll,
+            view: View::default(),
             owner: Arc::new(()),
             session: None,
             listing: None,
@@ -77,6 +85,53 @@ impl State {
         {
             *self = Self::new(cx);
         }
+    }
+
+    pub(super) fn browser_key(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Dashboard>,
+    ) -> bool {
+        let k = &e.keystroke;
+        let m = k.modifiers;
+        if self.listing.is_none()
+            || self.busy.is_some()
+            || !matches!(self.mode, Mode::Browse | Mode::Move { .. })
+        {
+            return false;
+        }
+        if k.key == "escape" && !e.is_held {
+            let field = self.search.read(cx);
+            if field.focus.is_focused(w) && field.composing() {
+                return true;
+            }
+            if !field.text.is_empty()
+                && (matches!(self.mode, Mode::Browse) || field.focus.is_focused(w))
+            {
+                self.search.update(cx, |i, cx| i.set(String::new(), cx));
+                return true;
+            }
+            if matches!(self.mode, Mode::Browse) && self.view != View::default() {
+                self.reset_view(cx);
+                return true;
+            }
+            return false;
+        }
+        if !m.platform || m.alt || m.control || m.shift || k.key != "f" {
+            return false;
+        }
+        self.path_anchor.scroll_to(w, cx);
+        w.focus(&self.search.read(cx).focus.clone(), cx);
+        cx.notify();
+        true
+    }
+
+    fn reset_view(&mut self, cx: &mut Context<Dashboard>) {
+        self.view = View::default();
+        self.page = 0;
+        self.search.update(cx, |i, cx| i.set(String::new(), cx));
+        cx.notify();
     }
 
     fn folder(&self) -> Option<&Folder> {

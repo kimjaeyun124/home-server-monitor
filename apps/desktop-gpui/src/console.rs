@@ -108,6 +108,18 @@ impl Dashboard {
             }
             return;
         }
+        if self.page == Page::Storage
+            && self
+                .monitor
+                .read(cx)
+                .live
+                .as_ref()
+                .is_some_and(|l| l.latest.is_some())
+            && self.files.browser_key(e, w, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if self.page == Page::Deployments
             && self
                 .monitor
