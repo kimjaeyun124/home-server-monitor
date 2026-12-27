@@ -13,12 +13,15 @@ mod project_list;
 mod project_log;
 #[path = "project_review.rs"]
 mod project_review;
+#[path = "project_versions.rs"]
+mod project_versions;
 use project_log::{HistoryLink, Viewer};
 
 pub(super) struct State {
     search: Entity<Input>,
     filter: project_list::Filter,
     timeline: Option<project_history::Timeline>,
+    versions: project_versions::Versions,
     list_offset: gpui::Point<gpui::Pixels>,
     target: Option<std::sync::Weak<()>>,
     images: bool,
@@ -45,6 +48,7 @@ impl State {
             search,
             filter: Default::default(),
             timeline: None,
+            versions: Default::default(),
             list_offset: Default::default(),
             target: None,
             images: false,
@@ -83,6 +87,7 @@ impl State {
         self.log = (!result.log.is_empty() || (history.is_some() && self.error.is_empty()))
             .then(|| Viewer::new(&result.log, history, cx));
         if let Some(list) = result.projects {
+            self.versions = Default::default();
             self.selected = self
                 .selected
                 .take()
@@ -589,27 +594,24 @@ impl Dashboard {
                 MUTED,
             ));
         }
-        detail = detail.child(bold("최근 배포 이력", 14.));
+        let versions = &self.projects.versions;
+        detail = detail.child(versions.summary(project, cx));
         for (i, e) in project.history.iter().enumerate() {
+            if !versions.show(project, e) {
+                continue;
+            }
             let current = project
                 .config
                 .as_ref()
-                .is_some_and(|s| s.release == e.release);
+                .is_some_and(|s| !s.release.is_empty() && s.release == e.release);
             detail = detail.child(
                 row()
                     .gap(px(7.))
                     .border_t_1()
                     .border_color(rgb(LINE))
                     .pt(px(9.))
-                    .child(
-                        col()
-                            .gap(px(4.))
-                            .flex_1()
-                            .min_w_0()
-                            .child(bold(format!("{}  ·  {}", e.action, e.version), 13.).truncate())
-                            .child(label(e.time.clone(), 12., MUTED)),
-                    )
-                    .when(current && e.id == e.release, |r| {
+                    .child(versions.line(i, e, cx))
+                    .when(current && project_versions::original(e), |r| {
                         r.child(label("현재", 12., CPU))
                     })
                     .child(label(
@@ -627,9 +629,10 @@ impl Dashboard {
                         cx,
                     ))
                     .when_some(
-                        project.config.as_ref().filter(|_| {
-                            allowed && !current && e.status == "성공" && e.release == e.id
-                        }),
+                        project
+                            .config
+                            .as_ref()
+                            .filter(|_| allowed && project_versions::previous(project, e)),
                         |r, s| {
                             r.child(self.project_button(
                                 ("release-rollback", i),
