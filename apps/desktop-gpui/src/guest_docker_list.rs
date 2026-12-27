@@ -1,0 +1,259 @@
+//! 게스트에서 받은 목록은 그대로 두고, 필터와 단위를 적용한 표시 행만 만든다.
+use super::{Container, Docker};
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Scope {
+    #[default]
+    All,
+    Running,
+    Stopped,
+    Restarting,
+    Other,
+}
+
+impl Scope {
+    pub const OPTIONS: [(Self, &'static str); 5] = [
+        (Self::All, "전체"),
+        (Self::Running, "실행 중"),
+        (Self::Stopped, "정지"),
+        (Self::Restarting, "재시작 중"),
+        (Self::Other, "기타"),
+    ];
+
+    fn of(c: &Container) -> Self {
+        match c.state.as_str() {
+            "running" => Self::Running,
+            "exited" | "dead" | "stopped" => Self::Stopped,
+            "restarting" => Self::Restarting,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Order {
+    #[default]
+    Default,
+    Cpu,
+    Memory,
+    Name,
+}
+
+impl Order {
+    pub const OPTIONS: [(Self, &'static str); 4] = [
+        (Self::Default, "기본"),
+        (Self::Cpu, "CPU ↓"),
+        (Self::Memory, "메모리 ↓"),
+        (Self::Name, "이름 ↑"),
+    ];
+}
+
+fn nonnegative(s: &str) -> Option<f64> {
+    s.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.)
+}
+
+fn bytes(s: &str) -> Option<f64> {
+    let s = s.trim();
+    let split = s.find(|ch: char| ch.is_ascii_alphabetic())?;
+    let (size, unit) = s.split_at(split);
+    let factor = match unit {
+        "B" => 1.,
+        "KiB" => 1024.,
+        "MiB" => 1024_f64.powi(2),
+        "GiB" => 1024_f64.powi(3),
+        "TiB" => 1024_f64.powi(4),
+        "PiB" => 1024_f64.powi(5),
+        "EiB" => 1024_f64.powi(6),
+        "kB" | "KB" => 1e3,
+        "MB" => 1e6,
+        "GB" => 1e9,
+        "TB" => 1e12,
+        _ => return None,
+    };
+    let size = nonnegative(size)? * factor;
+    size.is_finite().then_some(size)
+}
+
+pub(super) struct Row<'a> {
+    pub item: &'a Container,
+    pub cpu: Option<(&'a str, f64)>,
+    pub memory: Option<(&'a str, f64)>,
+}
+
+impl Row<'_> {
+    fn usage(&self, order: Order) -> Option<f64> {
+        match order {
+            Order::Cpu => self.cpu,
+            Order::Memory => self.memory,
+            _ => None,
+        }
+        .map(|(_, value)| value)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct List {
+    pub scope: Scope,
+    pub order: Order,
+}
+
+impl List {
+    pub fn select<'a>(&self, docker: &'a Docker, query: &str) -> Vec<Row<'a>> {
+        let words: Vec<_> = query
+            .split_whitespace()
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let mut rows = Vec::new();
+        for item in &docker.items {
+            if self.scope != Scope::All && self.scope != Scope::of(item) {
+                continue;
+            }
+            if !words.is_empty() {
+                let fields = [
+                    item.name.as_str(),
+                    item.image.as_str(),
+                    item.project.as_deref().unwrap_or_default(),
+                ]
+                .map(str::to_ascii_lowercase);
+                if !words.iter().all(|word| {
+                    fields.iter().any(|v| v.contains(word))
+                        || (word.len() >= 4
+                            && item
+                                .identifier()
+                                .get(..word.len())
+                                .is_some_and(|v| v.eq_ignore_ascii_case(word)))
+                }) {
+                    continue;
+                }
+            }
+            let measured = docker
+                .usage
+                .get(item.identifier())
+                .filter(|_| item.running());
+            let cpu = measured
+                .and_then(|(s, _)| Some((s.as_str(), nonnegative(s.trim().strip_suffix('%')?)?)));
+            let memory = measured.and_then(|(_, s)| Some((s.as_str(), bytes(s)?)));
+            rows.push(Row { item, cpu, memory });
+        }
+        // 기본 목록에는 실행 중인 컨테이너가 먼저 온다. 미측정은 실제 0보다 뒤에 둔다.
+        if self.order != Order::Default {
+            rows.sort_unstable_by(|a, b| {
+                b.usage(self.order)
+                    .partial_cmp(&a.usage(self.order))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.item.name.cmp(&b.item.name))
+                    .then_with(|| a.item.identifier().cmp(b.item.identifier()))
+            });
+        }
+        rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inventory() -> Docker {
+        let mut docker = Docker::default();
+        for (id, name, state, cpu, memory) in [
+            ("A", "web", "running", "9.50%", "900MiB"),
+            ("b", "worker", "running", "104.75%", "1.2 GiB"),
+            ("c", "cache", "running", "0.00%", "0B"),
+            ("d", "web", "running", "n/a", "--"),
+            ("e", "old", "exited", "210%", "99GiB"),
+            ("f", "queue", "restarting", "", ""),
+        ] {
+            let key = id.repeat(64);
+            let snapshot = serde_json::from_value(serde_json::json!({
+                "id":key, "name":name, "state":state, "image":"example/store:2026"
+            }))
+            .unwrap();
+            let mut c = Container::from_snapshot(&snapshot).unwrap();
+            c.project = Some(if id == "d" { "staging" } else { "shop" }.into());
+            docker.items.push(c);
+            if !cpu.is_empty() {
+                docker.usage.insert(key, (cpu.into(), memory.into()));
+            }
+        }
+        docker
+    }
+
+    fn ids(rows: Vec<Row<'_>>) -> String {
+        rows.iter().map(|r| &r.item.identifier()[..1]).collect()
+    }
+
+    #[test]
+    fn search_matches_words_across_fields_and_disambiguates_equal_names() {
+        let docker = inventory();
+        let list = List::default();
+        assert_eq!(ids(list.select(&docker, "  SHOP   wEb  2026 ")), "A");
+        assert_eq!(ids(list.select(&docker, "store web StAgInG")), "d");
+        assert_eq!(ids(list.select(&docker, "web aaaa")), "A");
+        assert!(list.select(&docker, "aaa").is_empty());
+        assert!(list.select(&docker, "web worker").is_empty());
+        assert_eq!(ids(list.select(&docker, " ")), "Abcdef");
+    }
+
+    #[test]
+    fn cpu_sort_keeps_multicore_usage_and_puts_real_zero_above_missing_data() {
+        let docker = inventory();
+        let list = List {
+            order: Order::Cpu,
+            ..List::default()
+        };
+        let rows = list.select(&docker, "");
+        assert_eq!(rows[0].cpu.unwrap().1, 104.75);
+        assert_eq!(rows[2].cpu.unwrap().1, 0.);
+        assert!(
+            rows[3..]
+                .iter()
+                .all(|r| r.cpu.is_none() && r.memory.is_none())
+        );
+        assert_eq!(ids(rows), "bAcefd");
+        assert_eq!(docker.items[0].identifier(), "A".repeat(64));
+    }
+
+    #[test]
+    fn memory_order_converts_units_and_handles_missing_and_invalid_numbers() {
+        let mut docker = inventory();
+        let list = List {
+            order: Order::Memory,
+            scope: Scope::Running,
+        };
+        assert_eq!(ids(list.select(&docker, "")), "bAcd");
+        assert_eq!(bytes("1024 KiB"), bytes("1MiB"));
+        assert_eq!(bytes("1.25MB"), Some(1_250_000.));
+        for bad in ["1", "1 M", "nan", "-1MiB", "2XB", "", "InfGiB"] {
+            assert!(bytes(bad).is_none());
+        }
+        let key = docker.items[1].identifier().to_owned();
+        docker.usage.insert(key, ("NaN%".into(), "900MiB".into()));
+        let tied = list.select(&docker, "");
+        assert!(tied[1].cpu.is_none());
+        assert_eq!(ids(tied), "Abcd");
+    }
+
+    #[test]
+    fn filtering_does_not_change_control_targets_or_include_restarting_as_stopped() {
+        let docker = inventory();
+        for (scope, expected) in [
+            (Scope::Running, "cAdb"),
+            (Scope::Stopped, "e"),
+            (Scope::Restarting, "f"),
+            (Scope::Other, ""),
+        ] {
+            let list = List {
+                scope,
+                order: Order::Name,
+            };
+            let shown = list.select(&docker, "");
+            for row in &shown {
+                assert!(docker.items.iter().any(|item| std::ptr::eq(item, row.item)));
+            }
+            assert_eq!(ids(shown), expected);
+        }
+    }
+}

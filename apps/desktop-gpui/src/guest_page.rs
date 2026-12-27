@@ -225,7 +225,7 @@ impl Panel {
 impl Dashboard {
     pub(in crate::dashboard) fn reset_inside(&mut self, cx: &mut Context<Self>) {
         self.ssh = None;
-        self.guest_tools = Default::default();
+        self.guest_tools = guest_tools::Tools::new(cx);
         self.delivery = guest_deployments::Panel::new(cx);
         self.projects = Default::default();
         self.dokploy.disconnect(cx);
