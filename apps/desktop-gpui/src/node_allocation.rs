@@ -147,3 +147,62 @@ pub(super) fn view(items: &[Item], host: &Snapshot) -> Div {
             MUTED,
         ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn includes_only_visible_local_guests_and_keeps_stopped_limits_separate() {
+        let items: Vec<Item> = serde_json::from_value(serde_json::json!([
+            {"type":"qemu","vmid":102,"node":"lab","status":"running","maxcpu":4,"mem":77,"maxmem":200},
+            {"type":"lxc","vmid":103,"node":"lab","status":"running","maxcpu":2,"mem":55,"maxmem":300},
+            {"type":"lxc","vmid":104,"node":"lab","status":"stopped","maxcpu":2,"maxmem":100},
+            {"type":"qemu","vmid":105,"node":"other","status":"running","maxcpu":50,"maxmem":999},
+            {"type":"storage","vmid":106,"node":"lab","status":"running","maxcpu":50,"maxmem":999}
+        ])).unwrap();
+        let (running, total) = groups(&items, "lab");
+        assert_eq!(
+            (
+                running.vms,
+                running.containers,
+                running.cpu.total,
+                running.ram.total
+            ),
+            (1, 1, 6, 500)
+        );
+        assert_eq!(
+            (
+                total.vms,
+                total.containers,
+                total.cpu.total,
+                total.ram.total
+            ),
+            (1, 2, 8, 600)
+        );
+        assert_eq!(
+            total.cpu.describe(4, |cpu| cpu.to_string()).1,
+            "본체의 2.00배"
+        );
+        let (missing, empty) = groups(&items, "no-node");
+        assert_eq!((missing.cpu.total, empty.ram.total), (0, 0));
+    }
+
+    #[test]
+    fn reports_known_lower_bound_and_omits_partial_ratios() {
+        let mut ram = Resource::default();
+        ram.add(None);
+        ram.add(Some(0));
+        assert_eq!(
+            ram.describe(1024, memory),
+            ("—".into(), "2대 미확인".into())
+        );
+        ram.add(Some(2 << 30));
+        assert_eq!(
+            ram.describe(4 << 30, memory),
+            ("2.0 GiB 이상".into(), "2대 미확인".into())
+        );
+        ram.add(Some(u64::MAX));
+        assert_eq!(ram.describe(4 << 30, memory).1, "합계 범위 초과");
+    }
+}
