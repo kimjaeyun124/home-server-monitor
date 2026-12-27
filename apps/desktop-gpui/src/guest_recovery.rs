@@ -2,6 +2,8 @@
 use super::*;
 use crate::proxmox_targets::management::snapshots::{Create, Details, Point, Tree};
 
+#[path = "guest_devices.rs"]
+mod guest_devices;
 #[path = "snapshot_browser.rs"]
 mod snapshot_browser;
 
@@ -15,6 +17,7 @@ pub(super) struct Recovery {
     measured: Option<String>,
     error: Option<&'static str>,
     browser: snapshot_browser::Browser,
+    devices: guest_devices::Devices,
     editing: bool,
     confirm: Option<Create>,
 }
@@ -31,6 +34,7 @@ impl Recovery {
             measured: None,
             error: None,
             browser: snapshot_browser::Browser::new(cx),
+            devices: Default::default(),
             editing: false,
             confirm: None,
         }
@@ -43,6 +47,7 @@ impl Recovery {
         self.measured = None;
         self.error = None;
         self.browser.first_page();
+        self.devices = Default::default();
         self.editing = false;
         self.confirm = None;
     }
@@ -262,9 +267,7 @@ impl Dashboard {
         match &details.config {
             Ok(cfg) => {
                 card = card.child(detail_row("부팅", &cfg.startup));
-                for (k, v) in cfg.disks.iter().chain(&cfg.networks) {
-                    card = card.child(detail_row(k, v));
-                }
+                card = card.child(r.devices.render(cfg, cx));
             }
             Err(e) => card = card.child(label(format!("구성 · {e}"), 13., ORANGE)),
         }

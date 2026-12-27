@@ -2,7 +2,7 @@
 use super::{Client, Guest, INVALID, Item, Result, decode};
 use serde_json::Value;
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     sync::Weak,
     time::{Duration, Instant},
 };
@@ -11,6 +11,7 @@ pub struct Configuration {
     pub startup: String,
     pub disks: Vec<(String, String)>,
     pub networks: Vec<(String, String)>,
+    pub options: BTreeMap<String, Vec<&'static str>>,
     revision: Option<String>,
     locked: bool,
 }
@@ -81,12 +82,6 @@ fn device(key: &str, spec: &str) -> String {
             parts.push(value);
         }
     }
-    if field(spec, "ro").as_deref() == Some("1") {
-        parts.push("읽기 전용".into());
-    }
-    if field(spec, "backup").as_deref() == Some("0") {
-        parts.push("백업 제외".into());
-    }
     if parts.is_empty() {
         "용량 정보 없음".into()
     } else {
@@ -112,14 +107,35 @@ fn network(index: &str, spec: &str, data: &Value) -> String {
             parts.push(addr);
         }
     }
-    if field(spec, "link_down").as_deref() == Some("1") {
-        parts.push("연결 해제".into());
-    }
     if parts.is_empty() {
         "주소 설정 정보 없음".into()
     } else {
         parts.join("  ·  ")
     }
+}
+
+// 장치 설명이나 마운트 경로에 같은 단어가 있어도 실제 옵션으로 취급하지 않는다.
+fn device_options(spec: &str, network: bool) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if network {
+        if field(spec, "link_down").as_deref() == Some("1") {
+            out.push("연결 해제");
+        }
+    } else {
+        if field(spec, "ro").as_deref() == Some("1") {
+            out.push("읽기 전용");
+        }
+        if field(spec, "backup").as_deref() == Some("0") {
+            out.push("백업 제외");
+        }
+    }
+    out
+}
+
+fn device_order(key: &str) -> (bool, &str, usize, &str) {
+    let prefix = key.trim_end_matches(|c: char| c.is_ascii_digit());
+    let index = &key[prefix.len()..];
+    (key != "rootfs", prefix, index.len(), index)
 }
 
 fn revision(data: &Value) -> Option<String> {
@@ -133,9 +149,10 @@ fn configuration(data: Value) -> Result<Configuration> {
     let obj = data.as_object().filter(|o| !o.is_empty()).ok_or(INVALID)?;
     let mut disks = Vec::new();
     let mut networks = Vec::new();
+    let mut options = BTreeMap::new();
     for (k, v) in obj {
         let Some(spec) = v.as_str() else { continue };
-        if k == "rootfs"
+        let flags = if k == "rootfs"
             || numbered(
                 k,
                 &["mp", "virtio", "sata", "scsi", "ide", "efidisk", "tpmstate"],
@@ -143,9 +160,19 @@ fn configuration(data: Value) -> Result<Configuration> {
             .is_some()
         {
             disks.push((k.clone(), device(k, spec)));
+            device_options(spec, false)
         } else if let Some(n) = numbered(k, &["net"]) {
             networks.push((k.clone(), network(n, spec, &data)));
+            device_options(spec, true)
+        } else {
+            continue;
+        };
+        if !flags.is_empty() {
+            options.insert(k.clone(), flags);
         }
+    }
+    for devices in [&mut disks, &mut networks] {
+        devices.sort_by(|a, b| device_order(&a.0).cmp(&device_order(&b.0)));
     }
     let mut startup = if flag(&data["onboot"]) == Some(true) {
         "자동 시작 켜짐"
@@ -162,6 +189,7 @@ fn configuration(data: Value) -> Result<Configuration> {
         startup,
         disks,
         networks,
+        options,
         revision: revision(&data),
         locked: !data["lock"].is_null(),
     })
