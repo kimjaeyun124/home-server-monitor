@@ -43,6 +43,7 @@ pub(super) struct Editor {
     port: Entity<Input>,
     internal: Entity<Input>,
     domain: Entity<Input>,
+    binding_anchor: Option<gpui::ScrollAnchor>,
     https: bool,
     auto: bool,
     variables: Vec<Variable>,
@@ -102,6 +103,7 @@ impl Editor {
                 false,
             ),
             domain: Input::new(cx, "선택 · app.example.com", &spec.domain, false),
+            binding_anchor: None,
             https: spec.https,
             auto: spec.auto,
             variables: spec.env.keys().map(|k| Variable::new(k, cx)).collect(),
@@ -200,6 +202,30 @@ fn field(title: &'static str, input: &Entity<Input>) -> Div {
 }
 
 impl Dashboard {
+    pub(super) fn return_to_binding(
+        &mut self,
+        binding: project_review::Binding,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.projects.pending, Some(Request::Publish { .. })) {
+            return;
+        }
+        let Some(edit) = &mut self.projects.edit else {
+            return;
+        };
+        let field = match binding {
+            project_review::Binding::Domain => &edit.domain,
+            project_review::Binding::Port => &edit.port,
+        };
+        let anchor = gpui::ScrollAnchor::for_handle(self.projects.scroll.clone());
+        edit.binding_anchor = Some(anchor.clone());
+        self.projects.pending = None;
+        w.focus(&field.read(cx).focus.clone(), cx);
+        w.on_next_frame(move |w, cx| anchor.scroll_to(w, cx));
+        cx.notify();
+    }
+
     fn edit_project(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Editor, &mut App)) {
         if let Some(edit) = self.projects.edit.as_mut() {
             change(edit, cx);
@@ -386,7 +412,7 @@ impl Dashboard {
                 );
         }
         form=form.child(bold("포트 및 도메인",14.))
-            .child(row().id("domain-check").anchor_scroll(anchor(&e.domain)).gap(px(9.)).items_end()
+            .child(row().id("domain-check").anchor_scroll(anchor(&e.domain).or_else(||e.binding_anchor.clone())).gap(px(9.)).items_end()
                  .when(!e.kind.compose(),|r|r.child(field("컨테이너 포트",&e.internal)))
                  .child(field("서버 로컬 포트",&e.port)).child(field("도메인",&e.domain))
                  .child(control("https",if e.https{"✓ HTTPS"}else{"HTTPS"},e.https).on_click(cx.listener(

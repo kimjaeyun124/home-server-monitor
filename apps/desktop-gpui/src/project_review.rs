@@ -143,6 +143,88 @@ fn field_row(title: &'static str, before: Option<&str>, after: &str, header: boo
         )
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Binding {
+    Domain,
+    Port,
+}
+
+impl Binding {
+    fn owners<'a>(self, projects: &'a [Project], editing: &str, next: &Spec) -> Vec<&'a Project> {
+        projects
+            .iter()
+            .filter(|p| {
+                p.name != editing
+                    && p.config.as_ref().is_some_and(|spec| match self {
+                        Self::Domain => {
+                            !next.domain.is_empty()
+                                && spec.domain.eq_ignore_ascii_case(&next.domain)
+                        }
+                        Self::Port => next.port != 0 && spec.port == next.port,
+                    })
+            })
+            .collect()
+    }
+}
+
+pub(super) fn overlaps(
+    projects: &[Project],
+    editing: &str,
+    next: &Spec,
+    cx: &Context<Dashboard>,
+) -> Option<Div> {
+    if next.port == 0 && next.domain.is_empty() {
+        return None;
+    }
+    let mut rows = Vec::new();
+    for binding in [Binding::Domain, Binding::Port] {
+        let owners = binding.owners(projects, editing, next);
+        if owners.is_empty() {
+            continue;
+        }
+        let (field, title, id) = match binding {
+            Binding::Domain => ("도메인".to_owned(), "도메인 수정", "correct-domain"),
+            Binding::Port => (format!("포트 {}", next.port), "포트 수정", "correct-port"),
+        };
+        // 중지된 앱도 다시 시작할 때 같은 포트를 요구할 수 있다.
+        let mut names = owners
+            .iter()
+            .take(3)
+            .map(|p| {
+                let state = match p.runtime {
+                    Some(Runtime::Running) => "실행 중",
+                    Some(Runtime::Partial) => "일부 실행 또는 상태 확인 필요",
+                    Some(Runtime::Stopped) => "정지",
+                    Some(Runtime::Missing) => "컨테이너 없음",
+                    Some(Runtime::Conflict) => "관리 대상 불일치",
+                    None => "상태 미확인",
+                };
+                format!("{} ({state})", p.name)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        if owners.len() > 3 {
+            names.push_str(&format!(" 외 {}개", owners.len() - 3));
+        }
+        rows.push(
+            row()
+                .gap(px(9.))
+                .child(bold(field, 13.).w(px(88.)).flex_shrink_0())
+                .child(label(names, 13., INK).flex_1().min_w_0())
+                .child(control(id, title, false).flex_shrink_0().on_click(
+                    cx.listener(move |this, _, w, cx| this.return_to_binding(binding, w, cx)),
+                )),
+        );
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    Some(col().gap(px(5.)).rounded(px(9.)).p(px(12.)).bg(rgb(0xfff5e9))
+        .child(label("다른 프로젝트와 겹치는 설정", 13., 0x88420f).font_weight(FontWeight::SEMIBOLD))
+        .children(rows)
+        .child(label("같은 서버의 직접 배포 설정을 비교했습니다. 중지된 프로젝트도 포함되며 실제 포트 점유 여부는 확인하지 않습니다.", 12., 0x784f30)))
+}
+
 pub(super) fn publish(old: Option<&Spec>, next: &Spec) -> Div {
     let previous = old.map(settings);
     let mut fields = col().child(field_row(
