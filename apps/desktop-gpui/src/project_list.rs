@@ -104,15 +104,11 @@ impl Dashboard {
         }
         let key = &e.keystroke;
         let m = key.modifiers;
-        if p.images
-            || p.busy
-            || p.edit.is_some()
-            || p.pending.is_some()
-            || m.control
-            || m.shift
-            || m.alt
-        {
+        if p.images || p.busy || p.pending.is_some() || m.control || m.shift || m.alt {
             return false;
+        }
+        if p.edit.is_some() {
+            return self.branch_key(e, w, cx);
         }
         if p.selected.is_some() {
             if key.key == "escape" && !m.platform && !e.is_held {
