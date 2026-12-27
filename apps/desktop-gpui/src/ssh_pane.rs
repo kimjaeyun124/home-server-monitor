@@ -414,16 +414,17 @@ impl Pane {
             return;
         }
         if let Some(find) = &self.find {
-            if key == "escape" && !find.field.read(cx).composing() {
+            if find.field.read(cx).composing() {
+                return;
+            }
+            if key == "escape" {
                 self.close_find(w, cx);
                 cx.stop_propagation();
                 return;
             }
             if key == "enter" || (m.platform && key == "g") {
-                if !find.field.read(cx).composing() {
-                    self.find_match(m.shift, cx);
-                    cx.stop_propagation();
-                }
+                self.find_match(m.shift, cx);
+                cx.stop_propagation();
             }
             // 검색창에서 처리되지 않은 키도 원격 셸로 흘러가지 않게 한다.
             return;

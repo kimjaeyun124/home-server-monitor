@@ -1,19 +1,62 @@
 //! 검색 입력은 PTY로 전송하지 않고 현재 패널의 스크롤 기록만 탐색한다.
+use super::super::console::ToolLabel;
 use super::*;
-use kerminal_terminal::TerminalSearchRequest;
+use kerminal_terminal::{TerminalEngineError, TerminalSearchRequest, TerminalSearchResult};
+
+#[derive(Clone, Copy, Default)]
+struct Options {
+    case_sensitive: bool,
+    regex: bool,
+}
+
+impl Options {
+    fn search(
+        &self,
+        engine: &TerminalEngine,
+        query: &str,
+    ) -> Result<TerminalSearchResult, &'static str> {
+        let request = TerminalSearchRequest {
+            query: query.to_owned(),
+            case_sensitive: self.case_sensitive,
+            regex: self.regex,
+            backwards: false,
+            max_matches: 10000,
+        };
+        // 정규식은 엔진이 격자를 순회하는 중에도 중단할 수 있다. 중간 결과는 표시하지 않는다.
+        let started = Instant::now();
+        engine
+            .search_cancellable(&request, || {
+                self.regex && started.elapsed() > Duration::from_millis(120)
+            })
+            .map_err(|error| match error {
+                TerminalEngineError::InvalidSearch(_) if self.regex => "식 오류",
+                TerminalEngineError::SearchCancelled => "시간 초과",
+                _ => "검색 실패",
+            })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Toggle {
+    Case,
+    Regex,
+}
 
 pub(super) struct Find {
     pub field: Entity<Input>,
     query: String,
-    index: usize,
+    index: Option<usize>,
     count: String,
+    options: Options,
+    error: Option<&'static str>,
 }
 
 impl Find {
     pub(super) fn reset_results(&mut self) {
         self.query.clear();
-        self.index = 0;
+        self.index = None;
         self.count.clear();
+        self.error = None;
     }
 }
 
@@ -42,8 +85,10 @@ impl Pane {
             self.find = Some(Find {
                 field,
                 query: String::new(),
-                index: 0,
+                index: None,
                 count: String::new(),
+                options: Options::default(),
+                error: None,
             });
         }
         w.focus(&self.input_focus(cx), cx);
@@ -57,10 +102,28 @@ impl Pane {
         cx.notify();
     }
 
+    fn toggle_find(&mut self, option: Toggle, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else { return };
+        if find.field.read(cx).composing() {
+            return;
+        }
+        match option {
+            Toggle::Case => find.options.case_sensitive = !find.options.case_sensitive,
+            Toggle::Regex => find.options.regex = !find.options.regex,
+        }
+        find.reset_results();
+        w.focus(&find.field.read(cx).focus.clone(), cx);
+        self.find_match(false, cx);
+    }
+
     pub(super) fn find_match(&mut self, previous: bool, cx: &mut Context<Self>) {
         let Some(find) = &mut self.find else { return };
+        if find.field.read(cx).composing() {
+            return;
+        }
         let query = find.field.read(cx).text.clone();
-        let changed = query != find.query;
+        let current = find.index.take().filter(|_| query == find.query);
+        find.error = None;
         find.query = query;
         self.selection = None;
         self.anchor = None;
@@ -72,35 +135,32 @@ impl Pane {
             return;
         }
         // 출력이나 창 크기가 바뀌면 줄 좌표도 달라지므로 이동할 때 현재 격자에서 다시 찾는다.
-        let Ok(result) = engine.search(&TerminalSearchRequest {
-            query: find.query.clone(),
-            case_sensitive: false,
-            regex: false,
-            backwards: false,
-            max_matches: 10000,
-        }) else {
-            find.count = "검색 실패".into();
-            return;
+        let result = match find.options.search(engine, &find.query) {
+            Ok(result) => result,
+            Err(error) => {
+                find.error = Some(error);
+                find.count.clear();
+                return;
+            }
         };
         let total = result.matches.len();
         if total == 0 {
             find.count = "0/0".into();
             return;
         }
-        find.index = if changed {
-            total - 1
-        } else if previous {
-            (find.index + total - 1) % total
-        } else {
-            (find.index + 1) % total
+        let index = match current {
+            None => total - 1,
+            Some(index) if previous => (index + total - 1) % total,
+            Some(index) => (index + 1) % total,
         };
+        find.index = Some(index);
         find.count = format!(
             "{}/{}{}",
-            find.index + 1,
+            index + 1,
             total,
             if result.truncated { "+" } else { "" }
         );
-        let range = &result.matches[find.index].range;
+        let range = &result.matches[index].range;
         let offset = (i64::from(engine.size().rows()) / 2 - range.start.line).max(0) as usize;
         engine.scroll_to_offset(offset);
         let mut end = range.end;
@@ -134,7 +194,33 @@ impl Pane {
                 .child(label(title, 12., colors.muted))
         };
         if let Some(find) = &self.find {
+            let action =
+                |id: &'static str, title: &'static str, hint: &'static str, active: bool| {
+                    row()
+                        .id(id)
+                        .role(gpui::Role::Button)
+                        .aria_label(hint)
+                        .tooltip(move |_, cx| cx.new(|_| ToolLabel(hint.into())).into())
+                        .cursor_pointer()
+                        .rounded(px(5.))
+                        .size(px(24.))
+                        .justify_center()
+                        .flex_shrink_0()
+                        .when(active, |r| {
+                            r.bg(rgb(colors.tint))
+                                .border_1()
+                                .border_color(rgb(colors.accent))
+                        })
+                        .hover(|r| r.bg(rgb(colors.hover)))
+                        .child(label(
+                            title,
+                            12.,
+                            if active { colors.accent } else { colors.muted },
+                        ))
+                };
             return bar
+                .gap(px(2.))
+                .px(px(5.))
                 .child(
                     div()
                         .flex_1()
@@ -146,17 +232,42 @@ impl Pane {
                         .bg(rgb(colors.surface))
                         .child(find.field.clone()),
                 )
-                .child(label(find.count.clone(), 11., colors.muted))
                 .child(
-                    control("find-prev", "↑")
+                    label(
+                        find.error.unwrap_or(&find.count).to_owned(),
+                        11.,
+                        if find.error.is_some() {
+                            colors.warning
+                        } else {
+                            colors.muted
+                        },
+                    )
+                    .px(px(3.))
+                    .flex_shrink_0(),
+                )
+                .child(
+                    action(
+                        "find-case",
+                        "Aa",
+                        "대소문자 구분",
+                        find.options.case_sensitive,
+                    )
+                    .on_click(cx.listener(|p, _, w, cx| p.toggle_find(Toggle::Case, w, cx))),
+                )
+                .child(
+                    action("find-regex", ".*", "정규식 검색", find.options.regex)
+                        .on_click(cx.listener(|p, _, w, cx| p.toggle_find(Toggle::Regex, w, cx))),
+                )
+                .child(
+                    action("find-prev", "↑", "이전 결과  ⇧Enter", false)
                         .on_click(cx.listener(|p, _, _, cx| p.find_match(true, cx))),
                 )
                 .child(
-                    control("find-next", "↓")
+                    action("find-next", "↓", "다음 결과  Enter", false)
                         .on_click(cx.listener(|p, _, _, cx| p.find_match(false, cx))),
                 )
                 .child(
-                    control("find-close", "×")
+                    action("find-close", "×", "검색 닫기  Esc", false)
                         .on_click(cx.listener(|p, _, w, cx| p.close_find(w, cx))),
                 );
         }
@@ -204,5 +315,56 @@ impl Pane {
             )
             .child(control("larger", "+").on_click(cx.listener(|p, _, w, cx| p.zoom(1, w, cx))))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn literal_search_and_pattern_modes_are_independent() {
+        let mut engine = new_engine(true);
+        engine.process_output(b"Error 503\r\nERROR 504\r\nWARN\r\nerror.503\r\n");
+        let count = |options: Options, query| options.search(&engine, query).unwrap().matches.len();
+        let mut options = Options::default();
+        assert_eq!(count(options, "error.503"), 1);
+        assert_eq!(count(options, "ERROR|WARN"), 0);
+        options.case_sensitive = true;
+        assert_eq!(count(options, "ERROR"), 1);
+        options.regex = true;
+        assert_eq!(count(options, "ERROR|WARN"), 2);
+        options.case_sensitive = false;
+        assert_eq!(count(options, "ERROR|WARN"), 4);
+        assert_eq!(count(options, r"error.50\d"), 3);
+    }
+
+    #[test]
+    fn invalid_patterns_do_not_reuse_hits_or_break_korean_text_search() {
+        let mut engine = new_engine(false);
+        engine.process_output("[작업 1] 완료\r\n[작업 2] 대기\r\n".as_bytes());
+        let pattern = Options {
+            regex: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            Options::default()
+                .search(&engine, "[")
+                .unwrap()
+                .matches
+                .len(),
+            2
+        );
+        assert!(matches!(pattern.search(&engine, "["), Err("식 오류")));
+        let result = pattern.search(&engine, r"작업 \d\] 완료").unwrap();
+        assert_eq!(result.matches.len(), 1);
+        assert_eq!(result.matches[0].range.start.column, 1);
+        assert!(
+            pattern
+                .search(&engine, "미일치")
+                .unwrap()
+                .matches
+                .is_empty()
+        );
     }
 }
