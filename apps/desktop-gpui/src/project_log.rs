@@ -527,3 +527,59 @@ impl Dashboard {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_build_diagnostics_without_changing_the_output() {
+        for text in [
+            "#6 ERROR: exit 1",
+            "[WARN] task failed",
+            "thread 'a' panicked: panic",
+            "이미지 빌드 실패",
+            "재배포 시간 초과",
+            "오류가 발생했습니다.",
+        ] {
+            assert_eq!(classify(text), Marker::Error, "{text}");
+        }
+        for text in [
+            "[보호된 로그]",
+            "0 errors, 0 warnings",
+            "오류 없음 · 경고 0건",
+            "실패 0개",
+            "no failures",
+            "no errors",
+            "errorless",
+        ] {
+            assert_eq!(classify(text), Marker::Text, "{text}");
+        }
+        assert_eq!(classify("› 컨테이너 교체 및 상태 확인"), Marker::Step);
+        assert_eq!(classify("npm WARN deprecated"), Marker::Warning);
+        assert_eq!(classify("경고 · 이전 버전"), Marker::Warning);
+    }
+
+    #[test]
+    fn keeps_line_numbers_and_redaction_with_intersecting_filters() {
+        let lines = Line::read(
+            "› 빌드\r\n\r\n[보호된 로그]\r\n[web] ERROR DB\n[api] ERROR db\n[api] WARN db\n",
+        );
+        assert_eq!(lines.len(), 6);
+        assert_eq!(Line::select(&lines, Some(Marker::Error), " Api "), vec![4]);
+        assert_eq!(Line::select(&lines, None, "dB"), vec![3, 4, 5]);
+        assert_eq!(Line::select(&lines, Some(Marker::Step), "빌드"), vec![0]);
+        assert_eq!(Line::select(&lines, None, "보호된"), vec![2]);
+        assert_eq!(lines[2].text.as_ref(), "[보호된 로그]");
+        assert_eq!(lines[4].text.as_ref(), "[api] ERROR db");
+        assert!(Line::select(&lines, Some(Marker::Warning), "web").is_empty());
+    }
+
+    #[test]
+    fn empty_and_large_logs_keep_the_first_and_last_line_addressable() {
+        assert!(Line::select(&Line::read(""), None, "").is_empty());
+        let lines = Line::read(&("a\n".repeat(15000) + "ERROR 마지막 줄"));
+        assert_eq!(Line::select(&lines, Some(Marker::Error), ""), vec![15000]);
+        assert_eq!(Line::select(&lines, None, "a").first(), Some(&0));
+    }
+}
