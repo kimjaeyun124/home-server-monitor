@@ -2,6 +2,8 @@ use super::*;
 use gpui::App;
 #[path = "project_branches.rs"]
 mod branches;
+#[path = "project_validation.rs"]
+mod validation;
 
 struct Variable {
     key: Entity<Input>,
@@ -35,6 +37,8 @@ pub(super) struct Editor {
     branch: Entity<Input>,
     picker: Option<branches::Picker>,
     branch_source: String,
+    checked_repository: bool,
+    reviewed: bool,
     file: Entity<Input>,
     port: Entity<Input>,
     internal: Entity<Input>,
@@ -83,6 +87,8 @@ impl Editor {
             branch: Input::new(cx, "main", &spec.branch, false),
             picker: None,
             branch_source: String::new(),
+            checked_repository: false,
+            reviewed: false,
             file: Input::new(cx, "저장소의 상대 경로", &spec.file, false),
             internal: Input::new(cx, "80", &spec.internal.to_string(), false),
             port: Input::new(
@@ -205,6 +211,10 @@ impl Dashboard {
         if let Some(picker) = e.branch_picker(cx) {
             return picker.view(e, w, cx);
         }
+        let hints = validation::Hints::read(e, cx, e.reviewed);
+        let target = gpui::ScrollAnchor::for_handle(self.projects.scroll.clone());
+        let anchor =
+            |field: &Entity<Input>| (hints.first.as_ref() == Some(field)).then(|| target.clone());
         let mut form =
             card()
                 .p(px(16.))
@@ -253,6 +263,8 @@ impl Dashboard {
                                                 );
                                                 editor.picker = None;
                                             }
+                                            editor.checked_repository = false;
+                                            editor.reviewed = false;
                                             editor.kind = kind;
                                             editor.file = Input::new(
                                                 cx,
@@ -273,19 +285,33 @@ impl Dashboard {
                 );
         if e.kind.repository() {
             form = form
-                .child(field(
-                    "GitHub 저장소  ·  비공개 저장소는 서버에 등록한 Git 권한을 사용합니다.",
-                    &e.source,
-                ))
+                .child(
+                    field(
+                        "GitHub 저장소  ·  비공개 저장소는 서버에 등록한 Git 권한을 사용합니다.",
+                        &e.source,
+                    )
+                    .id("repo-check")
+                    .anchor_scroll(anchor(&e.source)),
+                )
+                .when_some(hints.source, validation::hint)
                 .child(
                     row()
+                        .id("source-files-check")
+                        .anchor_scroll(anchor(&e.branch).or_else(|| anchor(&e.file)))
                         .items_end()
                         .gap(px(8.))
                         .child(field("브랜치", &e.branch))
                         .child(control("load-branches", "브랜치 조회", false).on_click(
-                            cx.listener(|this, _, _, cx| {
+                            cx.listener(|this, _, w, cx| {
                                 if let Some(edit) = this.projects.edit.as_mut() {
                                     let source = text(&edit.source, cx);
+                                    if !validation::github(&source) {
+                                        edit.checked_repository = true;
+                                        w.focus(&edit.source.read(cx).focus.clone(), cx);
+                                        this.projects.reset_info();
+                                        cx.notify();
+                                        return;
+                                    }
                                     edit.branch_source = source.clone();
                                     edit.picker = None;
                                     this.project_request(Request::Branches { source }, cx);
@@ -293,7 +319,9 @@ impl Dashboard {
                             }),
                         ))
                         .child(field("파일 경로", &e.file)),
-                );
+                )
+                .when_some(hints.branch, validation::hint)
+                .when_some(hints.file, validation::hint);
             form = form.child(
                 row()
                     .gap(px(7.))
@@ -358,11 +386,12 @@ impl Dashboard {
                 );
         }
         form=form.child(bold("포트 및 도메인",14.))
-            .child(row().gap(px(9.)).items_end()
+            .child(row().id("domain-check").anchor_scroll(anchor(&e.domain)).gap(px(9.)).items_end()
                  .when(!e.kind.compose(),|r|r.child(field("컨테이너 포트",&e.internal)))
                  .child(field("서버 로컬 포트",&e.port)).child(field("도메인",&e.domain))
                  .child(control("https",if e.https{"✓ HTTPS"}else{"HTTPS"},e.https).on_click(cx.listener(
                       |this,_,_,cx|this.edit_project(cx,|edit,_|edit.https = !edit.https)))))
+            .when_some(hints.domain, validation::hint)
             .child(row().gap(px(8.)).child(label(if e.kind.compose(){
                     "Compose에서 127.0.0.1로 게시한 포트를 지정하세요. 도메인은 서버를 가리켜야 합니다."
                 }else{"게시 포트는 서버 내부에서만 열립니다. 도메인을 서버에 연결하면 Caddy가 HTTPS 인증서를 발급·갱신합니다."},12.,MUTED).flex_1())
@@ -384,23 +413,37 @@ impl Dashboard {
             } else {
                 div().child(v.key.clone())
             };
-            form = form.child(
-                row()
-                    .gap(px(7.))
-                    .child(key.flex_1().min_w_0())
-                    .child(div().flex_1().min_w_0().child(v.value.clone()))
-                    .child(
-                        control(("remove-var", i), "삭제", false).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.edit_project(cx, |edit, _| {
-                                    if i < edit.variables.len() {
-                                        edit.variables.remove(i);
-                                    }
-                                });
-                            },
-                        )),
-                    ),
-            );
+            form = form
+                .child(
+                    row()
+                        .id(("variable-check", i))
+                        .anchor_scroll(anchor(&v.key))
+                        .gap(px(7.))
+                        .child(key.flex_1().min_w_0())
+                        .child(div().flex_1().min_w_0().child(v.value.clone()))
+                        .child(
+                            control(("remove-var", i), "삭제", false).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.edit_project(cx, |edit, _| {
+                                        if i < edit.variables.len() {
+                                            edit.variables.remove(i);
+                                        }
+                                    });
+                                },
+                            )),
+                        ),
+                )
+                .when_some(hints.keys[i], validation::hint);
+        }
+        if hints.count() > 0 {
+            form = form.child(label(
+                format!(
+                    "표시된 항목 {}개를 수정한 뒤 배포를 검토하세요.",
+                    hints.count()
+                ),
+                13.,
+                ORANGE,
+            ));
         }
         form.child(
             row()
@@ -413,8 +456,18 @@ impl Dashboard {
                 .child(
                     control("review-deploy", "배포 검토", true)
                         .ml_auto()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(edit) = &this.projects.edit {
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if let Some(edit) = &mut this.projects.edit {
+                                edit.reviewed = true;
+                                if let Some(field) = validation::Hints::read(edit, cx, true).first {
+                                    this.projects.reset_info();
+                                    if hints.first.as_ref() == Some(&field) {
+                                        target.scroll_to(w, cx);
+                                        w.focus(&field.read(cx).focus.clone(), cx);
+                                    }
+                                    cx.notify();
+                                    return;
+                                }
                                 let request = edit.request(cx);
                                 this.projects.reset_info();
                                 match request {
