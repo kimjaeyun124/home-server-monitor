@@ -104,6 +104,7 @@ impl Editor {
             return false;
         };
         if let Some(focus) = review.focus {
+            self.reveal_focus.set(true);
             w.focus(&focus, cx);
         }
         cx.notify();

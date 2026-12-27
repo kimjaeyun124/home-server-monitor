@@ -105,7 +105,16 @@ impl Dashboard {
         }
         let key = &e.keystroke;
         let m = key.modifiers;
-        if p.images || p.busy || p.pending.is_some() || m.control || m.shift || m.alt {
+        if p.images || p.busy || p.pending.is_some() || m.control || m.alt {
+            return false;
+        }
+        if !m.platform
+            && key.key == "tab"
+            && let Some(edit) = &p.edit
+        {
+            return edit.tab(m.shift, w, cx);
+        }
+        if m.shift {
             return false;
         }
         if let Some(edit) = &mut p.edit {
