@@ -764,8 +764,8 @@ impl Dashboard {
                 )
                 .when(can_confirm, |v| {
                     v.child(control("confirm-project", verb, true).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            if let Some(req) = this.projects.pending.take() {
+                        |this, event, _, cx| {
+                            if let Some(req) = take_confirmed(&mut this.projects.pending, event) {
                                 this.project_request(req, cx);
                             }
                         },

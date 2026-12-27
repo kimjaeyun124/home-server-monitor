@@ -867,8 +867,9 @@ impl Dashboard {
                     .when(p.busy.is_none(), |r| {
                         r.child(
                             button("power-confirm", "실행 확인", true).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    if let Some((client, target, action)) = this.pve.pending.take()
+                                |this, event, _, cx| {
+                                    if let Some((client, target, action)) =
+                                        take_confirmed(&mut this.pve.pending, event)
                                     {
                                         this.monitor.update(cx, |m, c| {
                                             m.pve_power(client, target, action, c)
