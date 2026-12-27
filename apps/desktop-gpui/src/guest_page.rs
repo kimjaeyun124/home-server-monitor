@@ -453,3 +453,44 @@ impl Dashboard {
             ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_shows_only_the_address_of_an_applicable_vm() {
+        assert_eq!(vm_address_preview(" ", false), Ok(None));
+        assert_eq!(vm_address_preview("dev@192.0.2.23", true), Ok(None));
+        for entry in [
+            " dev@192.0.2.23 ",
+            "dev@192.0.2.23:2222",
+            "dev@192.0.2.23:65535",
+        ] {
+            let expected = Vm::parse(entry).unwrap().address();
+            assert_eq!(vm_address_preview(entry, false), Ok(Some(expected)));
+        }
+        assert_eq!(
+            vm_address_preview("dev@192.0.2.23", false)
+                .unwrap()
+                .as_deref(),
+            Some("dev@192.0.2.23:22")
+        );
+    }
+
+    #[test]
+    fn invalid_input_is_never_echoed_as_a_target_or_an_error() {
+        for entry in [
+            "ssh dev@192.0.2.10",
+            "dev:secret@192.0.2.10",
+            "dev@127.0.0.1",
+            "dev@192.0.2.10:0",
+            "dev@192.0.2.10:65536",
+            "dev@2001:db8::1",
+            "dev@192.0.2.10;pwd",
+        ] {
+            let error = vm_address_preview(entry, false).unwrap_err();
+            assert!(!error.contains(entry) && !error.contains("secret"));
+        }
+    }
+}
