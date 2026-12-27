@@ -35,7 +35,7 @@ impl Group {
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
-enum Scope {
+pub(super) enum Scope {
     #[default]
     All,
     Running,
@@ -43,19 +43,19 @@ enum Scope {
 }
 
 #[derive(Default)]
-struct Filter {
-    scope: Scope,
+pub(super) struct Filter {
+    pub(super) scope: Scope,
     words: Vec<String>,
     folded: BTreeSet<Group>,
     result_folds: BTreeSet<Group>,
 }
 
 impl Filter {
-    fn active(&self) -> bool {
+    pub(super) fn active(&self) -> bool {
         self.scope != Scope::All || !self.words.is_empty()
     }
 
-    fn change(&mut self, query: &str, scope: Scope) -> bool {
+    pub(super) fn change(&mut self, query: &str, scope: Scope) -> bool {
         let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
         if self.words == words && self.scope == scope {
             return false;
@@ -75,7 +75,7 @@ impl Filter {
         }
     }
 
-    fn matches(&self, c: &Container) -> bool {
+    pub(super) fn matches(&self, c: &Container) -> bool {
         if self.scope != Scope::All && c.running() != (self.scope == Scope::Running) {
             return false;
         }
@@ -88,9 +88,13 @@ impl Filter {
             c.image.as_str(),
         ]
         .map(str::to_lowercase);
-        self.words
-            .iter()
-            .all(|word| fields.iter().any(|field| field.contains(word)))
+        self.words.iter().all(|word| {
+            fields.iter().any(|field| field.contains(word))
+                || (word.len() >= 4
+                    && c.identifier()
+                        .get(..word.len())
+                        .is_some_and(|id| id.eq_ignore_ascii_case(word)))
+        })
     }
 
     fn groups<'a>(&self, items: &'a [Container]) -> BTreeMap<Group, Vec<&'a Container>> {
@@ -123,7 +127,7 @@ pub(super) struct Tree {
 
 impl Tree {
     pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
-        let search = Input::new(cx, "이름·프로젝트·이미지", "", true);
+        let search = Input::new(cx, "이름·프로젝트·이미지·ID", "", true);
         cx.observe(&search, |this, field, cx| {
             let tree = &mut this.tree;
             if tree.filter.change(&field.read(cx).text, tree.filter.scope) {
