@@ -427,3 +427,51 @@ impl Ranking {
         rows
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixtures() -> Vec<Item> {
+        serde_json::from_value(serde_json::json!([
+            {"type":"lxc","vmid":13,"status":"running","node":"lab","mem":90,"maxmem":100,"cpu":0.2},
+            {"type":"qemu","vmid":12,"status":"running","node":"lab","mem":300,"maxmem":900,"cpu":0.2},
+            {"type":"lxc","vmid":78,"status":"stopped","node":"lab","cpu":1.0,"mem":400,"maxmem":400},
+            {"type":"qemu","vmid":41,"status":"running","node":"other","cpu":1.0,"mem":800,"maxmem":800},
+            {"type":"lxc","vmid":8,"status":"running","node":"lab","maxmem":0},
+            {"type":"qemu","vmid":14,"status":"running","node":"lab","cpu":0.,"mem":0,"maxmem":800}
+        ])).unwrap()
+    }
+
+    #[test]
+    fn compares_only_running_local_guests_and_separates_bytes_from_ratio() {
+        let items = fixtures();
+        let ids = |metric| {
+            Ranking {
+                metric,
+                expanded: false,
+            }
+            .for_node(&items, "lab")
+            .iter()
+            .map(|item| item.guest.vmid)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(Metric::Cpu), [12, 13, 14, 8]);
+        assert_eq!(ids(Metric::Memory), [12, 13, 14, 8]);
+        assert_eq!(ids(Metric::Ratio), [13, 12, 14, 8]);
+        assert!(Ranking::default().for_node(&items, "missing").is_empty());
+    }
+
+    #[test]
+    fn keeps_missing_measurements_distinct_from_zero_and_over_limit_usage() {
+        let mut item = fixtures().remove(0);
+        item.cpu = Some(f64::NAN);
+        assert_eq!(Metric::Cpu.read(&item), None);
+        item.maxmem = Some(0);
+        assert_eq!(Metric::Ratio.read(&item), None);
+        item.maxmem = Some(80);
+        assert_eq!(Metric::Ratio.read(&item), Some(1.125));
+        item.mem = Some(0);
+        assert_eq!(Metric::Ratio.read(&item), Some(0.));
+    }
+}

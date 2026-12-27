@@ -118,6 +118,17 @@ mod tests {
     }
 
     #[test]
+    fn exact_number_does_not_match_longer_ids_or_tags() {
+        let mut items = inventory();
+        items[0].guest.vmid = 20;
+        items[2].tags = Some("2;db".into());
+        let list = GuestList::default();
+        assert_eq!(ids(&list, &items, "  #2 "), [2]);
+        assert_eq!(ids(&list, &items, "2"), [2, 3, 20]);
+        assert!(ids(&list, &items, "#9999999999999").is_empty());
+    }
+
+    #[test]
     fn combines_type_status_tag_and_node_with_an_empty_result() {
         let mut list = GuestList::default();
         let items = inventory();
