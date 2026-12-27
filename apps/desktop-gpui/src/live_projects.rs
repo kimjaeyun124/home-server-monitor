@@ -76,6 +76,9 @@ impl State {
 
     pub(super) fn cancel_confirmation(&mut self) {
         self.pending = None;
+        if let Some(edit) = &mut self.edit {
+            edit.cancel_discard();
+        }
     }
 
     fn reset_info(&mut self) {

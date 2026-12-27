@@ -2,6 +2,9 @@ use super::*;
 use gpui::App;
 #[path = "project_branches.rs"]
 mod branches;
+#[path = "project_discard.rs"]
+mod discard;
+use discard::Leave;
 #[path = "project_validation.rs"]
 mod validation;
 
@@ -49,6 +52,15 @@ pub(super) struct Editor {
     variables: Vec<Variable>,
     yaml: Option<String>,
     stored_yaml: bool,
+    discard: Option<discard::Review>,
+}
+
+fn default_file(kind: Kind) -> &'static str {
+    if kind == Kind::Git {
+        "Dockerfile"
+    } else {
+        "compose.yaml"
+    }
 }
 
 fn text(field: &Entity<Input>, cx: &App) -> String {
@@ -56,14 +68,22 @@ fn text(field: &Entity<Input>, cx: &App) -> String {
 }
 
 impl Editor {
-    pub(super) fn new(project: Option<&Project>, cx: &mut App) -> Self {
-        let old = project.and_then(|p| p.config.as_ref());
-        let default = Spec {
-            file: "Dockerfile".into(),
+    fn new_spec() -> Spec {
+        Spec {
+            file: default_file(Kind::Git).into(),
             branch: "main".into(),
             internal: 80,
             ..Default::default()
-        };
+        }
+    }
+
+    pub(super) fn cancel_discard(&mut self) {
+        self.discard = None;
+    }
+
+    pub(super) fn new(project: Option<&Project>, cx: &mut App) -> Self {
+        let old = project.and_then(|p| p.config.as_ref());
+        let default = Self::new_spec();
         let spec = old.unwrap_or(&default);
         Self {
             name: Input::new(
@@ -109,6 +129,7 @@ impl Editor {
             variables: spec.env.keys().map(|k| Variable::new(k, cx)).collect(),
             yaml: None,
             stored_yaml: spec.kind == Kind::Yaml,
+            discard: None,
         }
     }
 
@@ -233,7 +254,40 @@ impl Dashboard {
             cx.notify();
         }
     }
+    fn apply_leave(&mut self, action: Leave, w: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            Leave::Cancel => {
+                self.projects.edit = None;
+                self.projects.reset_info();
+                cx.notify();
+            }
+            Leave::Switch(kind) => self.edit_project(cx, |editor, cx| {
+                if !(editor.kind.repository() && kind.repository()) {
+                    editor.source = Input::new(
+                        cx,
+                        if kind == Kind::Image {
+                            "nginx:alpine"
+                        } else {
+                            "https://github.com/owner/repo.git"
+                        },
+                        "",
+                        false,
+                    );
+                    editor.picker = None;
+                }
+                editor.checked_repository = false;
+                editor.reviewed = false;
+                editor.kind = kind;
+                editor.file = Input::new(cx, "저장소의 상대 경로", default_file(kind), false);
+                editor.auto = false;
+            }),
+        }
+        w.focus(&self.focus, cx);
+    }
     pub(super) fn render_editor(&self, e: &Editor, w: &Window, cx: &Context<Self>) -> Div {
+        if let Some(review) = &e.discard {
+            return review.view(e.kind, cx);
+        }
         if let Some(picker) = e.branch_picker(cx) {
             return picker.view(e, w, cx);
         }
@@ -241,74 +295,50 @@ impl Dashboard {
         let target = gpui::ScrollAnchor::for_handle(self.projects.scroll.clone());
         let anchor =
             |field: &Entity<Input>| (hints.first.as_ref() == Some(field)).then(|| target.clone());
-        let mut form =
-            card()
-                .p(px(16.))
-                .gap(px(12.))
-                .child(
-                    row()
-                        .gap(px(10.))
-                        .child(bold(
-                            if e.existing {
-                                format!("{}  /  {}", self.project_target(cx), text(&e.name, cx))
-                            } else {
-                                "새 프로젝트".into()
-                            },
-                            16.,
-                        ))
-                        .child(control("cancel-form", "취소", false).ml_auto().on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.projects.edit = None;
-                                this.projects.reset_info();
-                                cx.notify();
-                            }),
-                        )),
-                )
-                .when(!e.existing, |r| r.child(field("프로젝트 이름", &e.name)))
-                .child(
-                    row().gap(px(6.)).flex_wrap().children(
-                        [Kind::Git, Kind::Image, Kind::Compose, Kind::Yaml]
-                            .into_iter()
-                            .map(|kind| {
-                                control(kind.title(), kind.title(), kind == e.kind).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.edit_project(cx, |editor, cx| {
-                                            if editor.kind == kind {
-                                                return;
-                                            }
-                                            if !(editor.kind.repository() && kind.repository()) {
-                                                editor.source = Input::new(
-                                                    cx,
-                                                    if kind == Kind::Image {
-                                                        "nginx:alpine"
-                                                    } else {
-                                                        "https://github.com/owner/repo.git"
-                                                    },
-                                                    "",
-                                                    false,
-                                                );
-                                                editor.picker = None;
-                                            }
-                                            editor.checked_repository = false;
-                                            editor.reviewed = false;
-                                            editor.kind = kind;
-                                            editor.file = Input::new(
-                                                cx,
-                                                "저장소의 상대 경로",
-                                                if kind == Kind::Git {
-                                                    "Dockerfile"
-                                                } else {
-                                                    "compose.yaml"
-                                                },
-                                                false,
-                                            );
-                                            editor.auto = false;
-                                        });
-                                    }),
-                                )
-                            }),
+        // 변경 확인을 취소하면 마지막으로 편집하던 입력 칸에 돌아가야 한다.
+        let keep_focus =
+            |_: &gpui::MouseDownEvent, w: &mut Window, _: &mut App| w.prevent_default();
+        let mut form = card()
+            .p(px(16.))
+            .gap(px(12.))
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(bold(
+                        if e.existing {
+                            format!("{}  /  {}", self.project_target(cx), text(&e.name, cx))
+                        } else {
+                            "새 프로젝트".into()
+                        },
+                        16.,
+                    ))
+                    .child(
+                        control("cancel-form", "취소", false)
+                            .ml_auto()
+                            .on_mouse_down(gpui::MouseButton::Left, keep_focus)
+                            .on_click(cx.listener(|this, event: &ClickEvent, w, cx| {
+                                if event.click_count() == 1 {
+                                    this.leave_form(Leave::Cancel, w, cx);
+                                }
+                            })),
                     ),
-                );
+            )
+            .when(!e.existing, |r| r.child(field("프로젝트 이름", &e.name)))
+            .child(
+                row().gap(px(6.)).flex_wrap().children(
+                    [Kind::Git, Kind::Image, Kind::Compose, Kind::Yaml]
+                        .into_iter()
+                        .map(|kind| {
+                            control(kind.title(), kind.title(), kind == e.kind)
+                                .on_mouse_down(gpui::MouseButton::Left, keep_focus)
+                                .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                                    if event.click_count() == 1 {
+                                        this.leave_form(Leave::Switch(kind), w, cx);
+                                    }
+                                }))
+                        }),
+                ),
+            );
         if e.kind.repository() {
             form = form
                 .child(
