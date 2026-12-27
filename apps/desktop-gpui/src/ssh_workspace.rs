@@ -44,6 +44,45 @@ impl LogAction {
     }
 }
 
+struct DockerList {
+    search: Entity<Input>,
+    filter: log_tree::Filter,
+    scroll: gpui::UniformListScrollHandle,
+}
+
+impl DockerList {
+    fn new(cx: &mut Context<Workspace>) -> Self {
+        let search = Input::new(cx, "이름·프로젝트·이미지·ID 앞 4자 이상", "", true);
+        cx.observe(&search, |this, field, cx| {
+            let input = field.read(cx);
+            if !input.composing() && this.docker.change(&input.text, this.docker.filter.scope) {
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            search,
+            filter: Default::default(),
+            scroll: gpui::UniformListScrollHandle::new(),
+        }
+    }
+
+    fn change(&mut self, query: &str, scope: log_tree::Scope) -> bool {
+        if !self.filter.change(query, scope) {
+            return false;
+        }
+        self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+        true
+    }
+
+    fn reset(&mut self, cx: &mut Context<Workspace>) {
+        self.search
+            .update(cx, |input, cx| input.set(String::new(), cx));
+        self.change("", log_tree::Scope::All);
+        cx.notify();
+    }
+}
+
 pub(super) struct Workspace {
     endpoint: ssh::Destination,
     focus: FocusHandle,
@@ -58,6 +97,7 @@ pub(super) struct Workspace {
     logs: [Option<Entity<Pane>>; 2],
     collapsed: bool,
     tree: log_tree::Tree,
+    docker: DockerList,
 }
 
 struct Exit;
@@ -159,6 +199,7 @@ impl Dashboard {
                 logs: [None, None],
                 collapsed: false,
                 tree: log_tree::Tree::new(cx),
+                docker: DockerList::new(cx),
             };
             space.refresh(cx);
             space
@@ -364,7 +405,18 @@ impl Workspace {
     fn shortcuts(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let m = k.modifiers;
-        if k.key == "escape" && self.picker_focused(w, cx) {
+        let showing_docker =
+            self.active.is_none() && !self.tree.open && self.tree.picking.is_none();
+        if showing_docker && k.key == "escape" && self.docker.search.read(cx).focus.is_focused(w) {
+            if self.docker.search.read(cx).composing() {
+                return;
+            }
+            if self.docker.filter.active() || !self.docker.search.read(cx).text.is_empty() {
+                self.docker.reset(cx);
+            } else {
+                w.focus(&self.focus, cx);
+            }
+        } else if k.key == "escape" && self.picker_focused(w, cx) {
             self.select(self.active, w, cx);
         } else if k.key == "enter" && m == gpui::Modifiers::default() && self.picker_focused(w, cx)
         {
@@ -377,6 +429,9 @@ impl Workspace {
             self.select(Some(self.active.map_or(0, |i| (i + step) % n)), w, cx);
         } else if m.platform && !m.alt && !m.control {
             match k.key.as_str() {
+                "f" if showing_docker && !m.shift => {
+                    w.focus(&self.docker.search.read(cx).focus.clone(), cx)
+                }
                 "i" if !e.is_held => self.ask_shell(!m.shift, cx),
                 "l" if m.shift && !e.is_held && !self.tree.open => self.toggle_logs(w, cx),
                 "t" if !m.shift && !e.is_held => self.open_tab(Target::Host, None, w, cx),
@@ -511,95 +566,217 @@ impl Workspace {
         self.select(self.active, w, cx);
     }
 
-    fn table(&self, compact: bool, colors: &'static Palette, cx: &Context<Self>) -> Div {
-        let filtered = self
-            .items
-            .iter()
-            .filter(|c| self.filter.as_ref().is_none_or(|f| f == &c.name));
-        let mut list = col()
-            .id("real-containers")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(px(16.));
-        for (i, c) in filtered.enumerate() {
-            let title = row()
-                .gap(px(8.))
-                .flex_1()
-                .min_w_0()
-                .child(
-                    dot(if c.running() {
+    fn docker_toolbar(&self, compact: bool, colors: &'static Palette, cx: &Context<Self>) -> Div {
+        use log_tree::Scope;
+        let search = row()
+            .h(px(32.))
+            .px(px(9.))
+            .gap(px(6.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(rgb(colors.rule))
+            .bg(rgb(colors.surface))
+            .child(
+                icon(
+                    "M16 16l5 5 M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0",
+                    colors.muted,
+                    15.,
+                )
+                .flex_shrink_0(),
+            )
+            .child(div().flex_1().min_w_0().child(self.docker.search.clone()))
+            .child(label("⌘F", 11., colors.muted).flex_shrink_0());
+        let scopes = row()
+            .gap(px(5.))
+            .flex_shrink_0()
+            .children(
+                [
+                    (Scope::All, "전체"),
+                    (Scope::Running, "실행"),
+                    (Scope::Other, "그 외"),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (scope, title))| {
+                    action(
+                        colors,
+                        ("docker-scope", i),
+                        title,
+                        self.docker.filter.scope == scope,
+                    )
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        let field = this.docker.search.read(cx);
+                        let focus = field.focus.clone();
+                        if !field.composing() && this.docker.change(&field.text, scope) {
+                            cx.notify();
+                        }
+                        w.focus(&focus, cx);
+                    }))
+                }),
+            )
+            .child(
+                action(colors, "docker-clear", "초기화", false)
+                    .when(!self.docker.filter.active(), |r| r.invisible())
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.docker.reset(cx);
+                        w.focus(&this.docker.search.read(cx).focus.clone(), cx);
+                    })),
+            );
+        let bar = if compact {
+            col().child(search)
+        } else {
+            row().child(search.flex_1().min_w_0())
+        };
+        bar.px(px(16.))
+            .pb(px(9.))
+            .gap(px(8.))
+            .flex_shrink_0()
+            .child(scopes)
+    }
+
+    fn docker_row(
+        &self,
+        c: &Container,
+        compact: bool,
+        colors: &'static Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        let id = &c.identifier()[..12];
+        let source = match (&c.project, c.image.is_empty()) {
+            (Some(project), false) => format!("{project}  ·  {}", c.image),
+            (Some(project), true) => project.clone(),
+            (None, _) => c.image.clone(),
+        };
+        let details: SharedString = format!("{}  ·  {id}  {source}", c.name).into();
+        let title = row()
+            .id(SharedString::from(format!(
+                "ssh-container-{}",
+                c.identifier()
+            )))
+            .tooltip(move |_, cx| cx.new(|_| ToolLabel(details.clone())).into())
+            .gap(px(9.))
+            .min_w_0()
+            .when(!compact, |r| r.flex_1())
+            .child(
+                dot(if c.running() {
+                    colors.success
+                } else {
+                    colors.muted
+                })
+                .flex_shrink_0(),
+            )
+            .child(
+                col()
+                    .gap(px(2.))
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        label(c.name.clone(), 13., colors.text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
+                    )
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .min_w_0()
+                            .child(label(id.to_string(), 11., colors.muted).flex_shrink_0())
+                            .child(label(source, 11., colors.muted).truncate().min_w_0()),
+                    ),
+            )
+            .child(
+                label(
+                    c.label(),
+                    11.,
+                    if c.running() {
                         colors.success
                     } else {
                         colors.muted
-                    })
-                    .flex_shrink_0(),
+                    },
                 )
-                .child(
-                    label(c.name.clone(), 13., colors.text)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate()
-                        .flex_1(),
+                .flex_shrink_0(),
+            );
+        let mut actions = row().gap(px(5.)).flex_shrink_0();
+        if self.no_shell(c, cx) {
+            actions = actions.child(label("셸 미지원", 12., colors.muted).mr(px(6.)));
+        } else if c.running() {
+            let shell = c.clone();
+            actions = actions.child(
+                action(
+                    colors,
+                    SharedString::from(format!("real-shell-{}", c.identifier())),
+                    "셸 열기",
+                    true,
                 )
-                .child(label(c.label(), 11., colors.muted).flex_shrink_0());
-            let mut actions = row().gap(px(5.)).flex_shrink_0();
-            if self.no_shell(c, cx) {
-                actions = actions.child(label("셸 미지원", 12., colors.muted).mr(px(6.)));
-            } else if c.running() {
-                let shell = c.clone();
-                actions = actions.child(
-                    action(colors, ("real-shell", i), "셸 열기", true).on_click(cx.listener(
-                        move |this, _, w, cx| this.shell(Target::Shell(shell.clone()), w, cx),
-                    )),
-                );
-            }
-            for (slot, panel) in self.logs.iter().enumerate() {
-                let c = c.clone();
-                let watching = panel.as_ref().is_some_and(
-                    |p| matches!(&p.read(cx).target, Target::Logs(current) if current == &c),
-                );
-                actions = actions.child(
-                    action(
-                        colors,
-                        ("log-slot", i * 2 + slot),
-                        if slot == 0 {
-                            "위 로그"
-                        } else {
-                            "아래 로그"
-                        },
-                        watching,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.watch(c.clone(), slot, cx))),
-                );
-            }
-            let line = if compact {
-                col().gap(px(6.))
-            } else {
-                row().gap(px(20.))
-            };
-            list = list.child(
-                line.py(px(9.))
-                    .border_b_1()
-                    .border_color(rgb(colors.rule))
-                    .flex_shrink_0()
-                    .child(title)
-                    .child(actions),
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if this.items.contains(&shell) {
+                        this.shell(Target::Shell(shell.clone()), w, cx)
+                    }
+                })),
             );
         }
+        for (slot, panel) in self.logs.iter().enumerate() {
+            let c = c.clone();
+            let watching = panel.as_ref().is_some_and(
+                |p| matches!(&p.read(cx).target, Target::Logs(current) if current == &c),
+            );
+            actions = actions.child(
+                action(
+                    colors,
+                    SharedString::from(format!("log-slot-{slot}-{}", c.identifier())),
+                    if slot == 0 {
+                        "위 로그"
+                    } else {
+                        "아래 로그"
+                    },
+                    watching,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.items.contains(&c) {
+                        this.watch(c.clone(), slot, cx)
+                    }
+                })),
+            );
+        }
+        let line = if compact {
+            col().gap(px(5.)).h(px(88.)).justify_center()
+        } else {
+            row().gap(px(16.)).h(px(58.))
+        };
+
+        line.w_full()
+            .border_b_1()
+            .border_color(rgb(colors.rule))
+            .child(title)
+            .child(actions)
+    }
+
+    fn table(&self, compact: bool, colors: &'static Palette, cx: &Context<Self>) -> Div {
+        let matches: Vec<_> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                (self.filter.as_ref().is_none_or(|f| f == &c.name) && self.docker.filter.matches(c))
+                    .then_some(i)
+            })
+            .collect();
+        let count = matches.len();
+        let title = if self.docker.filter.active() || self.filter.is_some() {
+            format!("컨테이너  {count} / {}개", self.items.len())
+        } else {
+            format!("컨테이너  {count}개")
+        };
         col()
             .size_full()
             .min_w_0()
             .child(
                 row()
                     .px(px(16.))
-                    .py(px(13.))
+                    .py(px(9.))
                     .gap(px(8.))
                     .flex_shrink_0()
                     .child(icon(BOX, colors.accent, 16.))
-                    .child(
-                        label(format!("컨테이너  {}", self.items.len()), 14., colors.text)
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
+                    .child(label(title, 14., colors.text).font_weight(FontWeight::SEMIBOLD))
                     .when(self.filter.is_some(), |r| {
                         r.child(action(colors, "reset-filter", "전체", false).on_click(
                             cx.listener(|this, _, _, cx| {
@@ -623,19 +800,36 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             )
+            .child(self.docker_toolbar(compact, colors, cx))
             .when_some(self.error, |r, e| {
                 r.child(label(e, 12., colors.warning).px(px(16.)).py(px(10.)))
             })
-            .when(
-                !self.busy
-                    && self.error.is_none()
-                    && self
-                        .items
-                        .iter()
-                        .all(|c| self.filter.as_ref().is_some_and(|f| f != &c.name)),
-                |r| r.child(label("조회된 컨테이너가 없습니다.", 13., colors.muted).px(px(16.))),
-            )
-            .child(list)
+            .when(count == 0 && !self.busy && self.error.is_none(), |r| {
+                let notice = if self.docker.filter.active() {
+                    "조건에 맞는 컨테이너가 없습니다."
+                } else {
+                    "조회된 컨테이너가 없습니다."
+                };
+                r.child(label(notice, 13., colors.muted).px(px(16.)).py(px(12.)))
+            })
+            .when(count > 0, |r| {
+                r.child(
+                    div().flex_1().min_h_0().px(px(16.)).child(
+                        gpui::uniform_list(
+                            "real-containers",
+                            count,
+                            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                                range
+                                    .filter_map(|i| this.items.get(*matches.get(i)?))
+                                    .map(|c| this.docker_row(c, compact, colors, cx))
+                                    .collect()
+                            }),
+                        )
+                        .size_full()
+                        .track_scroll(&self.docker.scroll),
+                    ),
+                )
+            })
     }
 
     fn logs(&self, colors: &'static Palette, cx: &Context<Self>) -> Div {

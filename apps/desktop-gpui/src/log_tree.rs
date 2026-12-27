@@ -35,7 +35,7 @@ impl Group {
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
-enum Scope {
+pub(super) enum Scope {
     #[default]
     All,
     Running,
@@ -43,19 +43,19 @@ enum Scope {
 }
 
 #[derive(Default)]
-struct Filter {
-    scope: Scope,
+pub(super) struct Filter {
+    pub(super) scope: Scope,
     words: Vec<String>,
     folded: BTreeSet<Group>,
     result_folds: BTreeSet<Group>,
 }
 
 impl Filter {
-    fn active(&self) -> bool {
+    pub(super) fn active(&self) -> bool {
         self.scope != Scope::All || !self.words.is_empty()
     }
 
-    fn change(&mut self, query: &str, scope: Scope) -> bool {
+    pub(super) fn change(&mut self, query: &str, scope: Scope) -> bool {
         let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
         if self.words == words && self.scope == scope {
             return false;
@@ -75,7 +75,7 @@ impl Filter {
         }
     }
 
-    fn matches(&self, c: &Container) -> bool {
+    pub(super) fn matches(&self, c: &Container) -> bool {
         if self.scope != Scope::All && c.running() != (self.scope == Scope::Running) {
             return false;
         }
@@ -88,9 +88,13 @@ impl Filter {
             c.image.as_str(),
         ]
         .map(str::to_lowercase);
-        self.words
-            .iter()
-            .all(|word| fields.iter().any(|field| field.contains(word)))
+        self.words.iter().all(|word| {
+            fields.iter().any(|field| field.contains(word))
+                || (word.len() >= 4
+                    && c.identifier()
+                        .get(..word.len())
+                        .is_some_and(|id| id.eq_ignore_ascii_case(word)))
+        })
     }
 
     fn groups<'a>(&self, items: &'a [Container]) -> BTreeMap<Group, Vec<&'a Container>> {
@@ -123,7 +127,7 @@ pub(super) struct Tree {
 
 impl Tree {
     pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
-        let search = Input::new(cx, "이름·프로젝트·이미지", "", true);
+        let search = Input::new(cx, "이름·프로젝트·이미지·ID", "", true);
         cx.observe(&search, |this, field, cx| {
             let tree = &mut this.tree;
             if tree.filter.change(&field.read(cx).text, tree.filter.scope) {
@@ -584,6 +588,59 @@ mod tests {
         let mut c = Container::from_snapshot(&snapshot).unwrap();
         c.project = project.map(str::to_owned);
         c
+    }
+
+    #[test]
+    fn id_search_requires_four_leading_digits_and_combines_with_the_other_fields() {
+        let mut filter = Filter::default();
+        let snap = serde_json::from_value(serde_json::json!({
+            "id": format!("aBcd5678{}", "0".repeat(56)),
+            "name":"api-1","image":"nginx:1","state":"running",
+        }))
+        .unwrap();
+        let mut item = Container::from_snapshot(&snap).unwrap();
+        item.project = Some("store".into());
+        for word in [
+            "abc",
+            "5678",
+            "abcd567899",
+            "abcd store php",
+            "not-a-prefix",
+        ] {
+            filter.change(word, Scope::All);
+            assert!(!filter.matches(&item), "{word}");
+        }
+        filter.change("ABCD56  Api   STORE  Nginx", Scope::Running);
+        assert!(filter.matches(&item));
+        item.state = "exited".into();
+        assert!(!filter.matches(&item));
+        filter.change(item.identifier(), Scope::Other);
+        assert!(filter.matches(&item));
+    }
+
+    #[test]
+    fn shared_id_prefix_or_name_cannot_select_a_container_implicitly() {
+        let one = container("aabb-worker", None, "app:1", "running");
+        let snap = serde_json::from_value(serde_json::json!({
+            "id":format!("aabb{}", "1".repeat(60)),
+            "name":"worker","image":"app:1","state":"running"
+        }))
+        .unwrap();
+        let two = Container::from_snapshot(&snap).unwrap();
+        let items = [one, two];
+        let mut filter = Filter::default();
+        filter.change("aabb", Scope::All);
+        assert!(filter.single_visible(&items).is_none());
+        filter.change("aabb1", Scope::All);
+        assert_eq!(
+            filter.single_visible(&items).unwrap().identifier(),
+            items[1].identifier()
+        );
+        filter.change("aab", Scope::All);
+        assert_eq!(
+            filter.single_visible(&items).unwrap().identifier(),
+            items[0].identifier()
+        );
     }
 
     #[test]
