@@ -497,3 +497,36 @@ impl Render for Input {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_and_pointer_selection_share_the_anchor_across_direction_changes() {
+        let text = "api 한글🚀";
+        let anchor = "api 한글".len();
+        let (range, reversed) = extend_selection(&(anchor..anchor), false, 4);
+        assert!(reversed);
+        assert_eq!(&text[range.clone()], "한글");
+        let (range, reversed) = extend_selection(&range, reversed, text.len());
+        assert!(!reversed);
+        assert_eq!(&text[range.clone()], "🚀");
+        assert_eq!(
+            extend_selection(&range, reversed, anchor),
+            (anchor..anchor, false)
+        );
+    }
+
+    #[test]
+    fn reverse_selection_shows_both_ends_or_follows_the_active_one() {
+        let width = px(104.);
+        let offset = |start, end, reversed| selection_scroll(px(start), px(end), reversed, width);
+        assert_eq!(offset(14., 74., true), px(0.));
+        assert_eq!(offset(215., 240., true), px(140.));
+        assert_eq!(offset(140., 240., true), px(140.));
+        assert_eq!(offset(63., 240., true), px(63.));
+        assert_eq!(offset(63., 240., false), px(140.));
+        assert_eq!(offset(240., 240., false), px(140.));
+    }
+}
