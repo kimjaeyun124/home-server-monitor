@@ -5,6 +5,10 @@ use crate::{
     ssh::inventory::{self, Catalog, Container, Task},
 };
 
+#[path = "runtime_filter.rs"]
+mod runtime_filter;
+use runtime_filter::{Filter, PAGE, Results, Scope, shortfall};
+
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Projects,
@@ -15,6 +19,8 @@ enum Tab {
 pub(super) struct Panel {
     tab: Tab,
     search: Entity<Input>,
+    filter: Filter,
+    pub(super) scroll: gpui::ScrollHandle,
     catalog: Option<Catalog>,
     details: Option<(String, Vec<Task>)>,
     busy: bool,
@@ -24,15 +30,73 @@ pub(super) struct Panel {
 impl Panel {
     pub(super) fn new(cx: &mut Context<Dashboard>) -> Self {
         let search = Input::new(cx, "프로젝트, 서비스, 이미지 검색", "", false);
-        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        cx.observe(&search, |this, field, cx| {
+            if this.delivery.search == field {
+                this.delivery.go_to(0, cx);
+            }
+        })
+        .detach();
         Self {
             tab: Tab::Projects,
             search,
+            filter: Filter::default(),
+            scroll: gpui::ScrollHandle::new(),
             catalog: None,
             details: None,
             busy: false,
             error: None,
         }
+    }
+
+    pub(super) fn runtime(&self) -> bool {
+        self.tab == Tab::Runtime
+    }
+
+    fn go_to(&mut self, page: usize, cx: &mut Context<Dashboard>) {
+        self.filter.page = page;
+        self.scroll.set_offset(Default::default());
+        cx.notify();
+    }
+
+    fn reset(&mut self, cx: &mut Context<Dashboard>) {
+        self.filter = Filter::default();
+        self.search.update(cx, |f, cx| f.set(String::new(), cx));
+        self.go_to(0, cx);
+    }
+
+    pub(super) fn search_key(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Dashboard>,
+    ) -> bool {
+        if !self.runtime() || self.catalog.is_none() {
+            return false;
+        }
+        let k = &e.keystroke;
+        let m = k.modifiers;
+        let input = self.search.read(cx);
+        if m.platform && !m.alt && !m.shift && !m.control && k.key == "f" {
+            let focus = input.focus.clone();
+            self.scroll.set_offset(Default::default());
+            w.focus(&focus, cx);
+            cx.notify();
+            return true;
+        }
+        if k.key == "escape" && input.focus.is_focused(w) {
+            if input.composing() {
+                return true;
+            }
+            if !input.text.is_empty() {
+                self.search.update(cx, |f, cx| f.set(String::new(), cx));
+                return true;
+            }
+            if self.filter.scope != Scope::All || self.filter.attention {
+                self.reset(cx);
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn api(&self) -> bool {
@@ -49,15 +113,12 @@ enum Reading {
     Tasks(String, Vec<Task>),
 }
 
-fn matches_container(c: &Container, query: &str) -> bool {
-    c.name.to_lowercase().contains(query) || c.image.to_lowercase().contains(query)
-}
-
 fn container_line(c: &Container) -> Div {
     let (status, color) = match c.state.as_str() {
         "running" => ("실행 중", GREEN),
         "paused" => ("일시 정지", ORANGE),
-        "exited" | "dead" => ("정지", MUTED),
+        "exited" | "dead" | "stopped" => ("정지", MUTED),
+        "removing" => ("제거 중", MUTED),
         "created" => ("생성됨", MUTED),
         "restarting" => ("재시작 중", ORANGE),
         _ => (c.state.as_str(), MUTED),
@@ -123,6 +184,7 @@ impl Dashboard {
             }
         } else {
             p.catalog = None;
+            p.go_to(0, cx);
         }
         p.details = None;
         p.busy = true;
@@ -199,13 +261,114 @@ impl Dashboard {
             })
     }
 
+    fn runtime_pages(&self, count: usize, cx: &Context<Self>) -> Div {
+        let page = self.delivery.filter.page;
+        let pages = count.div_ceil(PAGE);
+        let turn = |id, title, n| {
+            button(id, title, false)
+                .on_click(cx.listener(move |this, _, _, cx| this.delivery.go_to(n, cx)))
+        };
+        row()
+            .gap(px(5.))
+            .child(label(format!("{count}개 항목"), 12., MUTED))
+            .when(pages > 1, |r| {
+                r.when(page > 0, |v| {
+                    v.child(turn("runtime-prev", "이전", page - 1))
+                })
+                .child(label(format!("{} / {pages}", page + 1), 12., MUTED))
+                .when(page + 1 < pages, |v| {
+                    v.child(turn("runtime-next", "다음", page + 1))
+                })
+            })
+    }
+
+    fn runtime_filters(&self, results: &Results<'_>, cx: &Context<Self>) -> Div {
+        let p = &self.delivery;
+        let mut line = row().gap(px(5.)).flex_wrap();
+        for (index, (value, title)) in [
+            (Scope::All, "전체"),
+            (Scope::Compose, "Compose"),
+            (Scope::Swarm, "Swarm"),
+            (Scope::Local, "기타"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            line = line.child(
+                button(("runtime-scope", index), title, p.filter.scope == value).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.delivery.filter.scope = value;
+                        this.delivery.go_to(0, cx);
+                    }),
+                ),
+            );
+        }
+        let changed = p.filter.scope != Scope::All
+            || p.filter.attention
+            || !p.search.read(cx).text.is_empty();
+        col()
+            .gap(px(8.))
+            .child(
+                line.child(
+                    button("runtime-attention", "미실행 · 부족", p.filter.attention)
+                        .child(label(
+                            results.attention.to_string(),
+                            12.,
+                            if results.attention > 0 { ORANGE } else { MUTED },
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.delivery.filter.attention = !this.delivery.filter.attention;
+                            this.delivery.go_to(0, cx);
+                        })),
+                )
+                .child(div().ml_auto())
+                .when(changed, |v| {
+                    v.child(
+                        button("runtime-reset", "초기화", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.delivery.reset(cx))),
+                    )
+                }),
+            )
+            .child(
+                row()
+                    .gap(px(9.))
+                    .flex_wrap()
+                    .child(div().min_w(px(170.)).flex_1().child(p.search.clone()))
+                    .child(label("⌘F", 11., MUTED))
+                    .child(self.runtime_pages(results.count, cx)),
+            )
+    }
+
     fn runtime_catalog(&self, cx: &Context<Self>) -> Div {
         let p = &self.delivery;
         let mut area = col().gap(px(12.)).flex_shrink_0();
-        let mut header = card().p(px(16.)).gap(px(10.))
-            .child(row().gap(px(9.)).child(icon(BOX,CPU,19.)).child(bold("Docker 실행 현황",16.))
-                .child(label("SSH  ·  조회 전용",12.,MUTED).ml_auto()))
-            .child(label("기존 서비스와 Docker가 보관한 실행 기록입니다. 빌드 이력은 각 배포 도구에서 확인하세요.",12.,MUTED));
+        let overview = p.catalog.as_ref().map_or_else(
+            || "기존 서비스를 조회합니다. 빌드 이력은 각 배포 도구에서 확인하세요.".to_owned(),
+            |c| {
+                if p.filter.attention {
+                    "실행 중이 아닌 컨테이너와 복제본 수가 목표보다 적은 서비스를 표시합니다."
+                        .to_owned()
+                } else {
+                    format!(
+                        "Compose 프로젝트 {}개   ·   Swarm 서비스 {}개   ·   기타 컨테이너 {}개",
+                        c.compose.len(),
+                        c.services.len(),
+                        c.local.len()
+                    )
+                }
+            },
+        );
+        let mut header = card()
+            .p(px(16.))
+            .gap(px(10.))
+            .child(
+                row()
+                    .gap(px(9.))
+                    .child(icon(BOX, CPU, 19.))
+                    .child(bold("Docker 실행 현황", 16.))
+                    .child(label("SSH  ·  조회 전용", 12., MUTED).ml_auto()),
+            )
+            .child(label(overview, 12., MUTED));
         if let Some(error) = p.error {
             header = header.child(label(error, 13., ORANGE));
         }
@@ -215,23 +378,8 @@ impl Dashboard {
         let Some(c) = &p.catalog else {
             return area.child(header);
         };
-        let query = p.search.read(cx).text.trim().to_lowercase();
-        header = header.child(
-            row()
-                .gap(px(10.))
-                .flex_wrap()
-                .child(label(
-                    format!(
-                        "Compose {}   ·   Swarm {}   ·   기타 {}",
-                        c.compose.len(),
-                        c.services.len(),
-                        c.local.len()
-                    ),
-                    13.,
-                    INK,
-                ))
-                .child(div().min_w(px(170.)).flex_1().child(p.search.clone())),
-        );
+        let results = p.filter.select(c, &p.search.read(cx).text);
+        header = header.child(self.runtime_filters(&results, cx));
         if c.partial {
             header = header.child(label(
                 "Swarm 전체 목록을 확인할 수 없어 이 게스트에서 확인된 컨테이너를 표시합니다.",
@@ -240,15 +388,14 @@ impl Dashboard {
             ));
         }
         area = area.child(header);
-        let mut found = false;
-        for (name, items) in &c.compose {
-            if !name.to_lowercase().contains(&query)
-                && !items.iter().any(|i| matches_container(i, &query))
-            {
-                continue;
-            }
-            found = true;
-            let running = items.iter().filter(|c| c.state == "running").count();
+        for (name, items) in results.compose {
+            let all = &c.compose[name];
+            let running = all.iter().filter(|v| v.state == "running").count();
+            let shown = if all.len() == items.len() {
+                String::new()
+            } else {
+                format!("{}개 표시  ·  ", items.len())
+            };
             area = area.child(
                 card()
                     .p(px(15.))
@@ -257,23 +404,17 @@ impl Dashboard {
                         row()
                             .gap(px(8.))
                             .child(label("Compose", 12., CPU))
-                            .child(bold(name.clone(), 15.).min_w_0().truncate().flex_1())
+                            .child(bold(name.to_owned(), 15.).min_w_0().truncate().flex_1())
                             .child(label(
-                                format!("{running} / {} 실행 중", items.len()),
+                                format!("{shown}{running} / {} 실행 중", all.len()),
                                 12.,
                                 MUTED,
                             )),
                     )
-                    .children(items.iter().map(container_line)),
+                    .children(items.into_iter().map(container_line)),
             );
         }
-        for (index, svc) in c.services.iter().enumerate() {
-            if !svc.name.to_lowercase().contains(&query)
-                && !svc.image.to_lowercase().contains(&query)
-            {
-                continue;
-            }
-            found = true;
+        for (index, svc) in results.services {
             let id = svc.id.clone();
             let tasks = p.details.as_ref().filter(|d| d.0 == id);
             let mut service = card()
@@ -284,7 +425,19 @@ impl Dashboard {
                         .gap(px(8.))
                         .child(label("Swarm", 12., CPU))
                         .child(bold(svc.name.clone(), 15.).min_w_0().truncate().flex_1())
-                        .child(label(format!("복제본 {}", svc.replicas), 12., MUTED))
+                        .child(
+                            label(
+                                format!("복제본 {}", svc.replicas),
+                                12.,
+                                if shortfall(&svc.replicas) {
+                                    ORANGE
+                                } else {
+                                    MUTED
+                                },
+                            )
+                            .max_w(px(180.))
+                            .truncate(),
+                        )
                         .child(
                             button(
                                 ("task-history", index),
@@ -329,32 +482,38 @@ impl Dashboard {
             }
             area = area.child(service);
         }
-        let mut other = c
-            .local
-            .iter()
-            .filter(|i| matches_container(i, &query))
-            .peekable();
-        if other.peek().is_some() {
-            found = true;
+        if !results.local.is_empty() {
             area = area.child(
                 card()
                     .p(px(15.))
                     .gap(px(10.))
                     .child(bold("기타 컨테이너", 15.))
-                    .children(other.map(container_line)),
+                    .children(results.local.into_iter().map(container_line)),
             );
         }
-        if !found {
+        if results.count == 0 {
             area = area.child(card().p(px(18.)).child(label(
-                if query.is_empty() {
+                if c.compose.is_empty() && c.services.is_empty() && c.local.is_empty() {
                     "등록된 Docker 서비스가 없습니다."
                 } else {
-                    "검색 결과가 없습니다."
+                    "현재 조건에 맞는 항목이 없습니다."
                 },
                 13.,
                 MUTED,
             )));
         }
-        area
+        area.when(results.count > PAGE, |v| {
+            v.child(
+                row()
+                    .id("runtime-footer")
+                    .justify_end()
+                    .gap(px(12.))
+                    .child(self.runtime_pages(results.count, cx))
+                    .child(
+                        button("runtime-top", "처음으로", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.delivery.go_to(0, cx))),
+                    ),
+            )
+        })
     }
 }
