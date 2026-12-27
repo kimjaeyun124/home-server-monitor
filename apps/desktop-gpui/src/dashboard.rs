@@ -579,6 +579,11 @@ impl Dashboard {
                 ),
             }
         };
+        let display_name = if model.pve.active {
+            crate::tray::short_node_name(name)
+        } else {
+            name
+        };
         let dark = self.page == Page::Terminal && colors.dark;
         let muted = if dark { colors.muted } else { MUTED };
         let accent = if dark { colors.accent } else { CPU };
@@ -611,7 +616,13 @@ impl Dashboard {
                     .child(label("서버", 11., muted).ml(px(9.)))
                     .child(
                         card()
-                            .id("server-picker")
+                            .id((gpui::ElementId::from("server-picker"), name.to_owned()))
+                            .when(model.pve.active, |r| {
+                                let tip = proxmox_page::target_hint(name, None);
+                                r.tooltip(move |_, cx| {
+                                    cx.new(|_| console::ToolLabel(tip.clone().into())).into()
+                                })
+                            })
                             .when(dark, |r| {
                                 r.bg(rgb(colors.button)).border_color(rgb(colors.rule))
                             })
@@ -651,7 +662,12 @@ impl Dashboard {
                                     } else {
                                         GREEN
                                     }))
-                                    .child(title(name.to_string().into(), 15.).truncate().flex_1())
+                                    .child(
+                                        title(display_name.to_owned().into(), 15.)
+                                            .truncate()
+                                            .min_w_0()
+                                            .flex_1(),
+                                    )
                                     .child(
                                         label(status, 11., accent)
                                             .ml_auto()
@@ -666,8 +682,13 @@ impl Dashboard {
             )
             .when_some(self.pve.current(model), |bar, item| {
                 let g = &item.guest;
+                let tip = proxmox_page::target_hint(name, Some(g));
                 bar.child(
                     col()
+                        .id((gpui::ElementId::from("sidebar-guest"), tip.clone()))
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| console::ToolLabel(tip.clone().into())).into()
+                        })
                         .px(px(10.))
                         .gap(px(4.))
                         .child(label(
@@ -679,7 +700,9 @@ impl Dashboard {
                             11.,
                             muted,
                         ))
-                        .child(title(g.name.clone().into(), 13.).truncate()),
+                        .child(
+                            title(proxmox_page::guest_name(g).to_owned().into(), 13.).truncate(),
+                        ),
                 )
             })
             .child(self.navigation(false, colors, cx))

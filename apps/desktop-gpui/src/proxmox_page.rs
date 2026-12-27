@@ -154,6 +154,84 @@ impl Panel {
     }
 }
 
+fn guest_badge(g: &Guest) -> String {
+    format!("{} {}", if g.kind == "qemu" { "VM" } else { "LXC" }, g.vmid)
+}
+
+pub(super) fn guest_name(g: &Guest) -> &str {
+    if g.name.trim().is_empty() {
+        "이름 없음"
+    } else {
+        &g.name
+    }
+}
+
+pub(super) fn target_hint(host: &str, guest: Option<&Guest>) -> String {
+    // 긴 호스트 이름은 공백이 없어 툴팁이 창 밖으로 이어질 수 있다.
+    fn lines(s: &str) -> String {
+        let mut out = String::new();
+        for (i, c) in s.chars().enumerate() {
+            if i > 0 && i % 42 == 0 {
+                out.push('\n');
+            }
+            out.push(if c.is_control() { ' ' } else { c });
+        }
+        out
+    }
+    let server = format!("Proxmox   {}", lines(host));
+    match guest {
+        Some(g) => format!(
+            "{}   {}\n노드   {}\n{}",
+            guest_badge(g),
+            lines(guest_name(g)),
+            lines(&g.node),
+            server
+        ),
+        None => server,
+    }
+}
+
+fn target_status(host: &str, guest: Option<&Guest>, status: &'static str, color: u32) -> Div {
+    let tip = target_hint(host, guest);
+    // 포인터가 고정돼 있어도 이전 대상의 툴팁을 새 대상에 재사용하지 않는다.
+    let target = row()
+        .id((gpui::ElementId::from("pve-target"), tip.clone()))
+        .min_w_0()
+        .gap(px(7.))
+        .tooltip(move |_, cx| cx.new(|_| ToolLabel(tip.clone().into())).into());
+    let target = if let Some(g) = guest {
+        target
+            .child(
+                label(guest_badge(g), 12., CPU)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .bg(rgb(BLUE_BG))
+                    .px(px(7.))
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .flex_shrink_0(),
+            )
+            .child(
+                label(guest_name(g).to_owned(), 14., INK)
+                    .min_w_0()
+                    .truncate(),
+            )
+    } else {
+        target.child(label(host.to_owned(), 14., MUTED).min_w_0().truncate())
+    };
+    let status = if guest.is_some() {
+        format!("PVE {status}")
+    } else {
+        status.to_owned()
+    };
+    row()
+        .flex_1()
+        .min_w_0()
+        .gap(px(9.))
+        .child(target)
+        .child(dot(color).flex_shrink_0())
+        .child(label(status, 12., color).flex_shrink_0())
+}
+
 fn field(title: &'static str, input: &Entity<Input>) -> Div {
     col()
         .gap(px(4.))
@@ -951,9 +1029,12 @@ impl Dashboard {
                             },
                             21.,
                         ))
-                        .child(label(p.name().to_owned(), 14., MUTED).truncate())
-                        .child(dot(color))
-                        .child(label(status, 12., color))
+                        .child(target_status(
+                            p.name(),
+                            current.map(|i| &i.guest),
+                            status,
+                            color,
+                        ))
                         .child(
                             label(
                                 (if node {
@@ -1216,5 +1297,43 @@ impl Dashboard {
             .when_some(self.pve.vm_change.as_ref(), |r, change| {
                 r.child(change.view(cx))
             })
+    }
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+
+    fn sample(kind: &str, name: &str) -> Guest {
+        serde_json::from_value(serde_json::json!({
+            "type":kind,"name":name,"node":"lab-1","vmid":711,"status":"running"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn target_preserves_type_id_node_and_host_even_if_no_guest_name_is_set() {
+        let vm = sample("qemu", "  ");
+        let host = "192.0.2.105";
+        assert_eq!(guest_badge(&vm), "VM 711");
+        assert_eq!(guest_name(&vm), "이름 없음");
+        assert_eq!(target_hint(host, None), "Proxmox   192.0.2.105");
+        let container = sample("lxc", "workshop");
+        let hint = target_hint(host, Some(&container));
+        assert!(hint.contains("LXC 711") && hint.contains("workshop"));
+        assert!(hint.contains("lab-1") && hint.contains(host));
+    }
+
+    #[test]
+    fn long_names_wrap_without_loss_or_extra_control_lines() {
+        let host = format!("{}.lab.test", "pve".repeat(18));
+        let name = "가".repeat(86);
+        let hint = target_hint(&host, Some(&sample("qemu", &name)));
+        let joined = hint.replace('\n', "");
+        assert!(joined.contains(&name) && joined.contains(&host));
+        assert!(hint.lines().all(|row| row.chars().count() <= 56));
+        let hint = target_hint("lab.test", Some(&sample("lxc", "lab\nserver")));
+        assert_eq!(hint.lines().count(), 3);
+        assert!(hint.contains("lab server"));
     }
 }
