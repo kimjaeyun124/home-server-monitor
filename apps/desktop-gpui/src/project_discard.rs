@@ -247,6 +247,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_an_empty_unsaved_row_can_be_removed_immediately() {
+        assert!(variable_losses(false, false, false).is_empty());
+        for saved in [true, false] {
+            for name in [true, false] {
+                for value in [true, false] {
+                    let losses = variable_losses(saved, name, value);
+                    assert_eq!(
+                        losses.len(),
+                        usize::from(saved || name) + usize::from(value)
+                    );
+                    assert_eq!(losses.iter().any(|item| item.contains("다음 배포")), saved);
+                    assert_eq!(losses.iter().any(|item| item.contains("입력한 값")), value);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn switching_repository_types_retains_source_and_warns_only_on_lost_fields() {
         for file in ["", "Dockerfile", "compose.yaml"] {
             assert!(type_losses(Kind::Git, Kind::Compose, true, file, false).is_empty());
