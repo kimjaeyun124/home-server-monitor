@@ -9,6 +9,8 @@ use editor::Editor;
 mod project_list;
 #[path = "project_log.rs"]
 mod project_log;
+#[path = "project_review.rs"]
+mod project_review;
 use project_log::{HistoryLink, Viewer};
 
 pub(super) struct State {
@@ -623,45 +625,31 @@ impl Dashboard {
             format!("{}  /  {name}  ·  {verb} 확인", self.project_target(cx)),
             16.,
         ));
-        if let Request::Publish { spec: s, .. } = req {
-            let auto = if s.auto { "켜짐" } else { "꺼짐" };
-            view = view
-                .child(label(
-                    format!(
-                        "{}   {}   {}   {}",
-                        s.kind.title(),
-                        s.source,
-                        s.branch,
-                        s.file
-                    ),
-                    13.,
-                    INK,
-                ))
-                .child(label(
-                    format!("환경 변수 {}개  ·  자동 배포 {auto}", s.env.len()),
-                    12.,
-                    MUTED,
-                ));
-            if s.port > 0 {
-                view = view.child(label(format!("로컬 게시 포트 {}", s.port), 12., INK));
-            }
-            if !s.domain.is_empty() {
-                let scheme = if s.https { "https" } else { "http" };
-                view = view.child(label(
-                    format!(
-                        "{scheme}://{}  ·  서버의 80·443 포트를 전용 Caddy가 사용합니다.",
-                        s.domain
-                    ),
-                    13.,
-                    ORANGE,
-                ));
-            }
-            if s.auto {
-                view = view.child(label("서버에 사용자 타이머를 설치합니다. 이 브랜치에 올라온 새 코드는 추가 확인 없이 배포됩니다.",13.,ORANGE));
+        let project = self.projects.list.iter().flatten().find(|p| p.name == name);
+        let mut can_confirm = true;
+        if let Request::Publish {
+            spec, generation, ..
+        } = req
+        {
+            let previous = project.and_then(|p| p.config.as_ref());
+            match project_review::baseline(previous, generation) {
+                Ok(previous) => view = view.child(project_review::publish(previous, spec)),
+                Err(message) => {
+                    can_confirm = false;
+                    view = view.child(label(message, 13., ORANGE));
+                }
             }
         }
+        if let Request::Rollback { target, .. } = req
+            && let Some(project) = project
+        {
+            view = view.child(project_review::rollback(project, target));
+        }
         let notice = match req {
-            Request::Rollback {target,..} => format!("{target} 버전의 이미지와 환경 설정을 복원하고 자동 배포를 끕니다. 데이터 볼륨은 복원되지 않습니다."),
+            Request::Rollback { target, .. } => {
+                let version = if project.is_some() { "선택한" } else { target.as_str() };
+                format!("{version} 버전의 이미지와 환경 설정을 복원하고 자동 배포를 끕니다. 데이터 볼륨은 복원되지 않습니다.")
+            },
             Request::Update {..} => "현재 브랜치와 이미지 태그에서 최신 버전을 가져와 다시 배포합니다.".into(),
             Request::Start {..} => "현재 프로젝트의 정지된 컨테이너를 시작합니다.".into(),
             Request::Stop {..} => "이 프로젝트의 모든 컨테이너가 중지되어 서비스가 끊깁니다. 데이터 볼륨은 유지됩니다.".into(),
@@ -672,13 +660,15 @@ impl Dashboard {
         if !notice.is_empty() {
             view = view.child(label(notice, 13., ORANGE));
         }
-        if matches!(
-            req,
-            Request::Publish { .. }
-                | Request::Update { .. }
-                | Request::Rollback { .. }
-                | Request::Redeploy { .. }
-        ) {
+        if can_confirm
+            && matches!(
+                req,
+                Request::Publish { .. }
+                    | Request::Update { .. }
+                    | Request::Rollback { .. }
+                    | Request::Redeploy { .. }
+            )
+        {
             view = view.child(label("신뢰하는 소스만 배포하세요. 프로젝트의 코드가 서버에서 실행되며 교체 중 서비스가 잠시 끊길 수 있습니다.",13.,ORANGE));
         }
         view.child(
@@ -693,13 +683,15 @@ impl Dashboard {
                         },
                     )),
                 )
-                .child(control("confirm-project", verb, true).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        if let Some(req) = this.projects.pending.take() {
-                            this.project_request(req, cx);
-                        }
-                    },
-                ))),
+                .when(can_confirm, |v| {
+                    v.child(control("confirm-project", verb, true).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            if let Some(req) = this.projects.pending.take() {
+                                this.project_request(req, cx);
+                            }
+                        },
+                    )))
+                }),
         )
     }
 }

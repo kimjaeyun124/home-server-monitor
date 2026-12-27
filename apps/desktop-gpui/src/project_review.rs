@@ -1,0 +1,331 @@
+//! 확인 화면에는 공개 설정과 작업 개수만 전달한다. 서버의 실제 변수 값은 알 수 없다.
+use super::*;
+
+pub(super) fn baseline<'a>(
+    current: Option<&'a Spec>,
+    generation: &str,
+) -> Result<Option<&'a Spec>, &'static str> {
+    match current {
+        None if generation.is_empty() => Ok(None),
+        Some(_) if generation.is_empty() => Err(
+            "같은 이름으로 배포한 프로젝트가 있습니다. 이름을 바꾸거나 기존 프로젝트를 선택하세요.",
+        ),
+        Some(s) if s.generation == generation => Ok(Some(s)),
+        _ => {
+            Err("편집을 시작할 때의 설정과 현재 목록이 다릅니다. 목록을 다시 조회한 뒤 확인하세요.")
+        }
+    }
+}
+
+#[derive(Default, PartialEq, Debug)]
+struct Variables {
+    added: usize,
+    entered: usize,
+    kept: usize,
+    removed: usize,
+}
+
+fn variables(old: Option<&Spec>, next: &Spec) -> Variables {
+    let mut counts = Variables::default();
+    for (key, value) in &next.env {
+        if !old.is_some_and(|s| s.env.contains_key(key)) {
+            counts.added += 1;
+        } else if value.is_some() {
+            counts.entered += 1;
+        } else {
+            counts.kept += 1;
+        }
+    }
+    if let Some(old) = old {
+        counts.removed = old
+            .env
+            .keys()
+            .filter(|key| !next.env.contains_key(*key))
+            .count();
+    }
+    counts
+}
+
+fn source(spec: &Spec) -> String {
+    if spec.kind == Kind::Yaml {
+        return if spec.yaml.is_some() {
+            "입력한 YAML"
+        } else {
+            "저장된 YAML"
+        }
+        .into();
+    }
+    // 입력 직후에는 서버에서 주소 형식을 검증하기 전이다.
+    let path = spec
+        .source
+        .strip_prefix("git@github.com:")
+        .unwrap_or(&spec.source);
+    if path.contains(['?', '#'])
+        || path
+            .split_once('@')
+            .is_some_and(|(_, tail)| !tail.starts_with("sha256:"))
+    {
+        return "주소 형식을 확인하세요".into();
+    }
+    spec.source.clone()
+}
+
+fn settings(s: &Spec) -> [(&'static str, String); 8] {
+    let domain = if s.domain.is_empty() {
+        String::new()
+    } else {
+        format!("{}://{}", if s.https { "https" } else { "http" }, s.domain)
+    };
+    [
+        ("배포 방식", s.kind.title().into()),
+        ("소스", source(s)),
+        ("브랜치", s.branch.clone()),
+        ("빌드·구성 파일", s.file.clone()),
+        (
+            "컨테이너 포트",
+            if s.kind.compose() {
+                "Compose에서 지정".into()
+            } else {
+                s.internal.to_string()
+            },
+        ),
+        (
+            "서버 포트",
+            if s.port > 0 {
+                s.port.to_string()
+            } else {
+                String::new()
+            },
+        ),
+        ("도메인", domain),
+        ("자동 배포", if s.auto { "켜짐" } else { "꺼짐" }.into()),
+    ]
+}
+
+fn field_row(title: &'static str, before: Option<&str>, after: &str, header: bool) -> Div {
+    let changed = !header && before.is_some_and(|v| v != after);
+    let cell = |text: &str, color| {
+        label(
+            if text.is_empty() {
+                "—".to_string()
+            } else {
+                text.to_owned()
+            },
+            12.,
+            color,
+        )
+        .flex_1()
+        .min_w_0()
+    };
+    let next = if changed && after.is_empty() {
+        "해제"
+    } else {
+        after
+    };
+    row()
+        .gap(px(10.))
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(5.))
+        .when(header, |v| v.bg(rgb(0xf5f8fd)))
+        .child(label(title, 12., MUTED).w(px(92.)).flex_shrink_0())
+        .when_some(before, |row, prev| row.child(cell(prev, MUTED)))
+        .child(
+            cell(
+                next,
+                if changed {
+                    if after.is_empty() { ORANGE } else { CPU }
+                } else {
+                    INK
+                },
+            )
+            .when(changed || header, |v| v.font_weight(FontWeight::SEMIBOLD)),
+        )
+}
+
+pub(super) fn publish(old: Option<&Spec>, next: &Spec) -> Div {
+    let previous = old.map(settings);
+    let mut fields = col().child(field_row(
+        "항목",
+        old.map(|_| "현재 설정"),
+        if old.is_some() {
+            "적용 예정"
+        } else {
+            "새 배포 설정"
+        },
+        true,
+    ));
+    for (i, (title, after)) in settings(next).iter().enumerate() {
+        let before = previous.as_ref().map(|rows| rows[i].1.as_str());
+        if !after.is_empty() || before.is_some_and(|s| !s.is_empty()) {
+            fields = fields.child(field_row(title, before, after, false));
+        }
+    }
+    let count = variables(old, next);
+    let mut summary = col().gap(px(8.)).child(fields).child(
+        row()
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .pt(px(9.))
+            .gap(px(10.))
+            .flex_wrap()
+            .child(bold(format!("환경 변수 {}개", next.env.len()), 13.))
+            .child(label(
+                format!(
+                    "유지 {}  ·  추가 {}  ·  값 재입력 {}",
+                    count.kept, count.added, count.entered
+                ),
+                12.,
+                MUTED,
+            ))
+            .when(count.removed > 0, |v| {
+                v.child(
+                    label(format!("삭제 {}개", count.removed), 12., ORANGE)
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+            }),
+    );
+    if next.kind.compose() {
+        summary = summary.child(label(
+            "포트 공개는 Compose 설정을 따릅니다. 환경 변수는 파일 내 치환에 사용됩니다.",
+            12.,
+            MUTED,
+        ));
+    }
+    if !next.domain.is_empty() {
+        summary = summary.child(label(
+            "도메인 연결에 사용하는 전용 Caddy가 서버의 80·443 포트를 사용합니다.",
+            12.,
+            ORANGE,
+        ));
+    } else if old.is_some_and(|s| !s.domain.is_empty()) {
+        summary = summary.child(label(
+            "기존 도메인 연결을 해제합니다. DNS 레코드는 유지됩니다.",
+            12.,
+            ORANGE,
+        ));
+    }
+    if next.auto {
+        summary = summary.child(label(
+            "서버의 사용자 타이머가 이 브랜치의 새 코드를 추가 확인 없이 배포합니다.",
+            12.,
+            ORANGE,
+        ));
+    } else if old.is_some_and(|s| s.auto) {
+        summary = summary.child(label("이 프로젝트의 자동 배포가 중지됩니다.", 12., ORANGE));
+    }
+    summary
+}
+
+fn version(project: &Project, release: &str) -> String {
+    project
+        .history
+        .iter()
+        .find(|e| e.id == release && e.release == release && e.status == "성공")
+        .map_or_else(
+            || release.to_string(),
+            |e| format!("{}  ·  {}  ·  {}", e.version, e.time, release),
+        )
+}
+
+pub(super) fn rollback(project: &Project, target: &str) -> Div {
+    let current = project
+        .config
+        .as_ref()
+        .map(|s| version(project, &s.release));
+    col()
+        .gap(px(6.))
+        .when_some(current, |v, now| {
+            v.child(field_row("현재 버전", None, &now, false))
+        })
+        .child(field_row(
+            "복원할 버전",
+            None,
+            &version(project, target),
+            true,
+        ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_compare_an_edit_with_its_own_revision() {
+        let spec = Spec {
+            generation: "rev3".into(),
+            ..Default::default()
+        };
+        assert!(baseline(None, "").unwrap().is_none());
+        assert!(baseline(Some(&spec), "").is_err());
+        assert!(baseline(None, "rev3").is_err());
+        assert!(baseline(Some(&spec), "rev2").is_err());
+        assert!(baseline(Some(&spec), "rev3").unwrap().is_some());
+    }
+
+    #[test]
+    fn secrets_are_counted_by_intent_without_reading_saved_values() {
+        let mut old = Spec::default();
+        for key in ["A", "B", "C"] {
+            old.env.insert(key.into(), None);
+        }
+        let mut next = old.clone();
+        next.env.remove("B");
+        next.env.insert("C".into(), Some("private-value".into()));
+        next.env.insert("D".into(), Some(String::new()));
+        assert_eq!(
+            variables(Some(&old), &next),
+            Variables {
+                added: 1,
+                entered: 1,
+                removed: 1,
+                kept: 1
+            }
+        );
+        assert_eq!(variables(Some(&old), &Spec::default()).removed, 3);
+        let mut yaml = Spec {
+            kind: Kind::Yaml,
+            yaml: Some("private-yaml".into()),
+            ..next
+        };
+        let columns = settings(&yaml);
+        assert!(columns.iter().all(|(_, s)| !s.contains("private-")));
+        assert_eq!(source(&yaml), "입력한 YAML");
+        yaml.yaml = None;
+        assert_eq!(source(&yaml), "저장된 YAML");
+    }
+
+    #[test]
+    fn review_keeps_image_digests_but_hides_credentials_in_unvalidated_sources() {
+        let mut spec = Spec {
+            kind: Kind::Image,
+            source: format!("image@sha256:{}", "8".repeat(64)),
+            ..Default::default()
+        };
+        assert_eq!(source(&spec), spec.source);
+        spec.source = "git@github.com:team/repo".into();
+        assert_eq!(source(&spec), spec.source);
+        for address in [
+            "https://user:private@host/thing",
+            "https://github.com/owner/repo?key=private",
+        ] {
+            spec.source = address.into();
+            assert!(!source(&spec).contains("private"));
+        }
+    }
+
+    #[test]
+    fn rollback_displays_the_original_success_not_later_operations_with_the_same_release() {
+        let p:Project=serde_json::from_value(serde_json::json!({
+            "name":"web",
+            "history":[
+              {"id":"new","release":"old","time":"today","version":"later","status":"성공","action":"롤백"},
+              {"id":"old","release":"old","time":"yesterday","version":"first","status":"성공","action":"배포"},
+              {"id":"failed","release":"failed","time":"past","version":"invalid","status":"실패","action":"배포"}
+            ]
+        })).unwrap();
+        assert_eq!(version(&p, "old"), "first  ·  yesterday  ·  old");
+        assert_eq!(version(&p, "failed"), "failed");
+        assert_eq!(version(&p, "archived"), "archived");
+    }
+}
