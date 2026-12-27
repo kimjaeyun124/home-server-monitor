@@ -1,0 +1,585 @@
+//! 서버가 보호 처리한 출력만 사용한다. 줄에 붙이는 표시는 작업의 성공·실패 판정과 무관하다.
+use super::*;
+use gpui::{ListAlignment, ListOffset, ListState, Pixels, Point};
+
+pub(super) struct HistoryLink {
+    title: String,
+    failed: bool,
+    offset: Point<Pixels>,
+}
+
+impl State {
+    pub(super) fn history_link(&self, request: &Request) -> Option<HistoryLink> {
+        let Request::Log { name, target } = request else {
+            return None;
+        };
+        let event = self
+            .list
+            .as_ref()?
+            .iter()
+            .find(|p| &p.name == name)?
+            .history
+            .iter()
+            .find(|e| &e.id == target)?;
+        Some(HistoryLink {
+            title: format!(
+                "{name}  ·  {} {}  ·  {}",
+                event.action, event.status, event.time
+            ),
+            failed: event.status == "실패",
+            offset: self.scroll.offset(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Marker {
+    Text,
+    Step,
+    Error,
+    Warning,
+}
+
+fn classify(line: &str) -> Marker {
+    let line = line.trim_start();
+    if line.starts_with("› ") {
+        return Marker::Step;
+    }
+    // 흔한 빌드 요약 문구의 0 errors / 0 warnings를 진단 메시지로 잘못 세지 않는다.
+    let mut prev = "";
+    let mut kind = Marker::Text;
+    let lower = line.to_ascii_lowercase();
+    for word in lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+    {
+        if !matches!(prev, "0" | "no") {
+            match word {
+                "error" | "errors" | "fatal" | "failed" | "failure" | "timeout" | "panic" => {
+                    return Marker::Error;
+                }
+                "warn" | "warning" | "warnings" => kind = Marker::Warning,
+                _ => {}
+            }
+        }
+        prev = word;
+    }
+    let flagged = |word: &str| {
+        line.split(word).skip(1).any(|s| {
+            let rest = s.trim_start_matches([' ', ':', '·']);
+            !rest.starts_with("없음") && !rest.starts_with("0건") && !rest.starts_with("0개")
+        })
+    };
+    if flagged("실패") || line.contains("시간 초과") || flagged("오류") {
+        Marker::Error
+    } else if flagged("경고") {
+        Marker::Warning
+    } else {
+        kind
+    }
+}
+
+struct Line {
+    text: SharedString,
+    kind: Marker,
+}
+
+impl Line {
+    fn read(text: &str) -> Vec<Self> {
+        text.lines()
+            .map(|s| Self {
+                text: s.to_owned().into(),
+                kind: classify(s),
+            })
+            .collect()
+    }
+
+    fn select(lines: &[Self], scope: Option<Marker>, query: &str) -> Vec<usize> {
+        let query = query.trim().to_lowercase();
+        lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| scope.is_none_or(|kind| line.kind == kind))
+            .filter(|(_, line)| query.is_empty() || line.text.to_lowercase().contains(&query))
+            .map(|(i, _)| i)
+            .collect()
+    }
+}
+
+pub(super) struct Viewer {
+    history: Option<HistoryLink>,
+    search: Entity<Input>,
+    lines: Vec<Line>,
+    scope: Option<Marker>,
+    results: Vec<usize>,
+    context: Option<(usize, ListOffset)>,
+    list: ListState,
+}
+
+impl Viewer {
+    pub(super) fn new(
+        text: &str,
+        history: Option<HistoryLink>,
+        cx: &mut Context<Dashboard>,
+    ) -> Self {
+        let search = Input::new(cx, "로그 검색", "", false);
+        cx.observe(&search, |this, input, cx| {
+            if let Some(v) = &mut this.projects.log
+                && input == v.search
+            {
+                v.apply(input.read(cx).text.as_str());
+                cx.notify();
+            }
+        })
+        .detach();
+        let lines = Line::read(text);
+        Self {
+            history,
+            search,
+            results: (0..lines.len()).collect(),
+            list: ListState::new(lines.len(), ListAlignment::Top, px(80.)),
+            lines,
+            scope: None,
+            context: None,
+        }
+    }
+
+    fn apply(&mut self, query: &str) {
+        self.context = None;
+        self.results = Line::select(&self.lines, self.scope, query);
+        self.list.reset(self.results.len());
+    }
+
+    fn reveal(&mut self, line: usize) {
+        if self.results.binary_search(&line).is_err() {
+            return;
+        }
+        let position = self
+            .context
+            .map_or_else(|| self.list.logical_scroll_top(), |(_, pos)| pos);
+        self.context = Some((line, position));
+        self.list.reset(self.lines.len());
+        // 긴 줄이 여러 번 감기면 목표가 화면 아래로 밀리므로 짧은 앞줄만 미리 보인다.
+        let lead = self.lines[..line]
+            .iter()
+            .rev()
+            .take(2)
+            .take_while(|l| l.text.chars().count() <= 55)
+            .count();
+        self.list.scroll_to(ListOffset {
+            item_ix: line - lead,
+            offset_in_item: px(0.),
+        });
+    }
+
+    fn step(&mut self, forward: bool) {
+        let Some((line, _)) = self.context else {
+            return;
+        };
+        let Ok(i) = self.results.binary_search(&line) else {
+            return;
+        };
+        let n = self.results.len();
+        let next = if forward { i + 1 } else { i + n - 1 };
+        self.reveal(self.results[next % n]);
+    }
+
+    fn back(&mut self) {
+        if let Some((_, position)) = self.context.take() {
+            self.list.reset(self.results.len());
+            self.list.scroll_to(position);
+        }
+    }
+
+    fn render_line(&self, index: usize, cx: &Context<Dashboard>) -> Div {
+        let number = if self.context.is_some() {
+            index
+        } else {
+            let Some(&n) = self.results.get(index) else {
+                return div();
+            };
+            n
+        };
+        let Some(line) = self.lines.get(number) else {
+            return div();
+        };
+        let (color, bg) = match line.kind {
+            Marker::Text => (INK, 0xf8f9fc),
+            Marker::Warning => (0x835411, 0xfff8e8),
+            Marker::Error => (0xac382e, 0xfff0ee),
+            Marker::Step => (0x2759b4, 0xedf4ff),
+        };
+        let active = self.context.is_some_and(|(n, _)| number == n);
+        let can_reveal = self.context.is_none() && self.results.len() < self.lines.len();
+        let entry = row()
+            .items_start()
+            .gap(px(10.))
+            .px(px(10.))
+            .py(px(2.))
+            .w_full()
+            .min_h(px(23.))
+            .font_family("Menlo")
+            .line_height(px(19.))
+            .bg(rgb(if active { BLUE_BG } else { bg }))
+            .child(
+                label(
+                    format!("{}", number + 1),
+                    11.,
+                    if active { CPU } else { MUTED },
+                )
+                .w(px(43.))
+                .text_right()
+                .flex_shrink_0(),
+            )
+            .child(label(line.text.clone(), 12., color).min_w_0().flex_1())
+            .when(active, |r| r.child(label("선택", 11., CPU)));
+        div().w_full().child(if can_reveal {
+            entry
+                .id(("build-line", number))
+                .cursor_pointer()
+                .hover(|v| v.bg(rgb(BLUE_BG)))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if let Some(viewer) = &mut this.projects.log {
+                        viewer.reveal(number);
+                        w.focus(&this.focus, cx);
+                        cx.notify();
+                    }
+                }))
+                .into_any_element()
+        } else {
+            entry.into_any_element()
+        })
+    }
+
+    fn filters(&self, cx: &Context<Dashboard>) -> Div {
+        let mut bar = row().gap(px(4.)).flex_wrap();
+        for (i, (scope, title)) in [
+            (None, "전체"),
+            (Some(Marker::Error), "오류 후보"),
+            (Some(Marker::Warning), "경고"),
+            (Some(Marker::Step), "작업 단계"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let count = self
+                .lines
+                .iter()
+                .filter(|l| scope.is_none_or(|s| s == l.kind))
+                .count();
+            bar = bar.child(
+                button(("build-scope", i), title, self.scope == scope)
+                    .child(label(count.to_string(), 11., MUTED))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(v) = &mut this.projects.log {
+                            v.scope = scope;
+                            v.apply(&v.search.read(cx).text);
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        if self.results.len() != self.lines.len() {
+            bar = bar.child(label(format!("결과 {}줄", self.results.len()), 12., MUTED).ml_auto());
+            if !self.results.is_empty() {
+                bar = bar.child(label("·  줄 선택 시 문맥 보기", 12., MUTED))
+            }
+        }
+        bar
+    }
+
+    pub(super) fn view(&self, state: &State, w: &Window, cx: &Context<Dashboard>) -> Div {
+        let title = self
+            .history
+            .as_ref()
+            .map(|h| h.title.as_str())
+            .or_else(|| (!state.message.is_empty()).then_some(state.message.as_str()))
+            .or(state.selected.as_deref())
+            .unwrap_or("");
+        let header = row()
+            .gap(px(10.))
+            .child(bold("빌드 및 실행 로그", 15.))
+            .child(
+                label(
+                    title.to_owned(),
+                    12.,
+                    if self
+                        .history
+                        .as_ref()
+                        .map_or_else(|| title.ends_with("실패"), |h| h.failed)
+                    {
+                        ORANGE
+                    } else {
+                        MUTED
+                    },
+                )
+                .min_w_0()
+                .flex_1()
+                .truncate(),
+            )
+            .child(control("dismiss-log", "닫기", false).on_click(cx.listener(
+                |this, _, w, cx| {
+                    this.close_project_log(w, cx);
+                },
+            )));
+        let mut panel = card().p(px(15.)).gap(px(10.)).child(header);
+        if self.lines.is_empty() {
+            return panel.child(label("이 작업에 표시할 로그가 없습니다.", 13., MUTED));
+        }
+        if let Some((n, _)) = self.context {
+            panel = panel.child(
+                row()
+                    .gap(px(10.))
+                    .child(
+                        button("back-to-hits", "‹ 검색 결과", true).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if let Some(v) = &mut this.projects.log {
+                                    v.back();
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    )
+                    .child(label(format!("전체 로그  ·  {}번째 줄", n + 1), 12., INK))
+                    .when(self.results.len() > 1, |r| {
+                        let position = self.results.partition_point(|i| *i <= n);
+                        r.child(
+                            label(format!("{} / {}", position, self.results.len()), 12., MUTED)
+                                .ml_auto(),
+                        )
+                        .children(
+                            [(false, "‹ 이전"), (true, "다음 ›")].into_iter().map(
+                                |(forward, title)| {
+                                    control(("log-navigation", forward as usize), title, false)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(v) = &mut this.projects.log {
+                                                v.step(forward);
+                                                cx.notify();
+                                            }
+                                        }))
+                                },
+                            ),
+                        )
+                    }),
+            );
+        } else {
+            panel = panel
+                .child(
+                    row()
+                        .gap(px(9.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .max_w(px(330.))
+                                .min_w(px(135.))
+                                .child(self.search.clone()),
+                        )
+                        .child(label("⌘F", 11., MUTED))
+                        .when(
+                            self.scope.is_some() || !self.search.read(cx).text.is_empty(),
+                            |r| {
+                                r.child(button("reset-log", "초기화", false).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.clear_log_query(cx);
+                                    },
+                                )))
+                            },
+                        )
+                        .when(self.results.len() > 1, |r| {
+                            r.child(row().ml_auto().gap(px(4.)).children(
+                                [(false, "맨 위"), (true, "맨 아래")].into_iter().map(
+                                    |(end, title)| {
+                                        button(("log-edge", end as usize), title, false).on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(v) = &this.projects.log {
+                                                    if end {
+                                                        v.list.scroll_to_end()
+                                                    } else {
+                                                        v.list.scroll_to(ListOffset::default())
+                                                    }
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        )
+                                    },
+                                ),
+                            ))
+                        }),
+                )
+                .child(self.filters(cx));
+        }
+        if self.results.is_empty() {
+            return panel.child(
+                label(
+                    "일치하는 줄이 없습니다. 검색어나 필터를 변경하세요.",
+                    13.,
+                    MUTED,
+                )
+                .py(px(15.)),
+            );
+        }
+        let height = (w.viewport_size().height
+            - px(if w.viewport_size().width < px(970.) {
+                360.
+            } else {
+                315.
+            }))
+        .max(px(150.))
+            + if self.context.is_some() {
+                px(42.)
+            } else {
+                px(0.)
+            };
+        panel.child(
+            div()
+                .h(height)
+                .w_full()
+                .rounded(px(8.))
+                .overflow_hidden()
+                .bg(rgb(0xf8f9fc))
+                .child(
+                    gpui::list(
+                        self.list.clone(),
+                        cx.processor(|this, i, _, cx| {
+                            this.projects
+                                .log
+                                .as_ref()
+                                .map_or_else(div, |v| v.render_line(i, cx))
+                                .into_any_element()
+                        }),
+                    )
+                    .size_full(),
+                ),
+        )
+    }
+}
+
+impl Dashboard {
+    fn close_project_log(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(v) = self.projects.log.take()
+            && let Some(h) = v.history
+        {
+            self.projects.scroll.set_offset(h.offset);
+        }
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn clear_log_query(&mut self, cx: &mut Context<Self>) {
+        if let Some(v) = &mut self.projects.log {
+            v.scope = None;
+            v.search.update(cx, |f, cx| f.set(String::new(), cx));
+        }
+    }
+
+    pub(super) fn project_log_key(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(v) = &mut self.projects.log else {
+            return false;
+        };
+        let k = &e.keystroke;
+        if k.modifiers.alt || k.modifiers.control || (k.modifiers.shift && k.key != "enter") {
+            return false;
+        }
+        match (k.modifiers.platform, k.key.as_str()) {
+            (true, "f") if !v.lines.is_empty() => {
+                v.back();
+                self.projects.scroll.set_offset(Default::default());
+                w.focus(&v.search.read(cx).focus.clone(), cx);
+            }
+            (false, "enter") if !e.is_held => {
+                if v.search.read(cx).composing() {
+                    return true;
+                }
+                if v.context.is_some() {
+                    v.step(!k.modifiers.shift);
+                } else if v.results.len() < v.lines.len() && !v.results.is_empty() {
+                    v.reveal(if k.modifiers.shift {
+                        v.results[v.results.len() - 1]
+                    } else {
+                        v.results[0]
+                    });
+                    w.focus(&self.focus, cx);
+                } else {
+                    return false;
+                }
+            }
+            (false, "escape") => {
+                let field = v.search.read(cx);
+                if e.is_held || field.composing() {
+                    return true;
+                }
+                if v.context.is_some() {
+                    v.back();
+                } else if !field.text.is_empty() || v.scope.is_some() {
+                    self.clear_log_query(cx);
+                } else {
+                    self.close_project_log(w, cx);
+                }
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_build_diagnostics_without_changing_the_output() {
+        for text in [
+            "#6 ERROR: exit 1",
+            "[WARN] task failed",
+            "thread 'a' panicked: panic",
+            "이미지 빌드 실패",
+            "재배포 시간 초과",
+            "오류가 발생했습니다.",
+        ] {
+            assert_eq!(classify(text), Marker::Error, "{text}");
+        }
+        for text in [
+            "[보호된 로그]",
+            "0 errors, 0 warnings",
+            "오류 없음 · 경고 0건",
+            "실패 0개",
+            "no failures",
+            "no errors",
+            "errorless",
+        ] {
+            assert_eq!(classify(text), Marker::Text, "{text}");
+        }
+        assert_eq!(classify("› 컨테이너 교체 및 상태 확인"), Marker::Step);
+        assert_eq!(classify("npm WARN deprecated"), Marker::Warning);
+        assert_eq!(classify("경고 · 이전 버전"), Marker::Warning);
+    }
+
+    #[test]
+    fn keeps_line_numbers_and_redaction_with_intersecting_filters() {
+        let lines = Line::read(
+            "› 빌드\r\n\r\n[보호된 로그]\r\n[web] ERROR DB\n[api] ERROR db\n[api] WARN db\n",
+        );
+        assert_eq!(lines.len(), 6);
+        assert_eq!(Line::select(&lines, Some(Marker::Error), " Api "), vec![4]);
+        assert_eq!(Line::select(&lines, None, "dB"), vec![3, 4, 5]);
+        assert_eq!(Line::select(&lines, Some(Marker::Step), "빌드"), vec![0]);
+        assert_eq!(Line::select(&lines, None, "보호된"), vec![2]);
+        assert_eq!(lines[2].text.as_ref(), "[보호된 로그]");
+        assert_eq!(lines[4].text.as_ref(), "[api] ERROR db");
+        assert!(Line::select(&lines, Some(Marker::Warning), "web").is_empty());
+    }
+
+    #[test]
+    fn empty_and_large_logs_keep_the_first_and_last_line_addressable() {
+        assert!(Line::select(&Line::read(""), None, "").is_empty());
+        let lines = Line::read(&("a\n".repeat(15000) + "ERROR 마지막 줄"));
+        assert_eq!(Line::select(&lines, Some(Marker::Error), ""), vec![15000]);
+        assert_eq!(Line::select(&lines, None, "a").first(), Some(&0));
+    }
+}

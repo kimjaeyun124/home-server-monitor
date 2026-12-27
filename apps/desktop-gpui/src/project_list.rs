@@ -99,6 +99,9 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) -> bool {
         let p = &mut self.projects;
+        if p.log.is_some() {
+            return self.project_log_key(e, w, cx);
+        }
         let key = &e.keystroke;
         let m = key.modifiers;
         if p.images
@@ -112,7 +115,7 @@ impl Dashboard {
             return false;
         }
         if p.selected.is_some() {
-            if key.key == "escape" && !m.platform && !e.is_held && p.log.is_empty() {
+            if key.key == "escape" && !m.platform && !e.is_held {
                 p.return_to_list();
                 w.focus(&self.focus, cx);
                 cx.notify();
