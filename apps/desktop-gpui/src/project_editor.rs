@@ -617,3 +617,27 @@ impl Dashboard {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::next_field;
+
+    #[test]
+    fn tab_visits_the_whole_form_and_returns_to_first_or_last() {
+        // GitHub 신규 양식의 기본 칸과 변수 이름·값 32쌍을 왕복한다.
+        let count = 7 + 32 * 2;
+        let mut current = None;
+        for i in 0..count {
+            current = next_field(current, count, false);
+            assert_eq!(current, Some(i));
+        }
+        current = next_field(current, count, false);
+        assert_eq!(current, Some(0));
+        for i in (0..count).rev() {
+            current = next_field(current, count, true);
+            assert_eq!(current, Some(i));
+        }
+        assert_eq!(next_field(None, count, true), Some(count - 1));
+        assert_eq!(next_field(None, 0, true), None);
+    }
+}
