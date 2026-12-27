@@ -862,3 +862,36 @@ impl Dashboard {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Request, allowed_during_recovery};
+
+    #[test]
+    fn recovery_preserves_open_drafts_until_the_form_is_closed() {
+        let branches = Request::Branches {
+            source: "https://github.com/example/web.git".into(),
+        };
+        assert!(!allowed_during_recovery(&Request::List, true));
+        assert!(allowed_during_recovery(&branches, true));
+        assert!(allowed_during_recovery(&Request::List, false));
+        assert!(!allowed_during_recovery(&branches, false));
+    }
+
+    #[test]
+    fn recovery_blocks_both_publication_and_controls_from_the_previous_view() {
+        let publish = Request::Publish {
+            name: "web".into(),
+            generation: String::new(),
+            spec: Box::default(),
+        };
+        let stop = Request::Stop {
+            name: "web".into(),
+            generation: "previous".into(),
+        };
+        for editing in [false, true] {
+            assert!(!allowed_during_recovery(&publish, editing));
+            assert!(!allowed_during_recovery(&stop, editing));
+        }
+    }
+}
