@@ -70,6 +70,35 @@ pub(super) struct Find {
     error: Option<&'static str>,
 }
 
+// 로그가 밀려나면 같은 순번에 다른 결과가 들어온다. 단축키를 누른 순간의
+// 강조 위치는 터미널이 출력과 함께 옮겨 둔 좌표이므로 같은 줄의 여러 결과도 구별한다.
+fn adjacent_log_match(
+    result: &TerminalSearchResult,
+    selected: Option<TerminalPoint>,
+    previous: bool,
+) -> usize {
+    let hits = &result.matches;
+    let last = hits.len() - 1;
+    let Some(start) = selected else {
+        return if previous { last } else { 0 };
+    };
+    let position = (start.line, start.column);
+    let next = hits.partition_point(|hit| {
+        let point = hit.range.start;
+        let key = (point.line, point.column);
+        if previous {
+            key < position
+        } else {
+            key <= position
+        }
+    });
+    if previous {
+        next.checked_sub(1).unwrap_or(last)
+    } else {
+        next % hits.len()
+    }
+}
+
 impl Find {
     pub(super) fn reset_results(&mut self) {
         self.query.clear();
@@ -208,6 +237,15 @@ impl Pane {
         self.selection = None;
         self.anchor = None;
         let engine = self.engine.get_mut();
+        let continuing_log = current.is_some() && self.target.read_only();
+        let selected = if continuing_log {
+            engine
+                .render_snapshot(RenderSnapshotRequest::default())
+                .selection
+                .map(|s| s.start)
+        } else {
+            None
+        };
         engine.set_selection(None);
         cx.notify();
         if find.query.is_empty() {
@@ -230,6 +268,7 @@ impl Pane {
         }
         let index = match current {
             None => total - 1,
+            Some(_) if continuing_log => adjacent_log_match(&result, selected, previous),
             Some(index) if previous => (index + total - 1) % total,
             Some(index) => (index + 1) % total,
         };
@@ -528,6 +567,63 @@ mod tests {
         assert_eq!(hits("[주문.42]"), [1, 2]);
         assert_eq!(hits("get"), [2, 0]);
         assert_eq!(hits("예외"), [0, 0]);
+    }
+
+    #[test]
+    fn log_navigation_stays_with_a_match_as_earlier_hits_expire() {
+        let mut engine = new_engine(true);
+        engine.process_output("ERROR\r\n".repeat(800).as_bytes());
+        let before = Options::default().search(&engine, "ERROR").unwrap();
+        let index = before.matches.len() - 15;
+        let start = before.matches[index].range.start;
+        engine.set_selection(Some(TerminalSelection {
+            start,
+            end: TerminalPoint { column: 4, ..start },
+            kind: TerminalSelectionKind::Character,
+        }));
+        engine.process_output("ERROR\r\n".repeat(30).as_bytes());
+        let selected = engine
+            .render_snapshot(Default::default())
+            .selection
+            .map(|s| s.start);
+        let after = Options::default().search(&engine, "ERROR").unwrap();
+        assert_eq!(before.matches.len(), after.matches.len());
+        assert_eq!(adjacent_log_match(&after, selected, true), index - 31);
+        assert_eq!(adjacent_log_match(&after, selected, false), index - 29);
+
+        engine.process_output("ERROR\r\n".repeat(800).as_bytes());
+        let expired = engine
+            .render_snapshot(Default::default())
+            .selection
+            .map(|s| s.start);
+        assert!(expired.is_none());
+        let latest = Options::default().search(&engine, "ERROR").unwrap();
+        assert_eq!(
+            adjacent_log_match(&latest, expired, true),
+            latest.matches.len() - 1
+        );
+        assert_eq!(adjacent_log_match(&latest, expired, false), 0);
+    }
+
+    #[test]
+    fn log_navigation_distinguishes_columns_and_wraps_in_both_directions() {
+        let mut engine = new_engine(true);
+        engine.process_output("오류 · 오류 · 오류\r\n".as_bytes());
+        let hits = Options::default().search(&engine, "오류").unwrap();
+        assert_eq!(hits.matches.len(), 3);
+        for (i, hit) in hits.matches.iter().enumerate() {
+            assert_eq!(
+                adjacent_log_match(&hits, Some(hit.range.start), true),
+                (i + 2) % 3
+            );
+            assert_eq!(
+                adjacent_log_match(&hits, Some(hit.range.start), false),
+                (i + 1) % 3
+            );
+        }
+        let between = Some(hits.matches[0].range.end);
+        assert_eq!(adjacent_log_match(&hits, between, true), 0);
+        assert_eq!(adjacent_log_match(&hits, between, false), 1);
     }
 
     #[test]
