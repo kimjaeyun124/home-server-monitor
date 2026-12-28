@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 #[path = "snapshot_tree.rs"]
 mod hierarchy;
+#[path = "snapshot_time.rs"]
+mod snapshot_time;
 
 const PAGE_SIZE: usize = 6;
 
@@ -13,6 +15,7 @@ enum Scope {
     Path,
     Branches,
     Ram,
+    Time,
 }
 
 fn current_path<'a>(
@@ -46,7 +49,7 @@ fn select<'a>(
 ) -> (Vec<&'a Point>, Option<&'static str>) {
     let (mut rows, warning) = match scope {
         Scope::Path => current_path(points, current),
-        Scope::All | Scope::Branches => (points.iter().collect(), None),
+        Scope::All | Scope::Branches | Scope::Time => (points.iter().collect(), None),
         Scope::Ram => (points.iter().filter(|p| p.ram).collect(), None),
     };
     let query = query.to_lowercase();
@@ -67,6 +70,7 @@ fn select<'a>(
 
 pub(super) struct Browser {
     search: Entity<Input>,
+    at: Entity<Input>,
     scope: Scope,
     expanded: Option<String>,
     collapsed: HashSet<String>,
@@ -76,19 +80,23 @@ pub(super) struct Browser {
 impl Browser {
     pub(super) fn new(cx: &mut Context<Dashboard>) -> Self {
         let search = Input::new(cx, "이름, 설명, 부모 검색", "", false);
-        cx.observe(&search, |this, input, cx| {
-            if let Some(s) = &mut this.pve.selected
-                && s.recovery.browser.search == input
-            {
-                let b = &mut s.recovery.browser;
-                b.page = 0;
-                b.expanded = None;
-                cx.notify();
-            }
-        })
-        .detach();
+        let at = Input::new(cx, "YYYY-MM-DD 또는 YYYY-MM-DD HH:MM:SS", "", false);
+        for field in [&search, &at] {
+            cx.observe(field, |this, input, cx| {
+                if let Some(s) = &mut this.pve.selected
+                    && (s.recovery.browser.search == input || s.recovery.browser.at == input)
+                {
+                    let b = &mut s.recovery.browser;
+                    b.page = 0;
+                    b.expanded = None;
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         Self {
             search,
+            at,
             scope: Scope::All,
             expanded: None,
             collapsed: HashSet::new(),
@@ -106,6 +114,7 @@ impl Browser {
         self.first_page();
         self.scope = Scope::All;
         self.search.update(cx, |i, c| i.set(String::new(), c));
+        self.at.update(cx, |i, c| i.set(String::new(), c));
         cx.notify();
     }
 
@@ -123,7 +132,13 @@ impl Browser {
         }
         let query = &self.search.read(cx).text;
         let current = tree.parent.as_deref();
-        let (points, warning) = select(&tree.points, current, self.scope, query);
+        let (mut points, warning) = select(&tree.points, current, self.scope, query);
+        let target = if self.scope == Scope::Time {
+            snapshot_time::Target::parse(&self.at.read(cx).text)
+        } else {
+            None
+        };
+        let note = target.map(|filter| filter.apply(&mut points));
         let searching = !query.trim().is_empty();
         let branches = (self.scope == Scope::Branches).then(|| {
             hierarchy::layout(
@@ -133,6 +148,9 @@ impl Browser {
                 &self.collapsed,
             )
         });
+        if self.scope == Scope::Time && target.is_none() {
+            points.clear();
+        }
         let total = branches.as_ref().map_or(points.len(), |b| b.rows.len());
         let pages = total.div_ceil(PAGE_SIZE);
         let page = self.page.min(pages.saturating_sub(1));
@@ -147,11 +165,14 @@ impl Browser {
                 continue;
             }
             filters = filters.child(button(id, title, self.scope == scope).on_click(cx.listener(
-                move |this, _, _, cx| {
+                move |this, _, w, cx| {
                     if let Some(s) = &mut this.pve.selected {
                         let b = &mut s.recovery.browser;
                         b.scope = scope;
                         b.first_page();
+                        if b.at.read(cx).focus.is_focused(w) {
+                            w.focus(&b.search.read(cx).focus.clone(), cx);
+                        }
                         cx.notify();
                     }
                 },
@@ -172,6 +193,8 @@ impl Browser {
                     || "기준 없음".into(),
                     |name| format!("현재 기준  ·  {name}"),
                 )
+            } else if self.scope == Scope::Time {
+                String::new()
             } else {
                 format!("{}개", points.len())
             };
@@ -219,6 +242,31 @@ impl Browser {
                                 }
                             })),
                     )
+                    .child(
+                        button(
+                            "snap-time",
+                            if self.scope == Scope::Time {
+                                "시각 닫기"
+                            } else {
+                                "시각 찾기"
+                            },
+                            self.scope == Scope::Time,
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            if let Some(s) = &mut this.pve.selected {
+                                let b = &mut s.recovery.browser;
+                                b.first_page();
+                                if b.scope == Scope::Time {
+                                    b.scope = Scope::All;
+                                    w.focus(&b.search.read(cx).focus.clone(), cx);
+                                } else {
+                                    b.scope = Scope::Time;
+                                    w.focus(&b.at.read(cx).focus.clone(), cx);
+                                }
+                                cx.notify();
+                            }
+                        })),
+                    )
                     .when(pages > 1, |v| {
                         v.when(page > 0, |v| v.child(turn("snap-prev", "이전", page - 1)))
                             .child(label(format!("{} / {pages}", page + 1), 12., MUTED))
@@ -228,6 +276,17 @@ impl Browser {
                     }),
             )
             .when_some(warning, |v, msg| v.child(label(msg, 12., ORANGE)));
+        if self.scope == Scope::Time {
+            let hint = if self.at.read(cx).text.trim().is_empty() {
+                "날짜를 고르거나 시각까지 입력하세요. 해당 시각 직전과 직후의 스냅샷을 찾습니다."
+            } else {
+                "날짜와 시각을 확인하세요. 예) 2026-12-27 14:30 또는 2026-12-27 14:30:20"
+            };
+            list = list.child(self.time_bar(tree, note.as_deref().unwrap_or(hint), cx));
+            if target.is_none() {
+                return list;
+            }
+        }
         if let Some(layout) = &branches {
             list = list.child(self.branch_tools(layout, current, searching, points.len(), cx));
         }
@@ -261,9 +320,99 @@ impl Browser {
             return list;
         }
         for point in points.into_iter().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
-            list = list.child(self.snapshot(point, current == Some(&point.name), cx));
+            list = list.child(self.snapshot(point, current == Some(&point.name), target, cx));
         }
         list
+    }
+
+    fn time_bar(&self, tree: &Tree, note: &str, cx: &Context<Dashboard>) -> Div {
+        let raw = self.at.read(cx).text.trim();
+        let days = snapshot_time::recent(&tree.points);
+        let field = div()
+            .min_w_0()
+            .flex_1()
+            .child(self.at.clone())
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                if e.keystroke.key != "escape" {
+                    return;
+                }
+                if let Some(s) = &mut this.pve.selected {
+                    let b = &mut s.recovery.browser;
+                    if e.is_held || b.at.read(cx).composing() {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if b.at.read(cx).text.is_empty() {
+                        b.scope = Scope::All;
+                        b.first_page();
+                        w.focus(&b.search.read(cx).focus.clone(), cx);
+                        cx.notify();
+                    } else {
+                        b.at.update(cx, |f, c| f.set(String::new(), c));
+                    }
+                    cx.stop_propagation();
+                }
+            }));
+        let mut panel = col()
+            .p(px(10.))
+            .gap(px(7.))
+            .rounded(px(8.))
+            .bg(rgb(0xf4f7fb))
+            .child(
+                row()
+                    .gap(px(9.))
+                    .child(bold("한국 시각", 12.))
+                    .child(field)
+                    .when(!raw.is_empty(), |r| {
+                        r.child(
+                            button("snap-at-clear", "지우기", false).on_click(cx.listener(
+                                |this, _, w, cx| {
+                                    if let Some(s) = &mut this.pve.selected {
+                                        let input = &s.recovery.browser.at;
+                                        input.update(cx, |f, c| f.set(String::new(), c));
+                                        w.focus(&input.read(cx).focus.clone(), cx);
+                                    }
+                                },
+                            )),
+                        )
+                    }),
+            );
+        if !days.is_empty() {
+            let mut dates = row()
+                .gap(px(5.))
+                .flex_wrap()
+                .child(label("최근 생성일", 12., MUTED));
+            for (ix, day) in days.into_iter().enumerate() {
+                let date = day.to_string();
+                dates = dates.child(
+                    row()
+                        .id(("snap-date", ix))
+                        .cursor_pointer()
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("{date} 스냅샷 보기"))
+                        .px(px(8.))
+                        .h(px(25.))
+                        .rounded(px(6.))
+                        .bg(rgb(if raw == date { BLUE_BG } else { 0xffffff }))
+                        .hover(|r| r.bg(rgb(BLUE_BG)))
+                        .child(label(date.clone(), 12., CPU))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if let Some(s) = &mut this.pve.selected {
+                                let input = &s.recovery.browser.at;
+                                input.update(cx, |f, c| f.set(date.clone(), c));
+                                w.focus(&input.read(cx).focus.clone(), cx);
+                            }
+                        })),
+                );
+            }
+            panel = panel.child(dates);
+        }
+        let invalid = !raw.is_empty() && snapshot_time::Target::parse(raw).is_none();
+        panel.child(label(
+            note.to_owned(),
+            12.,
+            if invalid { ORANGE } else { MUTED },
+        ))
     }
 
     fn branch_tools(
@@ -358,7 +507,7 @@ impl Browser {
                 .truncate(),
             );
         }
-        item = item.child(self.snapshot(point, active, cx));
+        item = item.child(self.snapshot(point, active, None, cx));
         let mut side = row().w(px(43.)).flex_shrink_0().justify_center().mt(px(4.));
         if branch.children > 0 && !searching {
             let name = point.name.clone();
@@ -416,7 +565,13 @@ impl Browser {
             .child(item)
     }
 
-    fn snapshot(&self, point: &Point, current: bool, cx: &Context<Dashboard>) -> Stateful<Div> {
+    fn snapshot(
+        &self,
+        point: &Point,
+        current: bool,
+        target: Option<snapshot_time::Target>,
+        cx: &Context<Dashboard>,
+    ) -> Stateful<Div> {
         let name = point.name.clone();
         let open = self.expanded.as_ref() == Some(&name);
         let title = bold(name.clone(), 13.)
@@ -441,7 +596,14 @@ impl Browser {
                     .when(point.ram, |v| {
                         v.child(label("메모리 포함", 11., MUTED).flex_shrink_0())
                     })
-                    .child(label(time_text(point), 12., MUTED).flex_shrink_0())
+                    .child(
+                        label(
+                            target.map_or_else(|| time_text(point), |t| t.caption(point)),
+                            12.,
+                            MUTED,
+                        )
+                        .flex_shrink_0(),
+                    )
                     .child(icon(
                         if open {
                             "M6 15l6-6 6 6"
