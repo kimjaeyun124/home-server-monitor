@@ -46,7 +46,7 @@ fn domain(s: &str) -> bool {
             .is_some_and(|(_, tld)| tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()))
 }
 
-fn variable<'a>(key: &'a str, seen: &mut BTreeSet<&'a str>) -> Option<&'static str> {
+pub(super) fn variable<'a>(key: &'a str, seen: &mut BTreeSet<&'a str>) -> Option<&'static str> {
     if key.len() > 128
         || !key
             .as_bytes()

@@ -305,6 +305,14 @@ impl Dashboard {
         if p.images || p.busy || m.control || m.alt {
             return false;
         }
+        if let Some(edit) = &mut p.edit
+            && edit.previewing_variables()
+        {
+            if key.key == "escape" && !m.platform && !m.shift && !e.is_held {
+                self.finish_paste(false, w, cx);
+            }
+            return matches!(key.key.as_str(), "escape" | "enter" | "tab" | "g" | "f");
+        }
         if p.pending.is_some() {
             if key.key == "escape" && !m.platform && !m.shift {
                 if !e.is_held {
