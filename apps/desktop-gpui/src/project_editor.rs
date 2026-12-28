@@ -456,6 +456,78 @@ impl Dashboard {
         }
         w.focus(&self.focus, cx);
     }
+
+    fn project_name_note(&self, edit: &Editor, cx: &Context<Self>) -> Option<Div> {
+        let projects = self.projects.list.as_deref()?;
+        if edit.name.read(cx).composing() || self.projects.unconfirmed {
+            return None;
+        }
+        let name = text(&edit.name, cx);
+        let project = projects.iter().find(|p| p.name == name)?;
+        let message = project_review::name_notice(project, edit.existing)?;
+        let mut note = col()
+            .gap(px(6.))
+            .rounded(px(8.))
+            .p(px(10.))
+            .bg(rgb(0xfff7ed))
+            .child(label(message, 12., 0x914014));
+        if !edit.existing
+            && let Some(candidate) =
+                validation::suggested_name(&name, projects.iter().map(|p| p.name.as_str()))
+        {
+            let id = edit.name.entity_id();
+            let caption = label(candidate.clone(), 13., INK).font_weight(FontWeight::SEMIBOLD);
+            let apply = control("use-free-name", "이 이름 사용", false).on_click(cx.listener(
+                move |this, event: &ClickEvent, w, cx| {
+                    if event.click_count() == 1 {
+                        this.accept_project_name(id, &name, &candidate, w, cx);
+                    }
+                },
+            ));
+            note = note.child(
+                row()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .child(label("현재 목록에 없는 이름", 12., MUTED))
+                    .child(caption)
+                    .child(apply),
+            );
+        }
+        Some(note)
+    }
+
+    fn accept_project_name(
+        &self,
+        id: gpui::EntityId,
+        name: &str,
+        candidate: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let p = &self.projects;
+        let (Some(edit), Some(list)) = (&p.edit, &p.list) else {
+            return;
+        };
+        if p.unconfirmed
+            || p.pending.is_some()
+            || p.busy
+            || edit.existing
+            || edit.name.entity_id() != id
+            || edit.name.read(cx).composing()
+            || text(&edit.name, cx) != name
+        {
+            return;
+        }
+        // 새로고침이나 다른 입력으로 표시한 제안이 달라졌으면 다시 선택하게 한다.
+        let available = validation::suggested_name(name, list.iter().map(|p| p.name.as_str()));
+        if available.as_deref() == Some(candidate) {
+            edit.name
+                .update(cx, |f, cx| f.set(candidate.to_owned(), cx));
+            w.focus(&edit.name.read(cx).focus.clone(), cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn render_editor(&self, e: &Editor, w: &Window, cx: &Context<Self>) -> Div {
         if let Some(review) = &e.discard {
             return review.view(e.kind, cx);
@@ -547,6 +619,7 @@ impl Dashboard {
             })
             .when(!e.existing, |r| r.child(field("프로젝트 이름", &e.name)))
             .when_some(hints.name, validation::hint)
+            .children(self.project_name_note(e, cx))
             .child(
                 row().gap(px(6.)).flex_wrap().children(
                     [Kind::Git, Kind::Image, Kind::Compose, Kind::Yaml]

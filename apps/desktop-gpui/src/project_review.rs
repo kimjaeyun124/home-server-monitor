@@ -1,6 +1,34 @@
 //! 확인 화면에는 공개 설정과 변경한 변수의 이름만 표시한다. 저장된 값과의 비교는 불가능하다.
 use super::*;
 
+// 실패로 활성 설정이 없어도 같은 이름의 이력은 그대로 이어진다.
+pub(super) fn name_notice(project: &Project, editing: bool) -> Option<&'static str> {
+    if project.runtime == Some(Runtime::Conflict) {
+        return Some(
+            "같은 이름의 Docker 리소스가 관리 대상과 다릅니다. 실행 현황에서 먼저 확인하세요.",
+        );
+    }
+    if project.config.is_some() {
+        return (!editing).then_some(
+            "이미 배포된 이름입니다. 다른 이름을 쓰거나 목록에서 기존 프로젝트를 선택하세요.",
+        );
+    }
+    if project
+        .history
+        .first()
+        .is_some_and(|e| e.status == "진행 중")
+    {
+        return Some(
+            "이 이름으로 진행 중인 작업이 표시됩니다. 목록을 새로고침해 결과를 먼저 확인하세요.",
+        );
+    }
+    Some(if editing {
+        "활성 버전이 없습니다. 기존 이력은 이어지며 배포 설정과 환경 변수는 이번 입력만 사용합니다."
+    } else {
+        "같은 이름의 배포 이력이 있습니다. 이대로 배포하면 기존 이력에 추가됩니다. 별도 프로젝트에는 다른 이름을 쓰세요."
+    })
+}
+
 pub(super) fn baseline<'a>(
     current: Option<&'a Spec>,
     generation: &str,
@@ -557,6 +585,38 @@ mod tests {
             history: vec![],
             runtime: Some(Runtime::Stopped),
         }
+    }
+
+    #[test]
+    fn active_names_only_need_a_warning_when_used_as_new() {
+        let existing = listed("api", 8080, "demo.test");
+        assert!(name_notice(&existing, true).is_none());
+        assert!(name_notice(&existing, false).unwrap().contains("이미 배포"));
+    }
+
+    #[test]
+    fn inactive_project_history_is_distinct_from_conflicting_container_ownership() {
+        let mut old = listed("api", 0, "");
+        old.config = None;
+        old.runtime = Some(Runtime::Missing);
+        old.history.push(crate::deploy_client::Event {
+            id: "event".into(),
+            time: String::new(),
+            release: "event".into(),
+            version: "a".into(),
+            action: "배포".into(),
+            status: "실패".into(),
+        });
+        assert!(name_notice(&old, true).unwrap().contains("이번 입력"));
+        assert!(
+            name_notice(&old, false)
+                .unwrap()
+                .contains("기존 이력에 추가")
+        );
+        old.history[0].status = "진행 중".into();
+        assert!(name_notice(&old, false).unwrap().contains("진행 중"));
+        old.runtime = Some(Runtime::Conflict);
+        assert!(name_notice(&old, false).unwrap().contains("관리 대상"));
     }
 
     #[test]

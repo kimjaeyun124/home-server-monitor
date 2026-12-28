@@ -70,14 +70,34 @@ pub(super) fn variable<'a>(key: &'a str, seen: &mut BTreeSet<&'a str>) -> Option
     None
 }
 
+const NAME_LIMIT: usize = 36;
+
 pub(super) fn project_name(name: &str) -> Result<(), &'static str> {
     (name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        && name.len() <= 36
+        && name.len() <= NAME_LIMIT
         && name
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'))
     .then_some(())
     .ok_or("이름은 영문 소문자로 시작하고 소문자·숫자·하이픈으로 36자까지 입력하세요.")
+}
+
+pub(super) fn suggested_name<'a>(
+    name: &str,
+    names: impl Iterator<Item = &'a str>,
+) -> Option<String> {
+    project_name(name).ok()?;
+    let used: BTreeSet<_> = names.collect();
+    if !used.contains(name) {
+        return None;
+    }
+    // 이름 검증을 통과한 ASCII만 자른다. 긴 이름의 뒷부분이 이미 -2인 경우도 건너뛴다.
+    (2..=used.len() + 2).find_map(|n| {
+        let suffix = format!("-{n}");
+        let base = name[..name.len().min(NAME_LIMIT - suffix.len())].trim_end_matches('-');
+        let candidate = format!("{base}{suffix}");
+        (!used.contains(candidate.as_str())).then_some(candidate)
+    })
 }
 
 pub(super) fn internal_port(port: &str) -> Result<u16, &'static str> {
@@ -216,6 +236,40 @@ pub(super) fn hint(view: Div, issue: &'static str) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggested_names_skip_existing_projects_and_require_a_valid_collision() {
+        let names = [
+            "service",
+            "service-2",
+            "service-4",
+            "web-",
+            "web-2",
+            "앱",
+            "",
+        ];
+        for (name, expected) in [
+            ("service", Some("service-3")),
+            ("web-", Some("web-3")),
+            ("web", None),
+            ("앱", None),
+            ("", None),
+            ("Service", None),
+        ] {
+            assert_eq!(suggested_name(name, names.into_iter()).as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn truncation_keeps_suffixes_distinct_across_numeric_widths() {
+        let prefix = "a".repeat(34);
+        let name = format!("{prefix}-2");
+        let names: Vec<_> = (2..=9).map(|n| format!("{prefix}-{n}")).collect();
+        let next = suggested_name(&name, names.iter().map(String::as_str)).unwrap();
+        assert_eq!(next, format!("{}-10", "a".repeat(33)));
+        assert!(project_name(&next).is_ok());
+        assert!(!names.contains(&next));
+    }
 
     #[test]
     fn project_names_match_the_published_name_limits() {

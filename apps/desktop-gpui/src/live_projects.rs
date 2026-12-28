@@ -801,6 +801,17 @@ impl Dashboard {
             let previous = project.and_then(|p| p.config.as_ref());
             match project_review::baseline(previous, generation) {
                 Ok(previous) => {
+                    if previous.is_none()
+                        && let Some(existing) = project
+                        && let Some(note) = project_review::name_notice(
+                            existing,
+                            self.projects.selected.as_deref() == Some(name),
+                        )
+                    {
+                        // 상세 화면과 같은 충돌이다. 활성 설정이 없어도 다른 컨테이너를 교체할 수 없다.
+                        can_confirm = existing.runtime != Some(Runtime::Conflict);
+                        view = view.child(label(note, 13., ORANGE));
+                    }
                     if let Some(list) = &self.projects.list
                         && let Some(warning) = project_review::overlaps(list, name, spec, cx)
                     {
