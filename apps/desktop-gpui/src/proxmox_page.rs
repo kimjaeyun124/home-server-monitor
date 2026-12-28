@@ -57,6 +57,7 @@ pub(super) struct Panel {
     pause: Option<guest_pause::Review>,
     vm_change: Option<guest_switch::VmChange>,
     pending: Option<(Arc<Client>, Guest, Power)>,
+    reveal_power: std::cell::Cell<bool>,
     forget: bool,
 }
 
@@ -99,6 +100,7 @@ impl Panel {
             pause: None,
             vm_change: None,
             pending: None,
+            reveal_power: Default::default(),
             forget: false,
         }
     }
@@ -175,6 +177,24 @@ impl Panel {
         self.forget = false;
         self.secret
             .update(cx, |input, c| input.set(String::new(), c));
+    }
+}
+
+fn power_review_matches(
+    shown: (&Guest, Power),
+    pending: Option<(&Guest, Power)>,
+    selected: Option<&Item>,
+) -> bool {
+    let (guest, action) = shown;
+    pending == Some(shown)
+        && selected.is_some_and(|item| &item.guest == guest && action.allowed(item))
+}
+
+fn power_notice(action: Power) -> &'static str {
+    match action {
+        Power::Start => "시작하면 본체의 CPU와 메모리를 사용합니다.",
+        Power::Shutdown => "정상 종료하면 이 게스트의 서비스가 멈춥니다.",
+        Power::Reboot => "재부팅하는 동안 이 게스트의 서비스가 중단됩니다.",
     }
 }
 
@@ -1036,6 +1056,13 @@ impl Dashboard {
             b.child(self.pve_pages("guest-pages-bottom", &items, current_id, cx))
         })
     }
+    fn power_warnings(&self, action: Power, cx: &Context<Self>) -> Vec<SharedString> {
+        match action {
+            Power::Start => Vec::new(),
+            Power::Shutdown | Power::Reboot => self.switch_warnings(cx),
+        }
+    }
+
     fn pve_detail(&self, m: &Monitor, item: &Item, cx: &Context<Self>) -> Div {
         let p = &m.pve;
         let guest = &item.guest;
@@ -1064,50 +1091,107 @@ impl Dashboard {
             ));
         }
         if let Some((client, target, action)) = &self.pve.pending {
-            if !p.valid(target, *action)
+            if guest != target
+                || !p.valid(target, *action)
                 || !p.client.as_ref().is_some_and(|a| Arc::ptr_eq(a, client))
             {
                 return body.child(label("대상이 변경됐습니다. 다시 선택하세요.", 12., ORANGE));
             }
-            let note = if *action == Power::Start {
-                "시작하시겠습니까?"
-            } else {
-                "서비스가 중단될 수 있습니다."
-            };
-            return body.child(
-                row()
-                    .gap(px(10.))
-                    .child(
-                        label(
-                            format!("{} · {} · {note}", target.vmid, action.title()),
-                            13.,
-                            ORANGE,
+            let (action, expected) = (*action, target.clone());
+            let warnings = self.power_warnings(action, cx);
+            let notices = warnings.clone();
+            let hint = target_hint(p.name(), Some(target));
+            let confirm = button("power-confirm", "실행 확인", true)
+                .aria_label(format!("{} {} 실행 확인", target.label(), action.title()))
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    // 화면을 그린 뒤 새 위험이 생기면 새 안내를 먼저 볼 수 있게 한다.
+                    let pending = this.pve.pending.as_ref().map(|(_, g, a)| (g, *a));
+                    let selected = this.pve.current(this.monitor.read(cx));
+                    if !power_review_matches((&expected, action), pending, selected)
+                        || guest_switch::has_new_warnings(
+                            &warnings,
+                            &this.power_warnings(action, cx),
                         )
-                        .flex_1(),
+                    {
+                        this.pve.reveal_power.set(true);
+                        cx.notify();
+                        return;
+                    }
+                    if let Some((client, target, action)) =
+                        take_confirmed(&mut this.pve.pending, event)
+                    {
+                        this.monitor
+                            .update(cx, |m, c| m.pve_power(client, target, action, c));
+                        cx.notify();
+                    }
+                }));
+            return body
+                .when(self.pve.reveal_power.take(), |v| {
+                    v.when_some(self.pve.selected.as_ref(), |v, s| {
+                        v.relative().child(reveal_row(s.recovery.scroll.clone()))
+                    })
+                })
+                .child(
+                    row()
+                        .id((gpui::ElementId::from("power-target"), hint.clone()))
+                        .tooltip(move |_, cx| cx.new(|_| ToolLabel(hint.clone().into())).into())
+                        .gap(px(9.))
+                        .child(
+                            label(guest_badge(target), 12., CPU)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .bg(rgb(BLUE_BG))
+                                .px(px(8.))
+                                .py(px(4.))
+                                .rounded(px(6.))
+                                .flex_shrink_0(),
+                        )
+                        .child(
+                            bold(guest_name(target).to_owned(), 15.)
+                                .truncate()
+                                .min_w_0(),
+                        )
+                        .child(
+                            label(format!("노드  {}", target.node), 12., MUTED)
+                                .ml_auto()
+                                .truncate()
+                                .min_w_0(),
+                        ),
+                )
+                .when(!notices.is_empty(), |v| {
+                    v.child(
+                        col()
+                            .gap(px(5.))
+                            .rounded(px(8.))
+                            .p(px(10.))
+                            .bg(rgb(0xfff5e9))
+                            .child(bold("게스트 연결이 끊기면 영향을 받는 작업", 12.))
+                            .children(notices.into_iter().map(|text| label(text, 12., 0x854015))),
                     )
-                    .child(button("power-cancel", "취소", false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.pve.pending = None;
-                            cx.notify()
-                        },
-                    )))
-                    .when(p.busy.is_none(), |r| {
-                        r.child(
-                            button("power-confirm", "실행 확인", true).on_click(cx.listener(
-                                |this, event, _, cx| {
-                                    if let Some((client, target, action)) =
-                                        take_confirmed(&mut this.pve.pending, event)
-                                    {
-                                        this.monitor.update(cx, |m, c| {
-                                            m.pve_power(client, target, action, c)
-                                        });
-                                        cx.notify();
-                                    }
-                                },
-                            )),
+                })
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(
+                            label(
+                                power_notice(action),
+                                13.,
+                                if action == Power::Start { INK } else { ORANGE },
+                            )
+                            .flex_1(),
                         )
-                    }),
-            );
+                        .child(
+                            button("power-cancel", "취소  Esc", false)
+                                .flex_shrink_0()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pve.pending = None;
+                                    cx.notify()
+                                })),
+                        )
+                        .when(p.busy.is_none(), |v| v.child(confirm.flex_shrink_0()))
+                        .when(p.busy.is_some(), |v| {
+                            v.child(label("다른 작업 처리 중", 12., MUTED))
+                        }),
+                );
         }
         let mut actions = row()
             .gap(px(8.))
@@ -1123,6 +1207,7 @@ impl Dashboard {
                     button(power.title(), power.title(), power == Power::Start).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.pve.cancel_snapshot();
+                            this.pve.reveal_power.set(true);
                             this.pve.pending = Some((session.clone(), target.clone(), power));
                             cx.notify();
                         }),
@@ -1605,6 +1690,57 @@ mod target_tests {
             "type":kind,"name":name,"node":"lab-1","vmid":711,"status":"running"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn power_review_requires_the_same_guest_and_action_at_click_time() {
+        let selected: Item = serde_json::from_str(
+            r#"{"type":"qemu","node":"lab-1","vmid":711,"name":"api","status":"running"}"#,
+        )
+        .unwrap();
+        let selected = Item {
+            power: true,
+            ..selected
+        };
+        let shown = (&selected.guest, Power::Shutdown);
+        assert!(power_review_matches(shown, Some(shown), Some(&selected)));
+        assert!(!power_review_matches(shown, None, Some(&selected)));
+        assert!(!power_review_matches(shown, Some(shown), None));
+        assert!(!power_review_matches(
+            shown,
+            Some((&selected.guest, Power::Reboot)),
+            Some(&selected)
+        ));
+        for other in [sample("qemu", "new-api"), sample("lxc", "api")] {
+            assert!(!power_review_matches(
+                shown,
+                Some((&other, Power::Shutdown)),
+                Some(&selected)
+            ));
+            let replaced = Item {
+                guest: other,
+                ..selected.clone()
+            };
+            assert!(!power_review_matches(shown, Some(shown), Some(&replaced)));
+        }
+    }
+
+    #[test]
+    fn power_review_requires_available_controls_even_if_the_id_is_unchanged() {
+        let mut item: Item = serde_json::from_str(
+            r#"{"type":"lxc","node":"lab-1","vmid":711,"name":"job","status":"stopped"}"#,
+        )
+        .unwrap();
+        let guest = item.guest.clone();
+        let shown = (&guest, Power::Start);
+        assert!(!power_review_matches(shown, Some(shown), Some(&item)));
+        item.power = true;
+        assert!(power_review_matches(shown, Some(shown), Some(&item)));
+        item.lock = Some("snapshot".into());
+        assert!(!power_review_matches(shown, Some(shown), Some(&item)));
+        item.lock = None;
+        item.guest.status = "running".into();
+        assert!(!power_review_matches(shown, Some(shown), Some(&item)));
     }
 
     #[test]
