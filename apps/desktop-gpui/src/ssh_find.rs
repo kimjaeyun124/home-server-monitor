@@ -570,6 +570,63 @@ mod tests {
     }
 
     #[test]
+    fn log_navigation_stays_with_a_match_as_earlier_hits_expire() {
+        let mut engine = new_engine(true);
+        engine.process_output("ERROR\r\n".repeat(800).as_bytes());
+        let before = Options::default().search(&engine, "ERROR").unwrap();
+        let index = before.matches.len() - 15;
+        let start = before.matches[index].range.start;
+        engine.set_selection(Some(TerminalSelection {
+            start,
+            end: TerminalPoint { column: 4, ..start },
+            kind: TerminalSelectionKind::Character,
+        }));
+        engine.process_output("ERROR\r\n".repeat(30).as_bytes());
+        let selected = engine
+            .render_snapshot(Default::default())
+            .selection
+            .map(|s| s.start);
+        let after = Options::default().search(&engine, "ERROR").unwrap();
+        assert_eq!(before.matches.len(), after.matches.len());
+        assert_eq!(adjacent_log_match(&after, selected, true), index - 31);
+        assert_eq!(adjacent_log_match(&after, selected, false), index - 29);
+
+        engine.process_output("ERROR\r\n".repeat(800).as_bytes());
+        let expired = engine
+            .render_snapshot(Default::default())
+            .selection
+            .map(|s| s.start);
+        assert!(expired.is_none());
+        let latest = Options::default().search(&engine, "ERROR").unwrap();
+        assert_eq!(
+            adjacent_log_match(&latest, expired, true),
+            latest.matches.len() - 1
+        );
+        assert_eq!(adjacent_log_match(&latest, expired, false), 0);
+    }
+
+    #[test]
+    fn log_navigation_distinguishes_columns_and_wraps_in_both_directions() {
+        let mut engine = new_engine(true);
+        engine.process_output("오류 · 오류 · 오류\r\n".as_bytes());
+        let hits = Options::default().search(&engine, "오류").unwrap();
+        assert_eq!(hits.matches.len(), 3);
+        for (i, hit) in hits.matches.iter().enumerate() {
+            assert_eq!(
+                adjacent_log_match(&hits, Some(hit.range.start), true),
+                (i + 2) % 3
+            );
+            assert_eq!(
+                adjacent_log_match(&hits, Some(hit.range.start), false),
+                (i + 1) % 3
+            );
+        }
+        let between = Some(hits.matches[0].range.end);
+        assert_eq!(adjacent_log_match(&hits, between, true), 0);
+        assert_eq!(adjacent_log_match(&hits, between, false), 1);
+    }
+
+    #[test]
     fn invalid_patterns_do_not_reuse_hits_or_break_korean_text_search() {
         let mut engine = new_engine(false);
         engine.process_output("[작업 1] 완료\r\n[작업 2] 대기\r\n".as_bytes());
