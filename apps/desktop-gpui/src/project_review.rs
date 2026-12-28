@@ -519,6 +519,7 @@ fn version(project: &Project, release: &str, zone: Zone) -> String {
 }
 
 pub(super) fn rollback(project: &Project, target: &str, zone: Zone) -> Div {
+    let (summary, failure) = project_versions::rollback_activity(project, target, zone);
     let current = project
         .config
         .as_ref()
@@ -534,6 +535,10 @@ pub(super) fn rollback(project: &Project, target: &str, zone: Zone) -> Div {
             &version(project, target, zone),
             true,
         ))
+        .child(label(summary, 12., MUTED).px(px(10.)))
+        .when_some(failure, |v, message| {
+            v.child(label(message, 12., ORANGE).px(px(10.)))
+        })
 }
 
 #[cfg(test)]

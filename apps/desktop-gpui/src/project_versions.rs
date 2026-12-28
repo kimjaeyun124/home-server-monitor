@@ -10,12 +10,15 @@ enum Scope {
     Current,
     Failed,
     Previous,
+    ByRelease,
 }
 
 #[derive(Default)]
 pub(super) struct Versions {
     scope: Scope,
     expanded: Option<usize>,
+    selected: Option<String>,
+    page: usize,
 }
 
 fn current(project: &Project) -> Option<&str> {
@@ -38,6 +41,7 @@ impl Scope {
     fn matches(self, project: &Project, event: &Event) -> bool {
         match self {
             Self::All => true,
+            Self::ByRelease => !event.release.trim().is_empty(),
             Self::Failed => event.status == "실패",
             Self::Current => current(project) == Some(event.release.as_str()),
             Self::Previous => previous(project, event),
@@ -59,9 +63,229 @@ fn version_caption(project: &Project, zone: Zone) -> String {
     }
 }
 
+// 서버가 보낸 최신 순서를 따른다. 같은 분에 기록한 작업이나 동일한 태그를
+// 별도 버전으로 배포한 경우에도 ID만으로 묶어야 한다.
+struct Release<'a> {
+    id: &'a str,
+    latest: &'a Event,
+    source: Option<&'a Event>,
+    count: usize,
+    failed: usize,
+}
+
+fn releases(project: &Project) -> Vec<Release<'_>> {
+    let mut groups: Vec<Release<'_>> = Vec::new();
+    for e in project
+        .history
+        .iter()
+        .filter(|e| !e.release.trim().is_empty())
+    {
+        let source = (e.id == e.release).then_some(e);
+        let failed = usize::from(e.status == "실패");
+        if let Some(group) = groups.iter_mut().find(|r| r.id == e.release) {
+            group.count += 1;
+            group.failed += failed;
+            group.source = group.source.or(source);
+        } else {
+            groups.push(Release {
+                id: &e.release,
+                latest: e,
+                source,
+                count: 1,
+                failed,
+            });
+        }
+    }
+    groups
+}
+
+impl Release<'_> {
+    fn caption(&self) -> String {
+        match self.source {
+            Some(e) if original(e) && !e.version.is_empty() => e.version.clone(),
+            Some(e) if !original(e) => format!("원본 {}", e.status),
+            None => "원본 미확인".into(),
+            _ => "원본 배포".into(),
+        }
+    }
+    fn last_action(&self, zone: Zone) -> String {
+        format!(
+            "{} {}  ·  {}",
+            self.latest.action,
+            self.latest.status,
+            zone.display(&self.latest.time)
+        )
+    }
+}
+
+pub(super) fn rollback_activity(
+    project: &Project,
+    id: &str,
+    zone: Zone,
+) -> (String, Option<String>) {
+    let Some(group) = releases(project).into_iter().find(|r| r.id == id) else {
+        return (
+            "조회한 이력에 복원 대상의 작업 기록이 없습니다.".into(),
+            None,
+        );
+    };
+    let summary = format!(
+        "복원 대상 작업 {}건  ·  마지막 작업  {}",
+        group.count,
+        group.last_action(zone)
+    );
+    let failure = project
+        .history
+        .iter()
+        .find(|e| e.release == id && e.status == "실패")
+        .map(|e| {
+            format!(
+                "이 버전의 실패 기록 {}건  ·  최근 실패  {}  ·  {}",
+                group.failed,
+                e.action,
+                zone.display(&e.time)
+            )
+        });
+    (summary, failure)
+}
+
 impl Versions {
+    fn release_list(
+        &self,
+        project: &Project,
+        versions: &[Release<'_>],
+        zone: Zone,
+        cx: &Context<Dashboard>,
+    ) -> Div {
+        const PER_PAGE: usize = 4;
+        let mut area = col().gap(px(6.));
+        if versions.is_empty() {
+            return area.child(label(
+                "대상 버전이 기록된 작업이 없습니다. 전체에서 확인하세요.",
+                12.,
+                MUTED,
+            ));
+        }
+        if let Some(id) = &self.selected {
+            return area
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(button("release-picker", "‹ 버전 목록", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                let view = &mut this.projects.versions;
+                                view.selected = None;
+                                view.expanded = None;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(bold(format!("대상 버전  {id}"), 13.).flex_1().min_w_0()),
+                )
+                .when_some(versions.iter().find(|r| r.id == id), |v, r| {
+                    v.child(label(
+                        format!(
+                            "{}  ·  작업 {}건  ·  실패 {}건",
+                            r.caption(),
+                            r.count,
+                            r.failed
+                        ),
+                        12.,
+                        if r.failed == 0 { MUTED } else { ORANGE },
+                    ))
+                });
+        }
+        let pages = versions.len().div_ceil(PER_PAGE);
+        let page = self.page.min(pages.saturating_sub(1));
+        let mut bar = row().gap(px(6.)).child(
+            label("최근 작업 순  ·  버전을 선택해 관련 이력 보기", 12., MUTED)
+                .flex_1()
+                .min_w_0(),
+        );
+        if pages > 1 {
+            bar = bar.child(label(format!("{} / {pages}", page + 1), 12., MUTED));
+            for (i, (title, target)) in [
+                ("이전", page.checked_sub(1)),
+                ("다음", (page + 1 < pages).then_some(page + 1)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let control = button(("release-page", i), title, false);
+                bar = bar.child(if let Some(n) = target {
+                    control.on_click(cx.listener(move |this, _, _, cx| {
+                        this.projects.versions.page = n;
+                        cx.notify();
+                    }))
+                } else {
+                    control.opacity(0.38).cursor_default()
+                });
+            }
+        }
+        area = area.child(bar);
+        if project.history.iter().any(|e| e.release.trim().is_empty()) {
+            area = area.child(label(
+                "대상 버전이 없는 작업은 전체에서 확인하세요.",
+                12.,
+                MUTED,
+            ));
+        }
+        for (i, r) in versions
+            .iter()
+            .enumerate()
+            .skip(page * PER_PAGE)
+            .take(PER_PAGE)
+        {
+            let id = r.id.to_owned();
+            let caption = r.caption();
+            let last = r.last_action(zone);
+            let hint = format!("{caption}  ·  {id}  ·  {last}");
+            area = area.child(
+                row()
+                    .id(("release-group", i))
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(7.))
+                    .bg(rgb(0xf6f8fc))
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("{hint}  관련 작업 {}건 보기", r.count))
+                    .tooltip(move |_, cx| cx.new(|_| ToolLabel(hint.clone().into())).into())
+                    .hover(|v| v.bg(rgb(BLUE_BG)))
+                    .cursor_pointer()
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(3.))
+                            .child(
+                                row()
+                                    .gap(px(8.))
+                                    .child(bold(caption, 13.).min_w_0().truncate())
+                                    .child(label(id.clone(), 11., MUTED).flex_shrink_0()),
+                            )
+                            .child(label(last, 12., MUTED).truncate()),
+                    )
+                    .when(current(project) == Some(r.id), |v| {
+                        v.child(label("현재", 12., CPU))
+                    })
+                    .child(label(format!("작업 {}건", r.count), 12., INK).flex_shrink_0())
+                    .when(r.failed > 0, |v| {
+                        v.child(label(format!("실패 {}건", r.failed), 12., ORANGE).flex_shrink_0())
+                    })
+                    .child(icon("M9 6l6 6-6 6", MUTED, 14.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.projects.versions.selected = Some(id.clone());
+                        cx.notify();
+                    })),
+            );
+        }
+        area
+    }
+
     pub(super) fn show(&self, project: &Project, e: &Event) -> bool {
         self.scope.matches(project, e)
+            && (self.scope != Scope::ByRelease
+                || self.selected.as_deref() == Some(e.release.as_str()))
     }
 
     pub(super) fn summary(&self, project: &Project, zone: Zone, cx: &Context<Dashboard>) -> Div {
@@ -107,21 +331,27 @@ impl Versions {
         if project.history.is_empty() {
             return header.child(label("조회된 작업 이력이 없습니다.", 12., MUTED));
         }
+        let versions = releases(project);
         let mut filters = row().gap(px(4.)).flex_wrap();
         for (scope, id, title) in [
             (Scope::All, "events-all", "전체"),
             (Scope::Current, "events-live", "현재 버전 관련"),
             (Scope::Failed, "events-failed", "실패"),
             (Scope::Previous, "events-earlier", "이전 버전"),
+            (Scope::ByRelease, "events-versions", "버전별"),
         ] {
             if current(project).is_none() && matches!(scope, Scope::Current | Scope::Previous) {
                 continue;
             }
-            let count = project
-                .history
-                .iter()
-                .filter(|e| scope.matches(project, e))
-                .count();
+            let count = if scope == Scope::ByRelease {
+                versions.len()
+            } else {
+                project
+                    .history
+                    .iter()
+                    .filter(|e| scope.matches(project, e))
+                    .count()
+            };
             filters = filters.child(
                 button(id, title, self.scope == scope)
                     .child(label(
@@ -136,13 +366,16 @@ impl Versions {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.projects.versions = Self {
                             scope,
-                            expanded: None,
+                            ..Self::default()
                         };
                         cx.notify();
                     })),
             );
         }
         header = header.child(filters);
+        if self.scope == Scope::ByRelease {
+            return header.child(self.release_list(project, &versions, zone, cx));
+        }
         if !project.history.iter().any(|e| self.show(project, e)) {
             return header.child(label(
                 "조회한 이력에 이 조건과 일치하는 작업이 없습니다.",
