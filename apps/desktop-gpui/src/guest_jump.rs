@@ -395,3 +395,65 @@ impl Jump {
             .child(panel.occlude())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: u32) -> Item {
+        serde_json::from_value(serde_json::json!({
+            "node":"lab", "vmid":id, "name":"api","type":"qemu",
+            "status":"running","tags":"web;prod"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn jump_requires_a_target_on_the_current_page_that_still_matches() {
+        let mut items: Vec<_> = (0..=PAGE_SIZE as u32).map(item).collect();
+        let target = items.last().unwrap().guest.clone();
+        let mut list = GuestList::default();
+        assert!(!visible(&list, &items, "api", &target));
+        list.page = 1;
+        assert!(visible(&list, &items, "api tag:prod", &target));
+        items.last_mut().unwrap().tags = Some("dev".into());
+        assert!(!visible(&list, &items, "api tag:prod", &target));
+        items.pop();
+        assert!(!visible(&list, &items, "api", &target));
+    }
+
+    #[test]
+    fn changes_in_resource_usage_do_not_move_a_jump_to_a_replacement_guest() {
+        let list = GuestList::default();
+        let mut items = [item(110)];
+        let target = items[0].guest.clone();
+        items[0].cpu = Some(0.22);
+        assert!(visible(&list, &items, "#110", &target));
+        for property in [0, 1, 2, 3] {
+            items[0] = item(110);
+            let guest = &mut items[0].guest;
+            match property {
+                0 => guest.node = "other".into(),
+                1 => guest.kind = "lxc".into(),
+                2 => guest.name = "new".into(),
+                _ => guest.status = "stopped".into(),
+            }
+            assert!(!visible(&list, &items, "#110", &target));
+        }
+    }
+
+    #[test]
+    fn regular_text_and_other_shortcuts_are_not_guest_jump_requests() {
+        let is_jump = |key| {
+            shortcut(&KeyDownEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            })
+        };
+        assert!(is_jump("cmd-j"));
+        for key in ["j", "ctrl-j", "cmd-shift-j", "alt-cmd-j", "cmd-f"] {
+            assert!(!is_jump(key));
+        }
+    }
+}
