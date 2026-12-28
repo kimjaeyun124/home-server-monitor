@@ -37,6 +37,7 @@ struct Session {
     monitor: Entity<Monitor>,
     opening: bool,
     panel_opening: bool,
+    connection_report: bool,
 }
 impl Global for Session {}
 
@@ -366,6 +367,9 @@ fn main() {
             monitor: monitor.clone(),
             opening: false,
             panel_opening: false,
+            connection_report: std::env::args_os()
+                .skip(1)
+                .any(|arg| arg == "--connection-report"),
         });
         if auto_connect {
             connect_ubuntu(cx);

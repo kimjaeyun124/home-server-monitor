@@ -286,8 +286,16 @@ impl Dashboard {
             }
         })
         .detach();
-        cx.observe(&monitor, |this, model, cx| {
+        // 같은 앱에서 대시보드를 다시 열어도 시작 보고를 반복하지 않는다.
+        let mut report = std::mem::take(&mut cx.global_mut::<crate::Session>().connection_report)
+            .then(connection_status::Startup::new);
+        cx.observe(&monitor, move |this, model, cx| {
             let state = model.read(cx);
+            if let Some(active) = report.as_mut()
+                && active.finished_after_update(state, &this.cloud, std::io::stdout())
+            {
+                report = None;
+            }
             this.pve.check_pending(state);
             this.node_guests.sync_allocation(state);
             if this.pve.sync_guest(state) {

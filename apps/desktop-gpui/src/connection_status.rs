@@ -181,6 +181,77 @@ impl Dashboard {
     }
 }
 
+/// 설정의 요약을 첫 창의 기존 측정 알림에서만 출력한다. 별도 조회는 만들지 않는다.
+pub(super) struct Startup {
+    start: std::time::Instant,
+    measured: Vec<String>,
+    failure_shown: bool,
+}
+
+impl Startup {
+    pub(super) fn new() -> Self {
+        Self {
+            start: std::time::Instant::now(),
+            measured: Vec::new(),
+            failure_shown: false,
+        }
+    }
+
+    pub(super) fn finished_after_update(
+        &mut self,
+        m: &Monitor,
+        cloud: &dns_page::State,
+        mut output: impl std::io::Write,
+    ) -> bool {
+        if self.start.elapsed().as_secs() >= 60 || self.measured.len() >= 3 {
+            return true;
+        }
+        if m.paused || cloud.busy.is_some() {
+            return false;
+        }
+        let p = &m.pve;
+        let stamp = if p.active {
+            if p.error.is_some() || p.node.error.is_some() {
+                None
+            } else if p.updated.is_none() || p.node.latest.is_none() || p.node.expired() {
+                return false;
+            } else {
+                p.node.updated.clone()
+            }
+        } else if let Some(live) = &m.live {
+            if p.busy.is_some() {
+                return false;
+            }
+            if live.error.is_some() {
+                None
+            } else if let Some(sample) = &live.latest {
+                Some(clock(sample.collected_at))
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        };
+
+        // 목록과 본체가 차례로 도착해도 같은 본체 측정값은 한 번만 센다.
+        let title = if let Some(at) = stamp {
+            if self.measured.contains(&at) {
+                return false;
+            }
+            self.measured.push(at);
+            format!("측정 {}/3", self.measured.len())
+        } else if !self.failure_shown {
+            self.failure_shown = true;
+            "서버 조회 확인 필요".into()
+        } else {
+            return false;
+        };
+        let body = summary(&checks(m, cloud));
+        // 호출자가 파이프를 먼저 닫아도 대시보드와 측정은 계속 유지한다.
+        writeln!(output, "[연결 상태 · {title} · KST]\n{body}").is_err() || self.measured.len() >= 3
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
