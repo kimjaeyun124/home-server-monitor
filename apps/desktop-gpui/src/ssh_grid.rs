@@ -338,7 +338,44 @@ impl Pane {
 
 #[cfg(test)]
 mod tests {
-    use super::log_position;
+    use super::{Rail, log_position};
+
+    #[test]
+    fn clicking_the_track_centers_the_grip_and_clamps_both_ends() {
+        let rail = Rail {
+            start: 55.,
+            height: 100.,
+            top: 75.,
+            thumb: 25.,
+            history: 30,
+        };
+        let grip = rail.grip(105.);
+        assert_eq!(grip, 0.5);
+        assert_eq!(rail.offset(105., grip), 15);
+        assert_eq!(rail.offset(-1., grip), 30);
+        assert_eq!(rail.offset(301., grip), 0);
+    }
+
+    #[test]
+    fn grabbing_the_thumb_preserves_every_reachable_starting_line() {
+        for (height, rows, history) in [(170., 6, 7), (53., 2, 600), (341., 20, 82)] {
+            for offset in 0..=history {
+                let (top, thumb) = log_position(height, rows, history, offset).unwrap();
+                let rail = Rail {
+                    start: 182.,
+                    height,
+                    top,
+                    thumb,
+                    history,
+                };
+                for grab in [0.05, 0.36, 0.95] {
+                    let pointer = rail.start + rail.top + rail.thumb * grab;
+                    assert_eq!(rail.offset(pointer, rail.grip(pointer)), offset);
+                }
+            }
+        }
+    }
+
     #[test]
     fn log_indicator_tracks_history_bounds_even_in_a_small_split() {
         assert_eq!(log_position(100., 10, 0, 0), None);
