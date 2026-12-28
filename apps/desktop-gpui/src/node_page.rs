@@ -272,15 +272,44 @@ impl Dashboard {
                 card()
                     .p(px(16.))
                     .gap(px(6.))
-                    .child(bold("본체 SSH 조회 실패", 15.))
-                    .child(label(message, 13., ORANGE)),
+                    .child(
+                        row()
+                            .gap(px(7.))
+                            .child(icon(CHIP, ORANGE, 17.))
+                            .child(bold("본체 SSH 조회 실패", 15.)),
+                    )
+                    .child(label(message, 13., 0x954807))
+                    .child(label(
+                        "목록을 갱신할 때 본체도 다시 조회합니다.",
+                        12.,
+                        MUTED,
+                    ))
+                    .when_some(m.pve.updated.as_ref(), |v, at| {
+                        v.child(
+                            row()
+                                .pt(px(9.))
+                                .mt(px(5.))
+                                .border_t_1()
+                                .border_color(rgb(LINE))
+                                .flex_wrap()
+                                .gap(px(8.))
+                                .child(dot(GREEN))
+                                .child(label(format!("게스트 목록  ·  {at} 갱신"), 13., GREEN))
+                                .child(label(m.pve.summary(), 12., MUTED))
+                                .child(
+                                    button("ssh-failed-list", "서버 목록 보기", true)
+                                        .ml_auto()
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.guest_navigate(Page::Hosts, w, cx)
+                                        })),
+                                ),
+                        )
+                    }),
             );
         }
         let Some(s) = summary.latest.as_ref() else {
-            let message = if m.paused {
-                "갱신을 재개하면 본체 사용량을 조회합니다."
-            } else if m.pve.error.is_some() {
-                "연결이 복구되면 본체 사용량을 조회합니다."
+            let message = if m.pve.updated.is_none() {
+                "게스트 목록을 받으면 본체 사용량을 조회합니다."
             } else {
                 "SSH로 본체 사용량을 조회하고 있습니다…"
             };
