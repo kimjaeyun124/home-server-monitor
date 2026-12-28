@@ -234,3 +234,70 @@ impl Row {
             .child(label(caption, 12., color).flex_shrink_0())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handles_bom_crlf_comments_and_keeps_everything_after_the_first_equals_sign() {
+        let raw = "\u{feff} # 예시\r\n\r\n APP = one = $T#ok  \r\nQ='a\"b'\r\nX=\r\n";
+        let rows = parse(raw, &BTreeSet::new()).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!((rows[0].number, rows[0].name.as_str()), (3, "APP"));
+        assert_eq!(rows[0].value.as_deref(), Some(" one = $T#ok  "));
+        assert_eq!(rows[1].value.as_deref(), Some("'a\"b'"));
+        assert_eq!(rows[2].value.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn never_keeps_values_for_existing_keys_or_merges_different_case() {
+        let rows = parse(
+            "TOKEN=unused\nToken=added\nKEY=\nNEW=",
+            &BTreeSet::from(["TOKEN", "KEY"]),
+        )
+        .unwrap();
+        assert!(rows[0].value.is_none());
+        assert_eq!(rows[1].value.as_deref(), Some("added"));
+        assert!(rows[2].value.is_none());
+        assert_eq!(rows[3].value.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn one_bad_row_rejects_the_whole_batch_and_errors_never_echo_input() {
+        for line in [
+            "A=hidden",
+            "1TEST=hidden",
+            "hidden",
+            "DOCKER_HOST=hidden",
+            "COMPOSE_FILE=hidden",
+            "BUILDKIT_HOST=hidden",
+            "KEY=hidden\t",
+            "KEY=hidden\0",
+            "KEY=hidden\rvalue",
+            "KEY=hidden가",
+        ] {
+            let error = parse(&format!("# comment\nA=valid\n{line}"), &BTreeSet::new())
+                .err()
+                .unwrap();
+            assert!(error.starts_with("3행"));
+            assert!(!error.contains("hidden") && !error.contains("valid"));
+        }
+        assert!(parse(" # 주석\n\n", &BTreeSet::new()).is_err());
+    }
+
+    #[test]
+    fn paste_bounds_are_inclusive_and_do_not_truncate() {
+        let check = |s: &str| parse(s, &BTreeSet::new()).is_ok();
+        let rows = (0..MAX_ROWS)
+            .map(|n| format!("K{n}=x\n"))
+            .collect::<String>();
+        assert!(check(&rows));
+        assert!(!check(&format!("{rows}ONE_MORE=y")));
+        assert!(check(&format!("X={}", "A".repeat(768))));
+        assert!(!check(&format!("X={}", "A".repeat(769))));
+        let full = format!("X=y\n#{}", "a".repeat(MAX_BYTES - 5));
+        assert!(check(&full));
+        assert!(!check(&format!("{full}x")));
+    }
+}
