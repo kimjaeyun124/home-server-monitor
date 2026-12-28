@@ -290,6 +290,10 @@ impl Dashboard {
 
     pub(super) fn guest_deployments(&self, guest: &Guest, w: &Window, cx: &Context<Self>) -> Div {
         let p = &self.delivery;
+        let status = self
+            .projects
+            .work_status()
+            .filter(|_| p.tab != Tab::Projects);
         let tabs = row()
             .gap(px(6.))
             .flex_wrap()
@@ -302,6 +306,26 @@ impl Dashboard {
                 .into_iter()
                 .map(|(tab, title)| {
                     button(title, title, p.tab == tab)
+                        .when_some(status.filter(|_| tab == Tab::Projects), |el, status| {
+                            let colors = &terminal_theme::LIGHT;
+                            let tip = format!("프로젝트  ·  {}", status.label());
+                            el.relative()
+                                .role(gpui::Role::Button)
+                                .aria_label(tip.clone())
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| console::ToolLabel(tip.clone().into())).into()
+                                })
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .right(px(-4.))
+                                        .top(px(-5.))
+                                        .rounded_full()
+                                        .bg(rgb(status.background(colors)))
+                                        .p(px(2.))
+                                        .child(icon(status.symbol(), status.color(colors), 13.)),
+                                )
+                        })
                         .border_1()
                         .border_color(rgb(LINE))
                         .on_click(cx.listener(move |this, _, w, cx| {

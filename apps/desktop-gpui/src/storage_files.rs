@@ -88,6 +88,15 @@ impl State {
         }
     }
 
+    pub(super) fn work_status(&self) -> Option<WorkStatus> {
+        let idle = match &self.mode {
+            Mode::Upload { files, .. } if !files.is_empty() => Some(WorkStatus::Queued),
+            Mode::Name(_) | Mode::Move { .. } => Some(WorkStatus::Draft),
+            _ => None,
+        };
+        WorkStatus::current(self.busy.is_some(), !self.error.is_empty(), idle)
+    }
+
     pub(super) fn switch_warning(&self) -> Option<&'static str> {
         match self.mode {
             Mode::Upload { .. } => Some("업로드 대기열과 전송 진행 표시가 사라집니다."),

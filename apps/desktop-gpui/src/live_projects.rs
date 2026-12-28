@@ -85,6 +85,21 @@ impl State {
         }
     }
 
+    pub(super) fn work_status(&self) -> Option<WorkStatus> {
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|session| session.strong_count() == 0)
+        {
+            return None;
+        }
+        WorkStatus::current(
+            self.busy,
+            self.unconfirmed || !self.error.is_empty(),
+            self.edit.is_some().then_some(WorkStatus::Draft),
+        )
+    }
+
     pub(super) fn switch_warning(&self) -> Option<&'static str> {
         if self.edit.is_some() {
             Some("작성 중인 배포 양식과 입력값이 사라집니다.")
