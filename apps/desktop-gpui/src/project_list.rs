@@ -320,6 +320,15 @@ impl Dashboard {
         {
             return edit.tab(m.shift, w, cx);
         }
+        if m.platform
+            && key.key == "g"
+            && let Some(edit) = &p.edit
+        {
+            if !e.is_held {
+                edit.jump_issue(m.shift, w, cx);
+            }
+            return true;
+        }
         if m.shift {
             return false;
         }
