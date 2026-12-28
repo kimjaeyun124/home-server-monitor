@@ -1,6 +1,6 @@
 //! 서버가 보호 처리한 출력만 사용한다. 줄에 붙이는 표시는 작업의 성공·실패 판정과 무관하다.
 use super::*;
-use gpui::{ListAlignment, ListOffset, ListState, Pixels, Point};
+use gpui::{HighlightStyle, ListAlignment, ListOffset, ListState, Pixels, Point, StyledText};
 
 #[path = "project_diagnosis.rs"]
 mod diagnosis;
@@ -118,6 +118,57 @@ impl Line {
             .map(|(i, _)| i)
             .collect()
     }
+}
+
+fn match_spans(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    // 검색은 소문자 기준이지만 화면의 바이트 위치는 원문 기준이다.
+    // 예를 들어 İ는 소문자로 변환하면 i와 결합점 두 글자가 된다.
+    let lower = text.to_lowercase();
+    let query = query.to_lowercase();
+    let mut matches = lower.match_indices(&query).peekable();
+    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut offset = 0;
+    for (i, ch) in text.char_indices() {
+        while matches
+            .peek()
+            .is_some_and(|(start, hit)| start + hit.len() <= offset)
+        {
+            matches.next();
+        }
+        let Some(&(start, _)) = matches.peek() else {
+            break;
+        };
+        offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if start < offset {
+            let end = i + ch.len_utf8();
+            if let Some(last) = spans.last_mut().filter(|r| r.end == i) {
+                last.end = end;
+            } else {
+                spans.push(i..end);
+            }
+        }
+    }
+    spans
+}
+
+fn marked_text(text: SharedString, query: &str, size: f32, color: u32) -> Div {
+    let spans = match_spans(&text, query);
+    if spans.is_empty() {
+        return label(text, size, color);
+    }
+    let mark = HighlightStyle {
+        color: Some(rgb(0x523500).into()),
+        background_color: Some(rgb(0xffdf80).into()),
+        ..Default::default()
+    };
+    div()
+        .text_size(px(size))
+        .text_color(rgb(color))
+        .child(StyledText::new(text).with_highlights(spans.into_iter().map(|r| (r, mark))))
 }
 
 #[derive(Default)]
@@ -384,9 +435,14 @@ impl Viewer {
                                 .child(label(format!("{}~{}줄", first + 1, last + 1), 11., MUTED)),
                         )
                         .child(
-                            label(line.text.trim().to_owned(), 12., INK)
-                                .font_family("Menlo")
-                                .truncate(),
+                            marked_text(
+                                line.text.trim().to_owned().into(),
+                                &self.search.read(cx).text,
+                                12.,
+                                INK,
+                            )
+                            .font_family("Menlo")
+                            .truncate(),
                         ),
                 )
                 .children(
@@ -434,6 +490,11 @@ impl Viewer {
             Marker::Step => (0x2759b4, 0xedf4ff),
         };
         let active = self.context.is_some_and(|(n, _)| number == n);
+        let query = if self.context.is_none() || self.occurrences().binary_search(&number).is_ok() {
+            self.search.read(cx).text.as_str()
+        } else {
+            ""
+        };
         let can_reveal = self.context.is_none() && self.results.len() < self.lines.len();
         let entry = row()
             .items_start()
@@ -455,7 +516,11 @@ impl Viewer {
                 .text_right()
                 .flex_shrink_0(),
             )
-            .child(label(line.text.clone(), 12., color).min_w_0().flex_1())
+            .child(
+                marked_text(line.text.clone(), query, 12., color)
+                    .min_w_0()
+                    .flex_1(),
+            )
             .when(active, |r| r.child(label("선택", 11., CPU)));
         div().w_full().child(if can_reveal {
             entry
@@ -481,11 +546,13 @@ impl Viewer {
         let count = |kind| lines.iter().filter(|l| l.kind == kind).count();
         let errors = count(Marker::Error);
         let warnings = count(Marker::Warning);
-        let caption = self.lines[index]
-            .text
-            .trim_start()
-            .trim_start_matches("› ")
-            .to_owned();
+        let query = &self.search.read(cx).text;
+        let title = self.lines[index].text.trim_start();
+        let caption = if query.contains('›') {
+            title
+        } else {
+            title.trim_start_matches("› ")
+        };
         let numbers = stage_numbers(&range);
         div().w_full().pb(px(4.)).child(
             row()
@@ -516,7 +583,11 @@ impl Viewer {
                         .gap(px(3.))
                         .flex_1()
                         .min_w_0()
-                        .child(bold(caption, 13.).truncate())
+                        .child(
+                            marked_text(caption.to_owned().into(), query, 13., INK)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate(),
+                        )
                         .child(
                             row()
                                 .gap(px(12.))
