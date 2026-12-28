@@ -198,3 +198,93 @@ impl Timeline {
         panel
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{project, record};
+    use super::*;
+
+    #[test]
+    fn completed_deploys_only_contribute_to_the_rate_and_groups_keep_the_timeline_order() {
+        let data = [
+            project(
+                "service",
+                vec![
+                    record("a", "중지", "성공", "27 11:23"),
+                    record("b", "시작", "실패", "27 11:21"),
+                    record("c", "자동 배포", "진행 중", "27 11:20"),
+                    record("d", "롤백", "상태 미상", "27 11:19"),
+                    record("e", "업데이트", "실패", "27 11:18"),
+                    record("f", "재배포", "성공", "27 11:18"),
+                    record("g", "배포", "성공", "27 11:17"),
+                ],
+            ),
+            project(
+                "alert",
+                vec![
+                    record("h", "배포", "실패", "27 11:24"),
+                    record("i", "재배포", "실패", "27 11:12"),
+                ],
+            ),
+        ];
+        let rows = Entry::select(Zone::Utc, &data, "", Scope::Deployments);
+        let groups = results(&rows);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].0, "alert");
+        assert_eq!(groups[0].1.rate(), "성공 0/2 · 0%");
+        let stats = &groups[1].1;
+        assert_eq!((stats.failed, stats.running), (1, 1));
+        assert_eq!(stats.rate(), "성공 2/3 · 67%");
+        let ids: Vec<_> = stats
+            .attempts
+            .iter()
+            .rev()
+            .map(|&i| rows[i].event.id.as_str())
+            .collect();
+        assert_eq!(ids, ["g", "f", "e", "d", "c"]);
+        let running = Entry::select(Zone::Utc, &data, "자동", Scope::Deployments);
+        assert_eq!(results(&running)[0].1.rate(), "완료 없음");
+        assert!(Entry::select(Zone::Utc, &data, "중지", Scope::Deployments).is_empty());
+    }
+
+    #[test]
+    fn an_attempt_selects_its_exact_page_and_project_even_if_ids_overlap() {
+        let data = [
+            project(
+                "web",
+                (0..18)
+                    .map(|i| record(&i.to_string(), "배포", "성공", "27 10:00"))
+                    .collect(),
+            ),
+            project("worker", vec![record("16", "배포", "실패", "27 10:01")]),
+        ];
+        let rows = Entry::select(Zone::Utc, &data, "", Scope::Deployments);
+        let mut cursor = HistoryCursor::default();
+        cursor.point_to(&rows, "web", "16");
+        assert_eq!((cursor.page, cursor.position(&rows)), (1, Some(17)));
+        assert!(cursor.reveal.get());
+        let filtered = Entry::select(Zone::Utc, &data, "worker", Scope::Deployments);
+        cursor.point_to(&filtered, "web", "16");
+        assert!(cursor.selected.is_none());
+        assert!(!cursor.reveal.get());
+    }
+
+    #[test]
+    fn a_missing_or_repeated_id_never_opens_a_neighbor() {
+        let data = [project(
+            "api",
+            ["a", "a", "", "c"]
+                .iter()
+                .map(|id| record(id, "배포", "성공", "27 11:10"))
+                .collect(),
+        )];
+        let rows = Entry::select(Zone::Utc, &data, "", Scope::Deployments);
+        let mut cursor = HistoryCursor::default();
+        for id in ["a", "", "missing"] {
+            cursor.point_to(&rows, "api", "c");
+            assert_eq!(cursor.position(&rows), Some(3));
+            cursor.point_to(&rows, "api", id);
+            assert!(cursor.selected.is_none());
+        }
+    }
+}
