@@ -14,6 +14,8 @@ app=$(./apps/desktop-gpui/build-macos.sh) && open "$app"
 
 빌드 스크립트는 잠금 파일에 지정된 의존성을 사용하고, 미리보기 전용 아이콘을 복사한 뒤 로컬 실행용으로 서명합니다. 앱 식별자는 `com.homeservermonitor.gpui-preview`입니다. 배포용 인증서 서명 및 공증은 포함하지 않습니다. 실행할 때 GPUI가 Metal 셰이더를 컴파일하므로 첫 창이 열릴 때 시간이 걸릴 수 있습니다. `gpui_platform`의 `font-kit` 기능은 macOS에서 한글과 숫자를 표시하는 데 필요합니다.
 
+연속 측정 여부는 같은 앱에서 본체 측정 시각이 바뀌는지 확인합니다. 단순한 창 갱신이나 서버 목록 조회는 본체 측정으로 세지 않습니다.
+
 ## Mac 미리보기 서명
 
 G10 개인용 빌드는 **Home Server Preview Local Signing** 인증서로 서명합니다. 키체인이 업데이트된 앱도 식별할 수 있도록 인증서와 번들 ID를 함께 서명 요건으로 사용합니다. 다음 설정은 이 Mac에서 한 번만 진행합니다.
