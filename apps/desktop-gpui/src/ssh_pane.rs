@@ -95,6 +95,7 @@ pub(super) struct Pane {
     font_size: u8,
     offset: Cell<usize>,
     wheel: f32,
+    log_grip: Option<f32>,
     pump: Option<gpui::Task<()>>,
 }
 
@@ -138,6 +139,7 @@ impl Pane {
                 font_size: if target.read_only() { 12 } else { 14 },
                 offset: Cell::new(0),
                 wheel: 0.,
+                log_grip: None,
                 pump: None,
             };
             pane.pump = Some(cx.spawn(async move |view, cx| {
@@ -680,8 +682,8 @@ impl Render for Pane {
                     }))
                     .child(
                         canvas(
-                            |_, _, _| (),
-                            move |bounds, _, w, cx| {
+                            move |bounds, w, _| log.then(|| grid::rail_area(bounds, w)),
+                            move |bounds, rail, w, cx| {
                                 let pane = entity.read(cx);
                                 if !log
                                     && pane.ready
@@ -694,7 +696,7 @@ impl Render for Pane {
                                         cx,
                                     );
                                 }
-                                entity.update(cx, |pane, cx| pane.paint(bounds, w, cx));
+                                entity.update(cx, |pane, cx| pane.paint(bounds, rail, w, cx));
                             },
                         )
                         .size_full(),
