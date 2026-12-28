@@ -223,3 +223,20 @@ fn log_navigation_stays_in_retained_history_and_resumes_at_the_end() {
     log.process_output(b"another line\r\n");
     assert_eq!(log.render_snapshot(Default::default()).scrollback_offset, 0);
 }
+
+#[test]
+fn only_option_enter_requests_the_last_match_in_a_log() {
+    let latest = |key| latest_log_key(&gpui::Keystroke::parse(key).unwrap());
+    assert!(latest("alt-enter"));
+    for key in [
+        "enter",
+        "shift-enter",
+        "cmd-enter",
+        "ctrl-alt-enter",
+        "alt-shift-enter",
+        "cmd-alt-enter",
+        "alt-g",
+    ] {
+        assert!(!latest(key), "{key}");
+    }
+}

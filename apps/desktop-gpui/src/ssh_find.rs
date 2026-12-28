@@ -686,6 +686,20 @@ mod tests {
     }
 
     #[test]
+    fn the_last_search_result_reports_when_later_hits_are_outside_the_limit() {
+        let mut engine = new_engine(true);
+        engine.process_output("xx".repeat(5000).as_bytes());
+        let all = Options::default().search(&engine, "x").unwrap();
+        assert_eq!(all.matches.len(), 10000);
+        assert!(!all.truncated);
+
+        engine.process_output(b"\r\nx");
+        let capped = Options::default().search(&engine, "x").unwrap();
+        assert_eq!(capped.matches.len(), 10000);
+        assert!(capped.truncated);
+    }
+
+    #[test]
     fn invalid_patterns_do_not_reuse_hits_or_break_korean_text_search() {
         let mut engine = new_engine(false);
         engine.process_output("[작업 1] 완료\r\n[작업 2] 대기\r\n".as_bytes());
