@@ -76,6 +76,11 @@ impl LogMove {
     }
 }
 
+fn latest_log_key(k: &gpui::Keystroke) -> bool {
+    let m = k.modifiers;
+    k.key == "enter" && m.alt && !m.shift && !m.platform && !m.control
+}
+
 pub(super) struct Pane {
     pub target: Target,
     pub focus: FocusHandle,
@@ -354,6 +359,10 @@ impl Pane {
             for reply in output.pty_writes {
                 self.send(reply);
             }
+        } else if !data.is_empty()
+            && let Some(find) = &mut self.find
+        {
+            find.received_log_output();
         }
     }
     fn send(&mut self, bytes: Vec<u8>) {
@@ -428,6 +437,13 @@ impl Pane {
             }
             if key == "escape" {
                 self.close_find(w, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if self.target.read_only() && latest_log_key(k) {
+                if !e.is_held {
+                    self.latest_log_match(w, cx);
+                }
                 cx.stop_propagation();
                 return;
             }
