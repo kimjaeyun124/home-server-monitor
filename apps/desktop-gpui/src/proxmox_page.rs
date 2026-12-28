@@ -266,12 +266,73 @@ fn reveal_row(scroll: gpui::ScrollHandle) -> impl IntoElement {
     .inset_0()
 }
 
-fn metric(title: &'static str, value: String) -> Div {
+fn metric(title: &'static str, ratio: Option<f64>, detail: String, color: u32) -> Div {
+    let value = ratio.map_or_else(
+        || "—".into(),
+        |v| {
+            if v > 0. && v < 0.0005 {
+                "<0.1%".into()
+            } else {
+                format!("{:.1}%", v * 100.)
+            }
+        },
+    );
     col()
-        .gap(px(3.))
-        .w(px(82.))
-        .child(label(title, 11., MUTED))
-        .child(bold(value, 13.))
+        .gap(px(4.))
+        .flex_shrink_0()
+        .child(
+            row()
+                .gap(px(4.))
+                .child(label(title, 11., MUTED))
+                .child(bold(value, 13.).ml_auto().truncate()),
+        )
+        .child(
+            div()
+                .h(px(4.))
+                .w_full()
+                .rounded_full()
+                .bg(rgb(LINE))
+                .when_some(ratio, |bar, n| {
+                    bar.child(
+                        div()
+                            .w(relative(n.clamp(0., 1.) as f32))
+                            .h_full()
+                            .rounded_full()
+                            .bg(rgb(color)),
+                    )
+                }),
+        )
+        .child(label(detail, 11., MUTED).truncate())
+}
+
+fn ram_caption(item: &Item) -> String {
+    fn size(bytes: u64) -> String {
+        if bytes > 0 && bytes < 1 << 20 {
+            return "<1 MiB".into();
+        }
+        if bytes < 1 << 30 {
+            return memory(bytes);
+        }
+        let gib = format!("{:.2}", bytes as f64 / (1u64 << 30) as f64);
+        format!("{} GiB", gib.trim_end_matches('0').trim_end_matches('.'))
+    }
+    let usage = guest_list::ram(item);
+    let limit = item.maxmem.filter(|v| *v > 0);
+    match (usage, limit) {
+        (Some(used), Some(max)) => {
+            let (amount, limit) = (size(used), size(max));
+            // 두 수치가 반올림으로 같아지면 작은 차이를 직접 보여 준다.
+            if amount == limit && used != max {
+                let status = if used < max { "남음" } else { "초과" };
+                format!("{limit} · {} {status}", size(used.abs_diff(max)))
+            } else {
+                format!("{amount} / {limit}")
+            }
+        }
+        (None, Some(max)) => format!("할당 {}", size(max)),
+        (Some(used), None) => format!("{} 사용", size(used)),
+        (None, None) => "측정값 없음".into(),
+    }
 }
 
 impl Dashboard {
@@ -635,8 +696,9 @@ impl Dashboard {
             .child(
                 row()
                     .gap(px(4.))
-                    .children(StatusFilter::OPTIONS.into_iter().map(|(state, title)| {
-                        button(title, title, list.state == state).on_click(cx.listener(
+                    .flex_wrap()
+                    .child(row().gap(px(3.)).children(StatusFilter::OPTIONS.into_iter().map(|(state, title)| {
+                        button(title, title, list.state == state).px(px(8.)).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.pve.list.state = state;
                                 this.pve.list.cursor = None;
@@ -645,10 +707,9 @@ impl Dashboard {
                                 cx.notify();
                             },
                         ))
-                    }))
-                    .child(div().ml_auto())
-                    .children(Order::OPTIONS.into_iter().map(|(order, title)| {
-                        button(title, title, list.order == order).on_click(cx.listener(
+                    })))
+                    .child(row().gap(px(3.)).ml_auto().children(Order::OPTIONS.into_iter().map(|(order, title)| {
+                        button(title, title, list.order == order).px(px(8.)).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.pve.list.order = order;
                                 this.pve.list.cursor = None;
@@ -657,7 +718,7 @@ impl Dashboard {
                                 cx.notify();
                             },
                         ))
-                    })),
+                    }))),
             );
         if items.is_empty() {
             let message = if p.updated.is_none() {
@@ -700,16 +761,17 @@ impl Dashboard {
             } else {
                 guest.name.clone()
             };
-            let usage = guest_list::ram(item)
-                .map(memory)
-                .unwrap_or_else(|| "—".into());
-            let cpu = guest_list::cpu(item).map_or("—".into(), |v| format!("{:.1}%", v * 100.));
+            let cores = item
+                .maxcpu
+                .filter(|v| *v > 0)
+                .map_or_else(|| "할당량 미확인".into(), |n| format!("할당 {n}코어"));
+            let usage = ram_caption(item);
             let mut info = format!("{kind} {id}   ·   {}", guest.node);
             if let Some(tags) = item.tags.as_deref().filter(|s| !s.is_empty()) {
                 info.push_str("   ·   ");
                 info.push_str(&tags.replace(';', " · "));
             }
-            let tip = format!("{name}   ·   {info}");
+            let tip = format!("{name}   ·   {info}   ·   {cores}   ·   메모리 {usage}");
             body = body.child(
                 row()
                     .id(("pve-item", id))
@@ -761,8 +823,8 @@ impl Dashboard {
                                 c.child(label(format!("잠금 · {lock}"), 11., ORANGE).truncate())
                             }),
                     )
-                    .child(metric("CPU", cpu))
-                    .child(metric("메모리", usage))
+                    .child(metric("CPU", guest_list::cpu(item), cores, CPU).w(px(88.)))
+                    .child(metric("메모리", guest_list::ram_ratio(item), usage, MEMORY).w(px(136.)))
                     .child(label(
                         if picking {
                             if selected {
