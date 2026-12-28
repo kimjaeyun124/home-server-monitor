@@ -257,3 +257,83 @@ impl History {
         body
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(status: &str) -> Task {
+        Task {
+            name: "demo.1".into(),
+            node: "lab".into(),
+            image: "test".into(),
+            status: status.into(),
+        }
+    }
+
+    #[test]
+    fn matches_the_state_word_only_and_distinguishes_stops_from_failure() {
+        for status in ["Failed 5 hours ago", " REJECTED ", "rejected"] {
+            assert!(Kind::Failed.matches(&task(status)));
+        }
+        for status in [
+            "",
+            "Shutdown 8 days ago",
+            "Complete",
+            "Orphaned",
+            "FailedOver",
+            "Unknown Failed",
+            "Pending",
+            "Starting",
+        ] {
+            assert!(Kind::Other.matches(&task(status)));
+        }
+        assert!(Kind::Running.matches(&task("Running 1 day ago")));
+    }
+
+    #[test]
+    fn navigates_after_filtering_without_reordering_or_losing_the_original_index() {
+        let tasks = (0..20)
+            .map(|i| {
+                if i % 3 == 0 {
+                    task("Failed")
+                } else {
+                    task("Running")
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut history = History {
+            expanded: Some(2),
+            ..History::default()
+        };
+        history.select(Kind::Failed, 0);
+        assert!(history.expanded.is_none());
+        let rows = |h: &History| h.rows(&tasks).map(|(i, _)| i).collect::<Vec<_>>();
+        assert_eq!(rows(&history), [0, 3, 6, 9, 12]);
+        history.select(Kind::Failed, 1);
+        assert_eq!(rows(&history), [15, 18]);
+        history.select(Kind::Other, 0);
+        assert!(rows(&history).is_empty());
+        history.select(Kind::All, 0);
+        assert_eq!(rows(&history), [0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn displays_only_complete_sha256_suffixes_as_image_identifiers() {
+        let digest = "ab12".repeat(16);
+        let full = format!("registry.example:5000/shop:v1@sha256:{digest}");
+        assert_eq!(
+            image_parts(&full),
+            ("registry.example:5000/shop:v1", Some("ab12ab12ab12"))
+        );
+        for sample in [
+            "shop:v2@sha256:aaaa",
+            "shop:v2",
+            &format!("shop@sha256:{}", "x".repeat(64)),
+            &format!("@sha256:{digest}"),
+            &format!("sha256:{digest}"),
+        ] {
+            assert_eq!(image_parts(sample), (sample, None));
+        }
+    }
+}
