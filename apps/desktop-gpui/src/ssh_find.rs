@@ -1,7 +1,10 @@
 //! 검색 입력은 PTY로 전송하지 않고 현재 패널의 스크롤 기록만 탐색한다.
 use super::super::console::ToolLabel;
 use super::*;
-use kerminal_terminal::{TerminalEngineError, TerminalSearchRequest, TerminalSearchResult};
+use kerminal_terminal::{
+    RenderSnapshot, TerminalEngineError, TerminalSearchRequest, TerminalSearchResult,
+    snapshot::TerminalSearchMatch,
+};
 
 #[derive(Clone, Copy, Default)]
 struct Options {
@@ -60,7 +63,47 @@ impl LogMark {
     }
 }
 
+// 본문 복사본을 보관하지 않고 사용자가 마지막으로 찾은 셀 위치만 그린다.
+struct LogMap {
+    epoch: u64,
+    origin: u64,
+    hits: std::sync::Arc<[TerminalSearchMatch]>,
+}
+
+impl LogMap {
+    fn positions(
+        &self,
+        frame: &RenderSnapshot,
+        new_output: bool,
+    ) -> impl Iterator<Item = (usize, Range<TerminalPoint>)> {
+        let delta = frame
+            .scroll_origin
+            .checked_sub(self.origin)
+            .and_then(|n| i64::try_from(n).ok());
+        self.hits.iter().enumerate().filter_map(move |(i, hit)| {
+            let mut range = hit.range.clone();
+            // 수신 후에는 덮어쓸 수 없는 당시 스크롤 기록만 따라간다. 재배치된 열은 추측하지 않는다.
+            if self.epoch != frame.grid_epoch || new_output && range.end.line >= 0 {
+                return None;
+            }
+            range.start.line = range.start.line.checked_sub(delta?)?;
+            range.end.line = range.end.line.checked_sub(delta?)?;
+            (range.start.line >= -(frame.history_size as i64)).then_some((i, range))
+        })
+    }
+}
+
+fn nearest_match(result: &TerminalSearchResult, line: i64) -> Option<usize> {
+    result
+        .matches
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, hit)| hit.range.start.line.abs_diff(line))
+        .map(|(i, _)| i)
+}
+
 pub(super) struct Find {
+    map: Option<LogMap>,
     mark: Option<LogMark>,
     pub field: Entity<Input>,
     query: String,
@@ -102,6 +145,16 @@ fn adjacent_log_match(
 }
 
 impl Find {
+    pub(super) fn log_positions(
+        &self,
+        frame: &RenderSnapshot,
+    ) -> impl Iterator<Item = (bool, Range<TerminalPoint>)> {
+        self.map
+            .iter()
+            .flat_map(move |map| map.positions(frame, self.new_output))
+            .map(|(i, range)| (self.index == Some(i), range))
+    }
+
     pub(super) fn received_log_output(&mut self) {
         // 수신 중에는 다시 검색하지 않는다. 0/0도 다음에 다시 확인할 수 있는 결과다.
         self.new_output = !self.count.is_empty();
@@ -110,6 +163,7 @@ impl Find {
     pub(super) fn reset_results(&mut self) {
         self.new_output = false;
         self.truncated = false;
+        self.map = None;
         self.query.clear();
         self.index = None;
         self.count.clear();
@@ -147,6 +201,7 @@ impl Pane {
             })
             .detach();
             self.find = Some(Find {
+                map: None,
                 mark: None,
                 field,
                 query: String::new(),
@@ -243,7 +298,24 @@ impl Pane {
         self.find_match(false, cx);
     }
 
+    pub(super) fn locate_log_match(&mut self, line: i64, cx: &mut Context<Self>) -> bool {
+        if !self.target.read_only()
+            || !self
+                .find
+                .as_ref()
+                .is_some_and(|find| !find.query.is_empty() && !find.field.read(cx).composing())
+        {
+            return false;
+        }
+        self.find_on_grid(false, Some(line), cx);
+        true
+    }
+
     pub(super) fn find_match(&mut self, previous: bool, cx: &mut Context<Self>) {
+        self.find_on_grid(previous, None, cx);
+    }
+
+    fn find_on_grid(&mut self, previous: bool, line: Option<i64>, cx: &mut Context<Self>) {
         let Some(find) = &mut self.find else { return };
         if find.field.read(cx).composing() {
             return;
@@ -252,6 +324,7 @@ impl Pane {
             Some(mark) => mark.pattern().to_owned(),
             None => find.field.read(cx).text.clone(),
         };
+        find.map = None;
         find.new_output = false;
         find.truncated = false;
         let current = find.index.take().filter(|_| query == find.query);
@@ -260,15 +333,10 @@ impl Pane {
         self.selection = None;
         self.anchor = None;
         let engine = self.engine.get_mut();
-        let continuing_log = current.is_some() && self.target.read_only();
-        let selected = if continuing_log {
-            engine
-                .render_snapshot(RenderSnapshotRequest::default())
-                .selection
-                .map(|s| s.start)
-        } else {
-            None
-        };
+        let frame = self
+            .target
+            .read_only()
+            .then(|| engine.render_snapshot(RenderSnapshotRequest::default()));
         engine.set_selection(None);
         cx.notify();
         if find.query.is_empty() {
@@ -289,11 +357,15 @@ impl Pane {
             find.count = "0/0".into();
             return;
         }
-        let index = match current {
-            None => total - 1,
-            Some(_) if continuing_log => adjacent_log_match(&result, selected, previous),
-            Some(index) if previous => (index + total - 1) % total,
-            Some(index) => (index + 1) % total,
+        let closest = line.and_then(|line| nearest_match(&result, line));
+        let index = match (closest, current, frame.as_ref()) {
+            (Some(i), _, _) => i,
+            (_, None, _) => total - 1,
+            (_, Some(_), Some(frame)) => {
+                adjacent_log_match(&result, frame.selection.map(|s| s.start), previous)
+            }
+            (_, Some(index), _) if previous => (index + total - 1) % total,
+            (_, Some(index), _) => (index + 1) % total,
         };
         find.index = Some(index);
         find.truncated = result.truncated;
@@ -303,7 +375,12 @@ impl Pane {
             total,
             if result.truncated { "+" } else { "" }
         );
-        let range = &result.matches[index].range;
+        let range = result.matches[index].range.clone();
+        find.map = frame.map(|frame| LogMap {
+            epoch: frame.grid_epoch,
+            origin: frame.scroll_origin,
+            hits: result.matches,
+        });
         let offset = (i64::from(engine.size().rows()) / 2 - range.start.line).max(0) as usize;
         engine.scroll_to_offset(offset);
         let mut end = range.end;
@@ -365,11 +442,11 @@ impl Pane {
             let bar = bar.gap(px(2.)).px(px(5.));
             let hits = if self.target.read_only() && !find.count.is_empty() {
                 let hint = if find.truncated {
-                    "일치 1만 개 초과 · 수집한 마지막 결과로  ⌥Enter"
+                    "1만 개 한도 · 마지막 결과 ⌥Enter · 구간 이동 ⌥ + 스크롤 막대 클릭"
                 } else if find.new_output {
-                    "새 출력 도착 · 최신 일치 항목 찾기  ⌥Enter"
+                    "새 출력 · 최신 일치 ⌥Enter · 구간 이동 ⌥ + 스크롤 막대 클릭"
                 } else {
-                    "최신 일치 항목 찾기  ⌥Enter"
+                    "최신 일치 ⌥Enter · 가까운 결과로 ⌥ + 스크롤 막대 클릭"
                 };
                 let (icon, color) = if find.truncated && !find.new_output {
                     ("↓", colors.warning)
@@ -726,5 +803,75 @@ mod tests {
                 .matches
                 .is_empty()
         );
+    }
+}
+
+#[cfg(test)]
+mod map_tests {
+    use super::*;
+
+    fn map(engine: &mut TerminalEngine, query: &str) -> LogMap {
+        let frame = engine.render_snapshot(Default::default());
+        let matches = Options::default().search(engine, query).unwrap();
+        LogMap {
+            epoch: frame.grid_epoch,
+            origin: frame.scroll_origin,
+            hits: matches.matches,
+        }
+    }
+
+    #[test]
+    fn a_tie_uses_the_earlier_row_then_the_first_match_in_that_row() {
+        let mut engine = new_engine(true);
+        engine.process_output("검색 검색\r\n다른 줄\r\n검색".as_bytes());
+        let hits = Options::default().search(&engine, "검색").unwrap();
+        assert_eq!(nearest_match(&hits, 1), Some(0));
+        assert_eq!(nearest_match(&hits, 2), Some(2));
+        assert_eq!(nearest_match(&hits, -1), Some(0));
+        let empty = Options::default().search(&engine, "없음").unwrap();
+        assert_eq!(nearest_match(&empty, 0), None);
+    }
+
+    #[test]
+    fn only_stable_lines_shift_as_output_arrives_and_the_history_rolls() {
+        let mut engine = new_engine(true);
+        engine.process_output(b"old hit\r\n");
+        engine.process_output(&b"next\r\n".repeat(40));
+        engine.process_output(b"new hit");
+        let matches = map(&mut engine, "hit");
+        let mut frame = engine.render_snapshot(Default::default());
+        let initial = matches.positions(&frame, false).collect::<Vec<_>>();
+        assert_eq!(initial.len(), 2);
+        engine.scroll_to_offset(10);
+        frame = engine.render_snapshot(Default::default());
+        assert_eq!(
+            matches.positions(&frame, false).collect::<Vec<_>>(),
+            initial
+        );
+        engine.process_output(b"\r\nmore\r\n");
+        frame = engine.render_snapshot(Default::default());
+        let later = matches.positions(&frame, true).collect::<Vec<_>>();
+        assert_eq!(later.len(), 1);
+        assert_eq!(later[0].1.start.line, initial[0].1.start.line - 2);
+        engine.process_output(&b"next\r\n".repeat(640));
+        frame = engine.render_snapshot(Default::default());
+        assert_eq!(matches.positions(&frame, true).count(), 0);
+    }
+
+    #[test]
+    fn reflow_or_history_reset_discard_old_columns() {
+        let mut engine = new_engine(true);
+        engine.process_output("abc 한글 한글".as_bytes());
+        let matches = map(&mut engine, "한글");
+        let frame = engine.render_snapshot(Default::default());
+        let mut hits = matches.positions(&frame, false);
+        let first = hits.next().unwrap().1;
+        assert_eq!((first.start.column, first.end.column), (4, 8));
+        assert_eq!(hits.next().unwrap().1.start.column, 9);
+        engine
+            .resize(TerminalSize::new(10, 12, 0, 0).unwrap())
+            .unwrap();
+        let next = engine.render_snapshot(Default::default());
+        assert!(matches.positions(&next, false).next().is_none());
     }
 }
