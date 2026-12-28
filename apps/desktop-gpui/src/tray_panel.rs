@@ -871,25 +871,57 @@ fn node_leaders(best: &Leaders<'_>, colors: Palette) -> Div {
 fn node_panel(m: &Monitor, colors: Palette) -> Div {
     let p = &m.pve;
     let (Some(metrics), Some(sample)) = (p.node.metrics(), p.node.latest.as_deref()) else {
-        let hint = if m.paused {
-            "갱신을 재개하면 본체를 다시 측정합니다."
-        } else if let Some(error) = p.error.or(p.node.error) {
-            error
-        } else if p.client.is_some() {
-            "본체 사용량을 조회하고 있습니다…"
+        let (title, hint) = if let Some(message) = p.inventory_notice(m.paused) {
+            message
+        } else if p.client.is_none() {
+            (
+                "Proxmox 연결 설정",
+                "설정에서 기본 서버 연결을 확인하세요.".into(),
+            )
+        } else if p.node.error.is_some() && p.updated.is_some() {
+            (
+                "본체 SSH 조회 실패",
+                format!("게스트 목록 정상  ·  {}", p.summary()),
+            )
+        } else if p.updated.is_none() {
+            (
+                "서버 목록 확인 중",
+                "목록을 받으면 본체를 측정합니다.".into(),
+            )
         } else {
-            "설정에서 Proxmox 서버를 연결하세요."
+            ("본체 사용량 확인 중", p.summary())
         };
-        return div()
+        let accent = if m.paused || p.error.is_some() || p.node.error.is_some() {
+            colors.orange
+        } else {
+            colors.blue
+        };
+        return row()
             .h(px(CONNECTION_ROW))
-            .flex()
-            .flex_col()
-            .justify_center()
-            .gap(px(5.))
-            .child(caption(hint, colors.text).truncate())
-            .when(p.updated.is_some() && p.error.is_none(), |v| {
-                v.child(caption(p.summary(), colors.muted))
-            });
+            .gap(px(9.))
+            .child(
+                row()
+                    .size(px(30.))
+                    .rounded(px(9.))
+                    .justify_center()
+                    .flex_shrink_0()
+                    .bg(rgb(accent).alpha(0.12))
+                    .child(icon("M4 3h16v7H4z M4 14h16v7H4z M8 6v1 M8 17v1", accent)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        caption(title, colors.text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(13.)),
+                    )
+                    .child(caption(hint, colors.muted)),
+            );
     };
     let best = leaders(&p.items, &sample.node);
     let all = format!("전체 노드   ·   {}", p.summary());
@@ -1076,19 +1108,21 @@ impl Render for TrayPanel {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             )
-            .child(
-                caption(
-                    if pve.is_some() {
-                        "Proxmox"
-                    } else if live.is_some() {
-                        "Ubuntu"
-                    } else {
-                        "데모"
-                    },
-                    colors.muted,
+            .when(pve.is_none_or(|p| p.client.is_some()), |v| {
+                v.child(
+                    caption(
+                        if pve.is_some() {
+                            "Proxmox"
+                        } else if live.is_some() {
+                            "Ubuntu"
+                        } else {
+                            "데모"
+                        },
+                        colors.muted,
+                    )
+                    .flex_shrink_0(),
                 )
-                .flex_shrink_0(),
-            );
+            });
         let refresh = if paused {
             tool("갱신 재개", Command::Pause, "M7 4v16l13-8z", true)
         } else if live.is_some_and(Live::can_reconnect) && cx.global::<Session>().ubuntu.is_some() {

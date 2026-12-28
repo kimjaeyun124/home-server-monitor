@@ -698,6 +698,7 @@ impl Dashboard {
         let keyboard = !picking && self.pve.search.read(cx).focus.is_focused(w);
         let reveal = self.pve.reveal_cursor.take();
         let (vm, lxc, running) = p.counts();
+        let previous = p.previous_inventory(m.paused);
         let query = self.pve.search.read(cx).text.trim();
         let list = &self.pve.list;
         let items = list.select(&p.items, query);
@@ -714,7 +715,17 @@ impl Dashboard {
                     .gap(px(10.))
                     .child(bold("가상 머신 및 컨테이너", 16.))
                     .child(label(
-                        if filtered {
+                        if p.updated.is_none() {
+                            if p.error.is_none() && !m.paused {
+                                "조회 중".into()
+                            } else {
+                                "조회 전".into()
+                            }
+                        } else if previous && filtered {
+                            format!("이전 기록  ·  {} / {}대", items.len(), p.items.len())
+                        } else if previous {
+                            format!("이전 기록  ·  {}대 중 {running}대 실행", p.items.len())
+                        } else if filtered {
                             format!("{}대 표시  /  전체 {}대", items.len(), p.items.len())
                         } else {
                             format!("{}대 중 {running}대 실행 중", p.items.len())
@@ -742,7 +753,7 @@ impl Dashboard {
                             _ => vm + lxc,
                         };
                         button(title, title, list.kind == kind)
-                            .child(label(count.to_string(), 11., MUTED))
+                            .when(p.updated.is_some(), |b| b.child(label(count.to_string(), 11., MUTED)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pve.list.kind = kind;
                                 this.pve.list.cursor = None;
@@ -840,7 +851,9 @@ impl Dashboard {
             let full = compare.is_some_and(|c| c.full() && !selected);
             let target = guest.clone();
             let running = guest.status == "running";
-            let color = if item.lock.is_some() {
+            let color = if previous {
+                MUTED
+            } else if item.lock.is_some() {
                 ORANGE
             } else if running {
                 GREEN
@@ -848,6 +861,8 @@ impl Dashboard {
                 MUTED
             };
             let state = match guest.status.as_str() {
+                "running" if previous => "조회 시 실행",
+                "stopped" if previous => "조회 시 정지",
                 "running" => "실행 중",
                 "stopped" => "정지",
                 other => other,
@@ -920,8 +935,24 @@ impl Dashboard {
                                 c.child(label(format!("잠금 · {lock}"), 11., ORANGE).truncate())
                             }),
                     )
-                    .child(metric("CPU", guest_list::cpu(item), cores, CPU).w(px(88.)))
-                    .child(metric("메모리", guest_list::ram_ratio(item), usage, MEMORY).w(px(136.)))
+                    .child(
+                        metric(
+                            "CPU",
+                            guest_list::cpu(item),
+                            cores,
+                            if previous { MUTED } else { CPU },
+                        )
+                        .w(px(88.)),
+                    )
+                    .child(
+                        metric(
+                            "메모리",
+                            guest_list::ram_ratio(item),
+                            usage,
+                            if previous { MUTED } else { MEMORY },
+                        )
+                        .w(px(136.)),
+                    )
                     .child(label(
                         if picking {
                             if selected {
@@ -1202,7 +1233,13 @@ impl Dashboard {
                                 } else {
                                     p.updated.as_ref()
                                 })
-                                .map_or(String::new(), |v| format!("{v} 갱신")),
+                                .map_or_else(String::new, |v| {
+                                    if p.previous_inventory(m.paused) {
+                                        format!("마지막 성공 {v}")
+                                    } else {
+                                        format!("{v} 갱신")
+                                    }
+                                }),
                                 12.,
                                 MUTED,
                             )
@@ -1243,7 +1280,45 @@ impl Dashboard {
                     .truncate(),
                 )
             }
-            if let Some(error) = p.error {
+            if let Some((title, detail)) = p.inventory_notice(m.paused) {
+                let mut warning = card()
+                    .p(px(14.))
+                    .gap(px(6.))
+                    .border_color(rgb(0xf3dab8))
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .flex_wrap()
+                            .child(icon(TIMER, ORANGE, 16.))
+                            .child(bold(title, 14.))
+                            .child(label(detail, 12., MUTED))
+                            .when(node && p.updated.is_some(), |r| {
+                                r.child(
+                                    button("pve-last-list", "이전 목록 보기", false)
+                                        .ml_auto()
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.guest_navigate(Page::Hosts, w, cx)
+                                        })),
+                                )
+                            })
+                            .when(
+                                !m.paused && !settings && (node || self.page == Page::Hosts),
+                                |r| {
+                                    r.child(
+                                        button("pve-check-settings", "연결 설정", true)
+                                            .when(!node || p.updated.is_none(), |b| b.ml_auto())
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.settings(cx)),
+                                            ),
+                                    )
+                                },
+                            ),
+                    );
+                if let Some(error) = p.error {
+                    warning = warning.child(label(error, 13., 0x954807));
+                }
+                body = body.child(warning);
+            } else if let Some(error) = p.error {
                 body = body.child(label(error, 13., ORANGE))
             }
             if let Some(note) = &p.notice {
@@ -1282,7 +1357,9 @@ impl Dashboard {
                     ),
                 );
             } else if node {
-                body = body.child(self.node_overview(m, cx));
+                if !m.paused && p.error.is_none() {
+                    body = body.child(self.node_overview(m, cx));
+                }
             } else if let Some(item) = current {
                 body = if self.page == Page::Terminal {
                     body.child(self.guest_access(m, item, cx))

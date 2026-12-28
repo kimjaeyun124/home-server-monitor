@@ -48,6 +48,34 @@ impl State {
             "미연결"
         }
     }
+    pub fn previous_inventory(&self, paused: bool) -> bool {
+        self.updated.is_some() && (paused || self.error.is_some())
+    }
+
+    // 목록에 오류가 나면 이전 항목은 남고 본체 수치는 지워진다. 수동 정지와 최초 실패도 구분한다.
+    pub fn inventory_notice(&self, paused: bool) -> Option<(&'static str, String)> {
+        self.client.as_ref()?;
+        if !paused && self.error.is_none() {
+            return None;
+        }
+        let title = match (paused, self.updated.is_some()) {
+            (true, true) => "목록 갱신 일시 정지",
+            (true, false) => "첫 조회 일시 정지",
+            (false, true) => "목록 갱신 실패",
+            (false, false) => "서버 목록 조회 실패",
+        };
+        let note = if paused {
+            "재개하면 다시 조회합니다."
+        } else {
+            "자동으로 다시 조회합니다."
+        };
+        let detail = match &self.updated {
+            Some(stamp) => format!("{stamp} 기준  ·  {note}"),
+            None => note.into(),
+        };
+        Some((title, detail))
+    }
+
     pub fn node_status(&self, paused: bool) -> &'static str {
         if paused || self.error.is_some() || self.updated.is_none() {
             self.status(paused)
