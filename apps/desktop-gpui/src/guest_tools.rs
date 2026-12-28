@@ -15,7 +15,7 @@ mod guest_docker_keys;
 mod guest_docker_list;
 #[path = "guest_volumes.rs"]
 mod guest_volumes;
-use guest_docker_list::{List, Order, Scope};
+use guest_docker_list::{List, Order, Scope, ratio_text};
 
 enum Reading {
     Containers(Docker),
@@ -304,7 +304,7 @@ impl Dashboard {
         panel
     }
 
-    fn guest_docker_filters(&self, count: usize, cx: &Context<Self>) -> Div {
+    fn guest_docker_filters(&self, count: usize, narrow: bool, cx: &Context<Self>) -> Div {
         let t = &self.guest_tools;
         let total = t.docker.items.len();
         let running = t.docker.items.iter().filter(|c| c.running()).count();
@@ -335,7 +335,7 @@ impl Dashboard {
                         12.,
                         INK,
                     ))
-                    .when(!filtering, |r| {
+                    .when(!filtering && (!narrow || !active), |r| {
                         r.child(row().gap(px(5.)).child(dot(GREEN)).child(label(
                             format!("실행 중 {running}개"),
                             12.,
@@ -368,14 +368,14 @@ impl Dashboard {
                             .into_iter()
                             .enumerate()
                             .map(|(i, (scope, title))| {
-                                button(("inside-scope", i), title, t.list.scope == scope).on_click(
-                                    cx.listener(move |this, _, _, cx| {
+                                button(("inside-scope", i), title, t.list.scope == scope)
+                                    .when(narrow, |b| b.px(px(8.)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         let t = &mut this.guest_tools;
                                         t.list.scope = scope;
                                         t.list_changed();
                                         cx.notify();
-                                    }),
-                                )
+                                    }))
                             }),
                     )
                     .child(
@@ -400,11 +400,12 @@ impl Dashboard {
 
     fn guest_docker_detail(
         &self,
-        c: &Container,
+        entry: &guest_docker_list::Row<'_>,
         route: &crate::ssh::guest::GuestRoute,
         cx: &Context<Self>,
     ) -> Div {
         let t = &self.guest_tools;
+        let c = entry.item;
         let id = c.identifier().to_string();
         let image = if c.image.is_empty() {
             "—"
@@ -435,6 +436,21 @@ impl Dashboard {
                 .when_some(c.project.clone(), |r, p| {
                     r.child(label(format!("Compose    {p}"), 12., MUTED))
                 });
+        if let Some((used, _)) = entry.memory
+            && (entry.limit.is_some() || t.list.order == Order::Limit)
+        {
+            let limit_text = entry.limit.map_or_else(
+                || format!("메모리  {used}  ·  한도 미확인"),
+                |limit| {
+                    format!(
+                        "메모리  {used} / {}  ·  한도 대비 {}",
+                        limit.label,
+                        ratio_text(limit.percent)
+                    )
+                },
+            );
+            detail = detail.child(label(limit_text, 12., INK));
+        }
         if let Some((item, action)) = &t.pending
             && item == c
         {
@@ -524,7 +540,7 @@ impl Dashboard {
         if matches!(t.view, View::Members(_)) {
             rows.retain(|entry| t.view.matches(entry.item));
         }
-        panel = panel.child(self.guest_docker_filters(rows.len(), cx));
+        panel = panel.child(self.guest_docker_filters(rows.len(), narrow, cx));
         if let View::Members(project) = &t.view {
             panel = panel.child(self.member_bar(project.as_deref(), cx));
         }
@@ -544,6 +560,14 @@ impl Dashboard {
         if t.view == View::Groups {
             return panel.child(self.docker_groups(&rows, cx));
         }
+        let by_limit = t.list.order == Order::Limit;
+        if by_limit {
+            panel = panel.child(label(
+                "Docker가 표시한 메모리 한도 기준입니다. 한도를 알 수 없으면 —로 표시합니다.",
+                12.,
+                MUTED,
+            ));
+        }
         let mut table = col();
         if !narrow {
             table = table.child(
@@ -556,7 +580,19 @@ impl Dashboard {
                     .child(label("컨테이너", 12., MUTED).flex_1())
                     .child(label("상태", 12., MUTED).w(px(80.)))
                     .child(label("CPU", 12., MUTED).w(px(70.)).text_right())
-                    .child(label("메모리", 12., MUTED).w(px(92.)).text_right())
+                    .child(
+                        label(
+                            if by_limit {
+                                "한도 대비"
+                            } else {
+                                "메모리"
+                            },
+                            12.,
+                            MUTED,
+                        )
+                        .w(px(92.))
+                        .text_right(),
+                    )
                     .child(label("작업", 12., MUTED).w(px(186.)).text_center()),
             );
         }
@@ -572,6 +608,12 @@ impl Dashboard {
             };
             let cpu = entry.cpu.map_or("—", |v| v.0);
             let memory = entry.memory.map_or("—", |v| v.0);
+            let ratio = entry.limit.map(|value| ratio_text(value.percent));
+            let display = if by_limit {
+                ratio.as_deref().unwrap_or("—")
+            } else {
+                memory
+            };
             let name = match &c.project {
                 Some(project) => format!("{project}  ·  {}", c.image),
                 None if c.image.is_empty() => format!("ID  {}", &id[..12]),
@@ -584,7 +626,22 @@ impl Dashboard {
                 .child(bold(c.name.clone(), 13.).truncate())
                 .child(label(name, 12., MUTED).truncate())
                 .when(narrow, |r| {
-                    r.child(label(format!("CPU  {cpu}     메모리  {memory}"), 12., INK).truncate())
+                    if by_limit {
+                        r.child(
+                            row()
+                                .flex_wrap()
+                                .gap(px(5.))
+                                .child(
+                                    label(format!("한도 대비  {display}"), 12., INK)
+                                        .flex_shrink_0(),
+                                )
+                                .child(label(format!("CPU  {cpu}"), 12., MUTED)),
+                        )
+                    } else {
+                        r.child(
+                            label(format!("CPU  {cpu}     메모리  {memory}"), 12., INK).truncate(),
+                        )
+                    }
                 });
             let mut actions = row().w(px(186.)).flex_shrink_0().justify_end().gap(px(5.));
             for (title, target) in [
@@ -690,10 +747,32 @@ impl Dashboard {
                             .truncate(),
                     )
                     .child(
-                        label(memory.to_owned(), 13., INK)
+                        col()
+                            .id(SharedString::from(format!("inside-mem-{id}")))
                             .w(px(92.))
-                            .text_right()
-                            .truncate(),
+                            .items_end()
+                            .gap(px(4.))
+                            .flex_shrink_0()
+                            .child(label(display.to_owned(), 13., INK).max_w_full().truncate())
+                            .when_some(entry.limit, |r, limit| {
+                                let hint = format!(
+                                    "메모리  {memory} / {}  ·  한도 대비 {}",
+                                    limit.label,
+                                    ratio_text(limit.percent)
+                                );
+                                r.tooltip(move |_, cx| {
+                                    cx.new(|_| console::ToolLabel(hint.clone().into())).into()
+                                })
+                                .child(
+                                    div().w_full().h(px(3.)).rounded_full().bg(rgb(LINE)).child(
+                                        div().h_full().rounded_full().bg(rgb(MEMORY)).w(
+                                            gpui::relative(
+                                                (limit.percent / 100.).clamp(0., 1.) as f32
+                                            ),
+                                        ),
+                                    ),
+                                )
+                            }),
                     )
                 })
                 .child(actions);
@@ -704,7 +783,7 @@ impl Dashboard {
                     .flex_shrink_0()
                     .child(line)
                     .when(expanded, |r| {
-                        r.child(self.guest_docker_detail(c, &route, cx))
+                        r.child(self.guest_docker_detail(&entry, &route, cx))
                     });
                 table = table.child(entry.when(reveal, |r| {
                     r.child(guest_docker_keys::reveal(t.scroll.clone()))

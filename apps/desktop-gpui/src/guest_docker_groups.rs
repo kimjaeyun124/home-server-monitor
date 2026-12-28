@@ -68,6 +68,8 @@ pub(super) struct Group<'a> {
     count: usize,
     cpu: Metric,
     memory: Metric,
+    highest: Option<f64>,
+    with_limit: usize,
 }
 
 impl Group<'_> {
@@ -75,6 +77,7 @@ impl Group<'_> {
         match order {
             Order::Cpu => self.cpu.value(),
             Order::Memory => self.memory.value(),
+            Order::Limit => self.highest,
             _ => None,
         }
     }
@@ -93,6 +96,11 @@ pub(super) fn summarize<'a>(rows: &[Row<'a>], order: Order) -> Vec<Group<'a>> {
             group.running += 1;
             group.cpu.add(entry.cpu);
             group.memory.add(entry.memory);
+            if let Some(limit) = entry.limit {
+                // 분모가 같은 호스트 메모리일 수 있어 한도를 더하지 않는다.
+                group.highest = Some(limit.percent.max(group.highest.unwrap_or(0.)));
+                group.with_limit += 1;
+            }
         }
     }
     let mut result: Vec<_> = groups.into_values().collect();
@@ -179,10 +187,15 @@ impl Dashboard {
 
     pub(super) fn docker_groups(&self, entries: &[Row<'_>], cx: &Context<Self>) -> Div {
         let groups = summarize(entries, self.guest_tools.list.order);
+        let by_limit = self.guest_tools.list.order == Order::Limit;
         let mut table = col()
             .child(
                 label(
-                    "검색 결과에서 실행 중인 컨테이너의 측정값만 합산합니다.",
+                    if by_limit {
+                        "그룹마다 메모리 한도 대비 사용률이 가장 높은 컨테이너를 기준으로 비교합니다."
+                    } else {
+                        "검색 결과에서 실행 중인 컨테이너의 측정값만 합산합니다."
+                    },
                     12.,
                     MUTED,
                 )
@@ -198,7 +211,7 @@ impl Dashboard {
                     .child(label(format!("그룹 {}개", groups.len()), 12., MUTED).flex_1())
                     .child(label("실행 / 전체", 12., MUTED).w(px(86.)).text_center())
                     .child(label("CPU 합계", 12., MUTED).w(px(108.)).text_right())
-                    .child(label("메모리 합계", 12., MUTED).w(px(108.)).text_right())
+                    .child(label(if by_limit {"한도 대비 최고"}else{"메모리 합계"}, 12., MUTED).w(px(108.)).text_right())
                     .child(div().w(px(20.))),
             );
         for group in groups {
@@ -257,7 +270,34 @@ impl Dashboard {
                             )),
                     )
                     .child(group.cpu.cell(group.running, cpu))
-                    .child(group.memory.cell(group.running, memory))
+                    .child(if by_limit {
+                        col()
+                            .w(px(108.))
+                            .items_end()
+                            .flex_shrink_0()
+                            .child(
+                                bold(
+                                    group
+                                        .highest
+                                        .map_or_else(|| "—".into(), guest_docker_list::ratio_text),
+                                    13.,
+                                )
+                                .max_w_full()
+                                .truncate(),
+                            )
+                            .when(
+                                group.with_limit > 0 && group.with_limit < group.running,
+                                |r| {
+                                    r.child(label(
+                                        format!("{}/{}개 측정", group.with_limit, group.running),
+                                        11.,
+                                        ORANGE,
+                                    ))
+                                },
+                            )
+                    } else {
+                        group.memory.cell(group.running, memory)
+                    })
                     .child(
                         label("›", 18., MUTED)
                             .flex_shrink_0()
@@ -301,6 +341,29 @@ mod tests {
             docker.items.push(c);
         }
         docker
+    }
+
+    #[test]
+    fn compares_the_highest_measured_member_instead_of_summing_shared_limits() {
+        let mut d = snapshot();
+        for (idx, value) in [
+            (0, "6MiB / 8MiB"),
+            (1, "1MiB / 8MiB"),
+            (2, "1MiB"),
+            (3, "1GiB / 1GiB"),
+            (4, "1GiB / 2GiB"),
+        ] {
+            d.usage.get_mut(d.items[idx].identifier()).unwrap().1 = value.into();
+        }
+        let rows = List::default().select(&d, "");
+        let groups = summarize(&rows, Order::Limit);
+        assert_eq!(groups[0].name, Some("shop"));
+        assert_eq!(groups[0].highest, Some(75.));
+        assert_eq!((groups[0].with_limit, groups[0].running), (2, 3));
+        assert_eq!(groups[1].highest, Some(50.));
+        assert_eq!(groups[2].highest, None);
+        let filtered = List::default().select(&d, "db");
+        assert_eq!(summarize(&filtered, Order::Limit)[0].highest, Some(12.5));
     }
 
     #[test]
