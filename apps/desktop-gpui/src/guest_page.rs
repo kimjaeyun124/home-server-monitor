@@ -93,6 +93,63 @@ fn disk_usage(item: &Item) -> Option<u64> {
         .filter(|_| item.guest.kind == "lxc" && item.guest.status == "running")
 }
 
+pub(super) fn root_line(item: &Item, previous: bool) -> Div {
+    let Some((used, limit)) = guest_list::root(item) else {
+        return label(
+            if item.guest.kind == "qemu" {
+                "VM 내부 사용량 미제공"
+            } else {
+                "루트 사용률 미확인"
+            },
+            11.,
+            MUTED,
+        )
+        .truncate();
+    };
+    let ratio = used as f64 / limit as f64;
+    let ink = if previous {
+        MUTED
+    } else if guest_list::displayed_percent(ratio) >= 85. {
+        ORANGE
+    } else {
+        GREEN
+    };
+    row()
+        .gap(px(5.))
+        .child(label(format!("루트 {}", percentage(ratio)), 11., ink).flex_shrink_0())
+        .child(
+            label(headroom(used, limit), 11., MUTED)
+                .truncate()
+                .min_w_0(),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .max_w(px(130.))
+                .flex_1()
+                .h(px(4.))
+                .rounded_full()
+                .bg(rgb(LINE))
+                .child(
+                    div()
+                        .w(relative(ratio.min(1.) as f32))
+                        .h_full()
+                        .rounded_full()
+                        .bg(rgb(ink)),
+                ),
+        )
+}
+
+pub(super) fn root_tip(item: &Item) -> Option<String> {
+    let (used, limit) = guest_list::root(item)?;
+    Some(format!(
+        "루트 {} / {}  ·  {}",
+        quantity(used),
+        quantity(limit),
+        headroom(used, limit)
+    ))
+}
+
 fn capacity(
     path: &str,
     title: &'static str,

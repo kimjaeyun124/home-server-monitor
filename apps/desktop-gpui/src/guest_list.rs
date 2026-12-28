@@ -35,9 +35,11 @@ pub(super) enum Order {
     Cpu,
     Memory,
     Ratio,
+    Root,
 }
 impl Order {
-    pub const OPTIONS: [(Self, &'static str); 4] = [
+    pub const OPTIONS: [(Self, &'static str); 5] = [
+        (Self::Root, "LXC 루트 ↓"),
         (Self::Id, "번호 ↑"),
         (Self::Cpu, "CPU ↓"),
         (Self::Memory, "메모리 사용량 ↓"),
@@ -58,6 +60,14 @@ pub(super) fn ram_ratio(i: &Item) -> Option<f64> {
     Some(ram(i)? as f64 / i.maxmem.filter(|v| *v > 0)? as f64)
 }
 
+// QEMU의 disk=0은 빈 디스크로 볼 수 없다. 루트 사용률 비교에는 LXC 상한도 필요하다.
+pub(super) fn root(item: &Item) -> Option<(u64, u64)> {
+    if item.guest.kind != "lxc" || item.guest.status != "running" {
+        return None;
+    }
+    item.disk.zip(item.maxdisk.filter(|&n| n > 0))
+}
+
 // 필터의 경계와 화면에 보이는 소수 첫째 자리가 서로 다르지 않게 한다.
 pub(super) fn displayed_percent(ratio: f64) -> f64 {
     (ratio * 1000.).round_ties_even() / 10.
@@ -69,6 +79,7 @@ pub(super) enum Resource {
     Cpu,
     Memory,
     Both,
+    Root,
 }
 
 #[derive(Clone, Copy)]
@@ -92,6 +103,9 @@ impl UsageFilter {
             Resource::Cpu => high_cpu,
             Resource::Memory => high_ram,
             Resource::Both => high_cpu && high_ram,
+            Resource::Root => root(item).is_some_and(|(used, total)| {
+                displayed_percent(used as f64 / total as f64) >= limit
+            }),
         }
     }
 }
@@ -185,6 +199,12 @@ impl GuestList {
         shown.sort_unstable_by(|a, b| {
             match self.order {
                 Order::Id => Ordering::Equal,
+                Order::Root => match (root(a), root(b)) {
+                    (Some((au, at)), Some((bu, bt))) => {
+                        (u128::from(bu) * u128::from(at)).cmp(&(u128::from(au) * u128::from(bt)))
+                    }
+                    (a, b) => b.is_some().cmp(&a.is_some()),
+                },
                 Order::Cpu => cpu(b).partial_cmp(&cpu(a)).unwrap_or(Ordering::Equal),
                 Order::Memory => ram(b).cmp(&ram(a)),
                 Order::Ratio => ram_ratio(b)
@@ -457,5 +477,54 @@ mod tests {
         list.order = Order::Memory;
         assert_eq!(ids(&list, &items, ""), [2, 4, 3, 1, 5]);
         assert!(items[0].guest == selected);
+    }
+
+    #[test]
+    fn ranks_only_running_lxc_roots_and_keeps_actual_zero_above_unknown() {
+        let mut items = inventory();
+        for item in &mut items {
+            item.disk = Some(90);
+            item.maxdisk = Some(100);
+        }
+        let list = GuestList {
+            order: Order::Root,
+            ..Default::default()
+        };
+        items[0].maxdisk = Some(0);
+        items[4].disk = Some(0);
+        assert_eq!(ids(&list, &items, ""), [5, 1, 2, 3, 4]);
+        items[0].maxdisk = Some(100);
+        items[4].disk = None;
+        assert_eq!(ids(&list, &items, ""), [4, 1, 2, 3, 5]);
+        items[0].maxdisk = Some(u64::MAX);
+        items[0].disk = Some(u64::MAX - 1);
+        items[4].maxdisk = Some(u64::MAX);
+        items[4].disk = Some(u64::MAX);
+        assert_eq!(ids(&list, &items, ""), [5, 4, 1, 2, 3]);
+        items[0].disk = Some(u64::MAX);
+        assert_eq!(ids(&list, &items, ""), [4, 5, 1, 2, 3]);
+    }
+
+    #[test]
+    fn root_threshold_uses_visible_precision_and_keeps_over_capacity_guests() {
+        let mut items = inventory();
+        for item in &mut items {
+            item.disk = Some(11_000);
+            item.maxdisk = Some(10_000);
+        }
+        let list = GuestList {
+            usage: Some(UsageFilter {
+                resource: Resource::Root,
+                percent: 80,
+            }),
+            ..Default::default()
+        };
+        items[0].disk = Some(7994);
+        assert_eq!(ids(&list, &items, ""), [5]);
+        items[0].disk = Some(7995);
+        assert_eq!(ids(&list, &items, ""), [4, 5]);
+        assert_eq!(ids(&list, &items, "tag:prod"), [4]);
+        items[0].maxdisk = None;
+        assert!(list.select(&items, "tag:prod").is_empty());
     }
 }

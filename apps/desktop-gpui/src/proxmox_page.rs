@@ -649,6 +649,7 @@ impl Dashboard {
             (Resource::Cpu, "CPU"),
             (Resource::Memory, "메모리"),
             (Resource::Both, "둘 다"),
+            (Resource::Root, "LXC 루트"),
         ];
         let thresholds = [
             (50, "50%"),
@@ -722,6 +723,8 @@ impl Dashboard {
         let query = self.pve.search.read(cx).text.trim();
         let list = &self.pve.list;
         let items = list.select(&p.items, query);
+        let root_filter = list.usage.is_some_and(|u| u.resource == Resource::Root);
+        let show_root = list.order == Order::Root || root_filter;
         let filtered = !query.is_empty()
             || !list.kind.is_empty()
             || list.state != StatusFilter::All
@@ -852,6 +855,10 @@ impl Dashboard {
                 "아직 목록을 받지 못했습니다."
             } else if list.usage.is_some() && list.state == StatusFilter::Stopped {
                 "정지한 게스트에는 사용률이 없습니다. 사용률 필터를 해제하거나 상태를 변경하세요."
+            } else if root_filter && list.kind == "qemu" {
+                "VM 내부 디스크 사용률은 제공되지 않습니다. 전체 또는 LXC를 선택하세요."
+            } else if root_filter {
+                "기준 이상인 LXC가 없습니다. 루트 사용량과 한도가 확인된 실행 중 LXC만 포함됩니다."
             } else if list.usage.is_some() {
                 "기준 이상인 게스트가 없습니다. 측정값이 있는 실행 중 게스트만 포함됩니다."
             } else if filtered {
@@ -906,7 +913,11 @@ impl Dashboard {
                 info.push_str("   ·   ");
                 info.push_str(&tags.replace(';', " · "));
             }
-            let tip = format!("{name}   ·   {info}   ·   {cores}   ·   메모리 {usage}");
+            let mut tip = format!("{name}   ·   {info}   ·   {cores}   ·   메모리 {usage}");
+            if show_root && let Some(root) = guest_page::root_tip(item) {
+                tip.push_str("   ·   ");
+                tip.push_str(&root);
+            }
             body = body.child(
                 row()
                     .id(("pve-item", id))
@@ -915,7 +926,7 @@ impl Dashboard {
                     })
                     .tooltip(move |_, cx| cx.new(|_| ToolLabel(tip.clone().into())).into())
                     .gap(px(11.))
-                    .h(px(62.))
+                    .h(px(if show_root { 78. } else { 62. }))
                     .px(px(10.))
                     .rounded(px(8.))
                     .when(!full, |r| r.cursor_pointer())
@@ -942,7 +953,10 @@ impl Dashboard {
                             .min_w_0()
                             .gap(px(3.))
                             .child(bold(name, 14.).truncate())
-                            .child(label(info, 12., MUTED).truncate()),
+                            .child(label(info, 12., MUTED).truncate())
+                            .when(show_root, |c| {
+                                c.child(guest_page::root_line(item, previous))
+                            }),
                     )
                     .child(
                         col()
