@@ -509,7 +509,7 @@ fn action(title: &'static str, command: Command) -> gpui::Stateful<Div> {
         .aria_label(title)
         .cursor_pointer()
         .on_click(move |_, window, cx| {
-            if matches!(command, Command::Pause) {
+            if matches!(command, Command::PauseFromMenu) {
                 run_command(command, cx);
             } else {
                 window.remove_window();
@@ -1124,7 +1124,7 @@ impl Render for TrayPanel {
                 )
             });
         let refresh = if paused {
-            tool("갱신 재개", Command::Pause, "M7 4v16l13-8z", true)
+            tool("갱신 재개", Command::PauseFromMenu, "M7 4v16l13-8z", true)
         } else if live.is_some_and(Live::can_reconnect) && cx.global::<Session>().ubuntu.is_some() {
             row()
                 .id("g10-retry")
@@ -1144,7 +1144,12 @@ impl Render for TrayPanel {
                     }
                 })
         } else {
-            tool("갱신 일시 정지", Command::Pause, "M8 5v14M16 5v14", false)
+            tool(
+                "갱신 일시 정지",
+                Command::PauseFromMenu,
+                "M8 5v14M16 5v14",
+                false,
+            )
         };
         let gear = concat!(
             "M9 4l1-2h4l1 2 2 1 2-.3 2 3.5-1.5 1.7v4.2l1.5 1.7-2 3.5-2-.3-2 1-1 2h-4l-1-2-2-1-2 .3",

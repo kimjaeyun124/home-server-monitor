@@ -1439,6 +1439,9 @@ impl Render for Dashboard {
                         .child(self.codex.clone()),
                 )
             })
+            .when_some(self.pve.pause_dialog(self.page, window, cx), |r, dialog| {
+                r.child(dialog)
+            })
     }
 }
 

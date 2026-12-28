@@ -111,6 +111,21 @@ fn run_command(command: Command, cx: &mut App) {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
             }
         }
+        Command::PauseFromMenu => {
+            // 메뉴 막대에서 누른 경우에도 대시보드에 남아 있는 게스트 작업을 먼저 확인한다.
+            if cx.global::<Session>().monitor.read(cx).pve.active
+                && let Some(handle) = dashboard_window(cx)
+            {
+                let _ = handle.update(cx, |this, window, cx| {
+                    if this.request_pve_pause(window, cx) {
+                        cx.activate(true);
+                        window.activate_window();
+                    }
+                });
+            } else {
+                run_command(Command::Pause, cx);
+            }
+        }
         Command::Pause => {
             let monitor = cx.global::<Session>().monitor.clone();
             monitor.update(cx, |model, cx| {

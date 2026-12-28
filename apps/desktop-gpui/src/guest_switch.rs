@@ -256,7 +256,7 @@ impl Dashboard {
         cx.notify();
     }
 
-    fn switch_warnings(&self, cx: &Context<Self>) -> Vec<SharedString> {
+    pub(super) fn switch_warnings(&self, cx: &Context<Self>) -> Vec<SharedString> {
         let ssh = self
             .ssh
             .as_ref()

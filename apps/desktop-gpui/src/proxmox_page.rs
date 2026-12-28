@@ -23,6 +23,8 @@ mod guest_facets;
 mod guest_jump;
 #[path = "guest_list.rs"]
 mod guest_list;
+#[path = "guest_pause.rs"]
+mod guest_pause;
 #[path = "guest_switch.rs"]
 mod guest_switch;
 use super::console::ToolLabel;
@@ -52,6 +54,7 @@ pub(super) struct Panel {
     compare: Option<guest_compare::Comparison>,
     selected: Option<Selection>,
     switch: Option<guest_switch::Review>,
+    pause: Option<guest_pause::Review>,
     vm_change: Option<guest_switch::VmChange>,
     pending: Option<(Arc<Client>, Guest, Power)>,
     forget: bool,
@@ -93,6 +96,7 @@ impl Panel {
             compare: None,
             selected: None,
             switch: None,
+            pause: None,
             vm_change: None,
             pending: None,
             forget: false,
@@ -119,6 +123,13 @@ impl Panel {
     // 끊긴 뒤 같은 ID와 상태가 돌아와도 이전 확인을 되살리지 않는다.
     pub fn check_pending(&mut self, m: &Monitor) {
         self.check_switch(m);
+        if self
+            .pause
+            .as_ref()
+            .is_some_and(|review| !review.current(self, m))
+        {
+            self.pause = None;
+        }
         if self.jump.as_ref().is_some_and(|jump| !jump.available(m)) {
             self.jump = None;
         }
@@ -155,6 +166,7 @@ impl Panel {
     pub fn dismiss(&mut self, cx: &mut gpui::App) {
         self.list.cursor = None;
         self.jump = None;
+        self.pause = None;
         self.dismiss_switch();
         self.vm_change = None;
         self.pending = None;
@@ -1263,7 +1275,13 @@ impl Dashboard {
                                     if m.paused { "재개" } else { "일시 정지" },
                                     false,
                                 )
-                                .on_click(|_, _, cx| run_command(Command::Pause, cx)),
+                                .on_click(cx.listener(
+                                    |this, event: &ClickEvent, w, cx| {
+                                        if event.click_count() == 1 {
+                                            this.request_pve_pause(w, cx);
+                                        }
+                                    },
+                                )),
                             )
                             .when(!m.paused, |r| {
                                 r.child(button("pve-refresh", "새로고침", false).on_click(
