@@ -417,6 +417,61 @@ mod tests {
         p
     }
 
+    fn demo_client() -> Arc<Client> {
+        Arc::new(
+            Client::new(&keychain::Profile::new(
+                "https://lab.invalid:8006",
+                "viewer@pve!sample",
+                "00000000-0000-0000-0000-000000000000",
+            ))
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn inventory_notice_tracks_failures_after_and_before_the_first_success() {
+        let mut p = State {
+            active: true,
+            ..Default::default()
+        };
+        p.error = Some("저장 정보 확인 실패");
+        assert!(p.inventory_notice(false).is_none());
+        p.client = Some(demo_client());
+        p.accept(Err("첫 조회 실패"));
+        assert!(!p.previous_inventory(false));
+        assert_eq!(p.inventory_notice(false).unwrap().0, "서버 목록 조회 실패");
+        p.accept(Ok(vec![]));
+        assert!(p.inventory_notice(false).is_none());
+        p.updated = Some("12:00:42".into());
+        p.accept(Err("통신 실패"));
+        let (title, hint) = p.inventory_notice(false).unwrap();
+        assert!(p.previous_inventory(false));
+        assert_eq!(title, "목록 갱신 실패");
+        assert!(hint.contains("12:00:42") && hint.contains("자동"));
+        assert!(!p.inventory_notice(true).unwrap().1.contains("자동"));
+        p.accept(Ok(vec![]));
+        assert!(p.inventory_notice(false).is_none());
+        assert!(!p.previous_inventory(false));
+        assert!(p.previous_inventory(true));
+        assert!(p.inventory_notice(true).unwrap().1.contains("재개"));
+    }
+
+    #[test]
+    fn node_failure_keeps_fresh_guest_readings_and_does_not_claim_api_outage() {
+        let mut p = connected();
+        p.client = Some(demo_client());
+        let task = p.begin_node().unwrap();
+        p.finish_node(&task, Err("조회 실패"));
+        assert_eq!(p.node_status(false), "SSH 조회 실패");
+        assert_eq!(p.status(false), "연결됨");
+        assert!(!p.previous_inventory(false));
+        assert!(p.inventory_notice(false).is_none());
+        let task = p.begin_node().unwrap();
+        p.finish_node(&task, Ok(sample(Some(66.3))));
+        assert_eq!(p.node_status(false), "연결됨");
+        assert!(p.inventory_notice(false).is_none());
+    }
+
     fn sample(temp: Option<f32>) -> node::Snapshot {
         serde_json::from_value(json!({
             "node":"pve", "uptime":120, "cores":4, "load":[1,2,1],
