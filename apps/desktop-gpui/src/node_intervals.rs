@@ -235,3 +235,74 @@ impl Analysis {
         Some(panel)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_use_display_precision_and_distinguish_last_streak_from_the_longest() {
+        let raw = [79.96, 80., 86., 79.91, 80., 79.94, 90., 95.];
+        let bands = Bands::new(&raw, 80);
+        assert_eq!((bands.total, bands.longest, bands.current), (6, 3, 2));
+        assert_eq!(bands.ranges(8).len(), 3);
+        for (&v, &hit) in raw.iter().zip(&bands.hits) {
+            assert_eq!(hit, format!("{v:.1}").parse::<f32>().unwrap() >= 80.);
+        }
+        let stopped = Bands::new(&raw[..6], 80);
+        assert_eq!((stopped.longest, stopped.current), (3, 0));
+    }
+
+    #[test]
+    fn ranges_use_full_half_cells_at_edges_and_align_recently_recovered_sensor() {
+        let isolated = Bands::new(&[95., 5., 100.], 90);
+        assert_eq!(isolated.ranges(3), [(0., 0.25), (0.75, 1.)]);
+        assert_eq!(isolated.ranges(5), [(0.375, 0.625), (0.875, 1.)]);
+        let active = Bands::new(&[80., 90., 100.], 80);
+        assert_eq!(active.ranges(3), [(0., 1.)]);
+        assert_eq!(active.ranges(5), [(0.375, 1.)]);
+        assert!(active.ranges(1).is_empty());
+        let low = Bands::new(&[0., 0., 0.], 80);
+        assert_eq!((low.total, low.current, low.longest), (0, 0, 0));
+        assert!(low.ranges(3).is_empty());
+    }
+
+    #[test]
+    fn averages_ignore_leading_gaps_for_either_sensor_and_keep_measured_zero() {
+        let focus = Bands::new(&[80., 50., 83.], 80);
+        let earlier = Data::recent(&VecDeque::from([99., 98., 6., 0., 10.]), 60);
+        let later = Data::recent(&VecDeque::from([0., 12.]), 60);
+        assert_eq!(
+            focus.averages(earlier.as_ref()),
+            [(Some(8.), 2), (Some(0.), 1)]
+        );
+        assert_eq!(
+            focus.averages(later.as_ref()),
+            [(Some(12.), 1), (Some(0.), 1)]
+        );
+        assert_eq!(focus.averages(None), [(None, 0), (None, 0)]);
+        let low = Bands::new(&[40., 50.], 80);
+        assert_eq!(low.averages(later.as_ref()), [(None, 0), (Some(6.), 2)]);
+    }
+
+    #[test]
+    fn analysis_uses_only_the_active_window_and_offers_no_result_without_a_sensor() {
+        let all = VecDeque::from([100., 95., 80., 10.]);
+        let last = Data::recent(&all, 2);
+        let mut analysis = Analysis::default();
+        assert!(analysis.bands(Signal::Temperature, last.as_ref()).is_none());
+        analysis.open = true;
+        assert!(analysis.bands(Signal::Temperature, None).is_none());
+        let band = analysis.bands(Signal::Temperature, last.as_ref()).unwrap();
+        assert_eq!((band.total, band.longest, band.current), (1, 1, 0));
+        analysis.levels[Signal::Temperature as usize] = 95;
+        assert_eq!(
+            analysis
+                .bands(Signal::Temperature, last.as_ref())
+                .unwrap()
+                .total,
+            0
+        );
+        assert_eq!(analysis.bands(Signal::Cpu, last.as_ref()).unwrap().total, 1);
+    }
+}
