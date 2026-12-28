@@ -150,6 +150,90 @@ class GuestDeploy(unittest.TestCase):
         self.assertEqual(len(rolled["history"]), 7)
         self.assertIn("완료", self.call(dict(op="log", name="web", target=first))["log"])
 
+    def test_first_launch_failure_leaves_history_but_no_active_release(self):
+        self.fail_up = True
+        failed = self.change("publish", spec=spec())
+        self.assertIsNone(failed["config"])
+        self.assertEqual(failed["runtime"], "missing")
+        event, = failed["history"]
+        self.assertEqual(event["status"], "실패")
+        self.assertEqual(self.actions, [("up", event["id"], False), ("down", event["id"], False)])
+        owner = self.g["read"](self.base / "owner.json")
+
+        retry = self.change("publish", spec=spec())
+        self.assertEqual(retry["runtime"], "running")
+        self.assertNotEqual(retry["config"]["release"], event["id"])
+        self.assertEqual(self.current()["owner"], owner)
+        self.assertIn(event, retry["history"])
+        log = self.call(dict(op="log", name="web", target=event["id"]))["log"]
+        self.assertIn("기동 확인 실패", log)
+
+    def test_watcher_recovers_on_next_commit_and_rollback_disarms_it(self):
+        first = self.change("publish", spec=spec("git") | {"auto": True})["config"]
+        self.sha = "c" * 40
+        tick = dict(op="tick", name="web")
+        self.fail_up = True
+        failed = self.call(tick)["projects"][0]
+        self.assertEqual(failed["config"], first)
+        self.assertEqual(failed["runtime"], "running")
+        attempt, = [e for e in failed["history"] if e["action"] == "자동 배포"]
+        self.assertEqual(attempt["status"], "실패")
+        self.assertIn(self.sha[:12], attempt["version"])
+        self.assertEqual(self.actions[-1], ("up", first["release"], False))
+        before = self.actions.copy()
+        self.assertEqual(self.call(tick), {})
+        self.assertEqual(self.actions, before)
+
+        self.sha = "d" * 40
+        fixed = self.call(tick)["projects"][0]
+        self.assertEqual(fixed["config"]["commit"], self.sha)
+        self.assertTrue(fixed["config"]["auto"])
+        self.assertIn(attempt, fixed["history"])
+        restored = self.change("rollback", target=first["release"])
+        self.assertEqual(restored["config"]["commit"], first["commit"])
+        self.assertFalse(restored["config"]["auto"])
+        self.assertIn("disable", self.actions[-1])
+        self.sha = "e" * 40
+        self.assertEqual(self.call(tick), {})
+        self.assertEqual(self.current()["release"], first["release"])
+
+    def test_failed_rollback_keeps_source_release_and_original_event_reusable(self):
+        first = self.change("publish", spec=spec())
+        event, = first["history"]
+        release = first["config"]["release"]
+        original_log = self.call(dict(op="log", name="web", target=release))
+        current = self.change("update")["config"]
+        self.fail_up = True
+        result = self.change("rollback", target=release)
+        self.assertEqual(result["runtime"], "running")
+        self.assertEqual(result["config"], current)
+        self.assertEqual(self.actions[-2:], [("up", release, False), ("up", current["release"], False)])
+        failure, = [e for e in result["history"] if e["action"] == "롤백"]
+        self.assertEqual(failure["status"], "실패")
+        self.assertNotEqual(failure["id"], release)
+        self.assertIn(event, result["history"])
+        self.assertEqual(self.call(dict(op="log", name="web", target=release)), original_log)
+        self.assertEqual(self.change("rollback", target=release)["config"]["release"], release)
+
+    def test_timer_activation_failure_reverts_replacement_and_cancels_schedule(self):
+        first = self.change("publish", spec=spec())["config"]
+
+        def reject_enable(args, *rest, **kw):
+            if args[:3] == ["systemctl", "--user", "enable"]:
+                raise self.failure("타이머 시작 실패")
+            return self.run_cmd(args, *rest, **kw)
+
+        with patch.dict(self.g, run=reject_enable):
+            failed = self.change("publish", spec=spec("git") | {"auto": True})
+        self.assertEqual(failed["runtime"], "running")
+        self.assertEqual(failed["config"], first)
+        event, = [e for e in failed["history"] if e["status"] == "실패"]
+        self.assertIn(("up", event["id"], False), self.actions)
+        self.assertEqual(self.actions[-2], ("up", first["release"], False))
+        self.assertEqual(self.actions[-1],
+                         ("systemctl", "--user", "disable", "--now", "hsp-guest-deploy-web.timer"))
+        self.assertEqual(self.call(dict(op="tick", name="web")), {})
+
     def test_missing_timer_blocks_before_service_replacement(self):
         self.change("publish", spec=spec())
         before = self.current()["generation"]
