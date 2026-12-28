@@ -3,6 +3,8 @@ use super::*;
 use crate::dashboard::console::ToolLabel;
 use time::OffsetDateTime;
 
+#[path = "project_filters.rs"]
+mod detail_filters;
 #[path = "project_routes.rs"]
 mod routes;
 
@@ -47,6 +49,7 @@ impl Scope {
 pub(super) struct Filter {
     scope: Scope,
     recent: bool,
+    details: detail_filters::Details,
 }
 
 impl Filter {
@@ -55,7 +58,7 @@ impl Filter {
         let mut rows: Vec<_> = all
             .iter()
             .filter(|p| {
-                if !self.scope.accepts(p, now) {
+                if !self.scope.accepts(p, now) || !self.details.matches(p) {
                     return false;
                 }
                 if query.is_empty() {
@@ -387,7 +390,11 @@ impl Dashboard {
         let searching = p.search.read(cx).focus.is_focused(w);
         let cursor = p.cursor.position(&rows);
         let reveal = p.cursor.reveal.take();
-        let modified = p.filter != Filter::default() || !query.is_empty();
+        let details = p.filter.details;
+        let modified = p.filter.scope != Scope::All
+            || p.filter.recent
+            || details.active()
+            || !query.is_empty();
         let mut controls = row().gap(px(5.)).flex_wrap();
         for (i, (scope, title)) in [
             (Scope::All, "전체"),
@@ -439,7 +446,7 @@ impl Dashboard {
                     })),
             );
         }
-        controls = controls.child(
+        controls = controls.child(details.toggle(cx)).child(
             row().gap(px(3.)).ml_auto().children(
                 [(false, "이름순"), (true, "최근순")]
                     .into_iter()
@@ -503,7 +510,10 @@ impl Dashboard {
                         label("⌘F", 11., MUTED).into_any_element()
                     })),
             )
-            .child(controls);
+            .child(controls)
+            .when(details.expanded || details.active(), |list| {
+                list.child(details.view(all, cx))
+            });
         if p.filter.scope == Scope::Routes {
             list = list.child(label(
                 "프로젝트 설정 기준  ·  서버 로컬 포트는 port:8080, 도메인은 domain:app.example.com으로 검색하세요.",
@@ -515,7 +525,9 @@ impl Dashboard {
         if rows.is_empty() {
             return list.child(
                 label(
-                    if query.trim().is_empty() && p.filter.scope == Scope::Attention {
+                    if details.active() {
+                        "선택한 조건에 맞는 프로젝트가 없습니다. 배포 방식이나 실행 상태를 해제해 보세요."
+                    } else if query.trim().is_empty() && p.filter.scope == Scope::Attention {
                         "현재 확인이 필요한 프로젝트가 없습니다."
                     } else if query.trim().is_empty() && p.filter.scope == Scope::Routes {
                         "직접 배포 설정에 도메인이나 서버 로컬 포트를 지정한 프로젝트가 없습니다."
@@ -537,7 +549,10 @@ impl Dashboard {
                 .config
                 .as_ref()
                 .filter(|_| matches!(p.filter.scope, Scope::Routes | Scope::Certificates));
-            let full_name = route.map_or_else(|| name.clone(), |s| routes::tooltip(&name, s));
+            let mut full_name = route.map_or_else(|| name.clone(), |s| routes::tooltip(&name, s));
+            if project.runtime == Some(Runtime::Partial) {
+                full_name.push_str("  ·  일부 실행 또는 상태 확인 필요");
+            }
             let source = || {
                 project.config.as_ref().map_or_else(
                     || "활성 버전 없음".to_owned(),
@@ -616,9 +631,9 @@ impl Dashboard {
                                         .when(Scope::Auto.accepts(project, now), |r| {
                                             r.child(label("자동", 11., CPU).flex_shrink_0())
                                         })
-                                        .when_some(project.runtime, |r, state| {
-                                            r.child(runtime_badge(state).flex_shrink_0())
-                                        }),
+                                        .child(
+                                            detail_filters::status(project.runtime).flex_shrink_0(),
+                                        ),
                                 )
                                 .child(if let Some(spec) = route {
                                     routes::destination(spec, now)
@@ -805,7 +820,7 @@ mod tests {
         let all = [p, item("store-backup", None, "", "성공")];
         let mut filter = Filter {
             scope: Scope::Auto,
-            recent: false,
+            ..Filter::default()
         };
         assert_eq!(
             filter
@@ -853,7 +868,7 @@ mod tests {
         all[3].config = None;
         let filter = Filter {
             scope: Scope::Routes,
-            recent: false,
+            ..Filter::default()
         };
         let names = |q: &str| {
             filter
@@ -908,8 +923,8 @@ mod tests {
         all[3].history.clear();
         let names = |recent| {
             Filter {
-                scope: Scope::All,
                 recent,
+                ..Filter::default()
             }
             .rows(&all, "", OffsetDateTime::UNIX_EPOCH)
             .into_iter()
