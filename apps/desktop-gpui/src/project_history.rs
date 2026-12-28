@@ -534,6 +534,70 @@ mod tests {
     }
 
     #[test]
+    fn latest_deploy_failure_keeps_server_order_and_ignores_power_changes() {
+        let mut rollback = record("rolled-back", "롤백", "성공", "19 02:00");
+        rollback.release = "older-release".into();
+        let all = [project(
+            "api",
+            vec![
+                record("started", "시작", "성공", "19 02:01"),
+                record("latest", "재배포", "실패", "19 02:00"),
+                record("control", "중지", "실패", "19 02:00"),
+                record("update", "업데이트", "실패", "19 02:00"),
+                rollback,
+                record("old", "배포", "실패", "19 01:59"),
+            ],
+        )];
+        let rows = Entry::select(&all, "API 실패", Scope::LatestFailed);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].event.id, "latest");
+        let failure = rows[0].failure.unwrap();
+        assert_eq!(failure.count, 2);
+        assert_eq!(failure.previous_success.unwrap().id, "rolled-back");
+        assert_eq!(Entry::select(&all, "", Scope::Failed).len(), 4);
+        assert!(Entry::select(&all, "업데이트", Scope::LatestFailed).is_empty());
+    }
+
+    #[test]
+    fn searching_for_an_old_failure_cannot_hide_a_new_success_or_an_active_build() {
+        for (action, status) in [("배포", "성공"), ("자동 배포", "진행 중"), ("롤백", "성공")]
+        {
+            let all = [project(
+                "site",
+                vec![
+                    record("new", action, status, "21 02:15"),
+                    record("old", "자동 배포", "실패", "21 02:00"),
+                ],
+            )];
+            assert!(Entry::select(&all, "02:00 실패", Scope::LatestFailed).is_empty());
+            assert_eq!(Entry::select(&all, "02:00 실패", Scope::Failed).len(), 1);
+        }
+    }
+
+    #[test]
+    fn unresolved_attempt_interrupts_streak_and_missing_success_is_not_inferred() {
+        let mut p = project(
+            "worker",
+            vec![
+                record("latest", "자동 배포", "실패", "21 12:00"),
+                record("wait", "배포", "진행 중", "21 11:30"),
+                record("older", "업데이트", "실패", "21 10:00"),
+            ],
+        );
+        let run = FailureRun::from_project(&p).unwrap();
+        assert_eq!(run.count, 1);
+        assert!(run.previous_success.is_none());
+        p.history.push(record("origin", "배포", "성공", "20 10:00"));
+        let run = FailureRun::from_project(&p).unwrap();
+        assert_eq!(run.count, 1);
+        assert_eq!(run.previous_success.unwrap().id, "origin");
+        p.history = vec![record("only", "시작", "실패", "21 12:00")];
+        assert!(FailureRun::from_project(&p).is_none());
+        p.history.clear();
+        assert!(FailureRun::from_project(&p).is_none());
+    }
+
+    #[test]
     fn labels_only_successful_release_origin_even_after_rollback_or_failed_update() {
         let mut rollback = record("back", "롤백", "성공", "22 00:00");
         rollback.release = "base".into();
