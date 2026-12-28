@@ -303,6 +303,30 @@ mod tests {
     }
 
     #[test]
+    fn memory_pressure_is_distinct_from_used_bytes_and_unknown_limits() {
+        let mut list = GuestList {
+            order: Order::Ratio,
+            ..Default::default()
+        };
+        let mut items = inventory();
+        for (i, max) in [250, 1000, 500, 100, 500].into_iter().enumerate() {
+            items[i].maxmem = Some(max);
+        }
+        assert_eq!(ids(&list, &items, ""), [4, 2, 3, 1, 5]);
+        assert_eq!(ram_ratio(&items[0]), Some(1.2));
+        assert_eq!(ram_ratio(&items[2]), Some(0.));
+        assert_eq!(ram_ratio(&items[3]), None);
+        assert_eq!(ram_ratio(&items[4]), None);
+        items[0].maxmem = Some(600);
+        assert_eq!(ids(&list, &items, "tag:prod"), [2, 4]);
+        items[0].maxmem = None;
+        items[1].maxmem = Some(0);
+        assert_eq!(ids(&list, &items, ""), [3, 1, 2, 4, 5]);
+        list.order = Order::Memory;
+        assert_eq!(ids(&list, &items, ""), [2, 4, 3, 1, 5]);
+    }
+
+    #[test]
     fn compares_only_current_measurements_and_keeps_guest_identity() {
         let mut list = GuestList {
             order: Order::Cpu,

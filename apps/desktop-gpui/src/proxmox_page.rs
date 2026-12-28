@@ -1375,6 +1375,26 @@ mod target_tests {
     }
 
     #[test]
+    fn memory_caption_distinguishes_nearly_full_from_full_and_stopped() {
+        let gib = 1u64 << 30;
+        let mut item: Item = serde_json::from_value(serde_json::json!({
+            "type":"lxc","node":"lab","vmid":117,"status":"running","mem":2*gib,"maxmem":2*gib
+        }))
+        .unwrap();
+        assert_eq!(ram_caption(&item), "2 GiB / 2 GiB");
+        item.mem = Some(2 * gib - 32 * 1024 * 1024);
+        assert_eq!(ram_caption(&item), "1.97 GiB / 2 GiB");
+        item.mem = Some(2 * gib - 1);
+        assert_eq!(ram_caption(&item), "2 GiB · <1 MiB 남음");
+        item.mem = Some(2 * gib + (1 << 20));
+        assert_eq!(ram_caption(&item), "2 GiB · 1 MiB 초과");
+        item.guest.status = "stopped".into();
+        assert_eq!(ram_caption(&item), "할당 2 GiB");
+        item.maxmem = None;
+        assert_eq!(ram_caption(&item), "측정값 없음");
+    }
+
+    #[test]
     fn target_preserves_type_id_node_and_host_even_if_no_guest_name_is_set() {
         let vm = sample("qemu", "  ");
         let host = "192.0.2.105";
