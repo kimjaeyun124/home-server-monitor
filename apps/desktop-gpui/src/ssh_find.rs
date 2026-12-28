@@ -360,6 +360,20 @@ mod tests {
     }
 
     #[test]
+    fn identical_literal_queries_respect_each_log_buffers_own_matches() {
+        let mut api = new_engine(true);
+        let mut worker = new_engine(true);
+        api.process_output("GET [주문.42] 접수\r\nGET [주문X42] 접수\r\n".as_bytes());
+        worker.process_output("[주문.42] 처리\r\n[주문.42] 완료\r\n".as_bytes());
+        let hits = |query: &str| {
+            [&api, &worker].map(|log| Options::default().search(log, query).unwrap().matches.len())
+        };
+        assert_eq!(hits("[주문.42]"), [1, 2]);
+        assert_eq!(hits("get"), [2, 0]);
+        assert_eq!(hits("예외"), [0, 0]);
+    }
+
+    #[test]
     fn invalid_patterns_do_not_reuse_hits_or_break_korean_text_search() {
         let mut engine = new_engine(false);
         engine.process_output("[작업 1] 완료\r\n[작업 2] 대기\r\n".as_bytes());

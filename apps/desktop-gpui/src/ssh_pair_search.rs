@@ -144,3 +144,24 @@ impl Workspace {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paired_search_leaves_terminal_and_individual_find_keys_alone() {
+        let matches = |key| pair_shortcut(&gpui::Keystroke::parse(key).unwrap());
+        assert!(matches("cmd-shift-f"));
+        for key in [
+            "cmd-f",
+            "ctrl-f",
+            "shift-f",
+            "cmd-shift-alt-f",
+            "cmd-ctrl-shift-f",
+            "cmd-shift-l",
+        ] {
+            assert!(!matches(key), "{key}");
+        }
+    }
+}
