@@ -36,12 +36,14 @@ pub(super) enum Order {
     Default,
     Cpu,
     Memory,
+    Limit,
     Name,
 }
 
 impl Order {
-    pub const OPTIONS: [(Self, &'static str); 4] = [
+    pub const OPTIONS: [(Self, &'static str); 5] = [
         (Self::Default, "기본"),
+        (Self::Limit, "한도 대비 ↓"),
         (Self::Cpu, "CPU ↓"),
         (Self::Memory, "메모리 ↓"),
         (Self::Name, "이름 ↑"),
@@ -77,10 +79,37 @@ fn bytes(s: &str) -> Option<f64> {
     size.is_finite().then_some(size)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Limit<'a> {
+    pub label: &'a str,
+    pub percent: f64,
+}
+
+impl<'a> Limit<'a> {
+    fn read(used: f64, limit: &'a str) -> Option<Self> {
+        let label = limit.trim();
+        let denominator = bytes(label)?;
+        if denominator == 0. {
+            return None;
+        }
+        let percent = used / denominator * 100.;
+        percent.is_finite().then_some(Self { label, percent })
+    }
+}
+
+pub(super) fn ratio_text(n: f64) -> String {
+    if n > 0. && n < 0.05 {
+        "<0.1%".into()
+    } else {
+        format!("{n:.1}%")
+    }
+}
+
 pub(super) struct Row<'a> {
     pub item: &'a Container,
     pub cpu: Option<(&'a str, f64)>,
     pub memory: Option<(&'a str, f64)>,
+    pub limit: Option<Limit<'a>>,
 }
 
 impl Row<'_> {
@@ -88,6 +117,7 @@ impl Row<'_> {
         match order {
             Order::Cpu => self.cpu,
             Order::Memory => self.memory,
+            Order::Limit => return self.limit.map(|v| v.percent),
             _ => None,
         }
         .map(|(_, value)| value)
@@ -135,8 +165,16 @@ impl List {
                 .filter(|_| item.running());
             let cpu = measured
                 .and_then(|(s, _)| Some((s.as_str(), nonnegative(s.trim().strip_suffix('%')?)?)));
-            let memory = measured.and_then(|(_, s)| Some((s.as_str(), bytes(s)?)));
-            rows.push(Row { item, cpu, memory });
+            let (used, total) =
+                measured.map_or(("", ""), |(_, s)| s.split_once('/').unwrap_or((s, "")));
+            let memory = bytes(used).map(|n| (used.trim(), n));
+            let limit = memory.and_then(|(_, n)| Limit::read(n, total));
+            rows.push(Row {
+                item,
+                cpu,
+                memory,
+                limit,
+            });
         }
         // 기본 목록에는 실행 중인 컨테이너가 먼저 온다. 미측정은 실제 0보다 뒤에 둔다.
         if self.order != Order::Default {

@@ -83,13 +83,8 @@ fn parse_docker(data: &[u8]) -> Result<Docker> {
             && line.len() < 220
             && !line.chars().any(char::is_control)
         {
-            usage.insert(
-                id.into(),
-                (
-                    cpu.to_owned(),
-                    mem.split('/').next().unwrap_or("").trim().into(),
-                ),
-            );
+            // MemUsage의 분모도 보존한다. 사용량과 한도는 같은 ID의 같은 표본이어야 한다.
+            usage.insert(id.into(), (cpu.to_owned(), mem.trim().to_owned()));
         }
     }
     Ok(Docker { items, usage })
