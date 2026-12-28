@@ -70,6 +70,35 @@ pub(super) struct Find {
     error: Option<&'static str>,
 }
 
+// 로그가 밀려나면 같은 순번에 다른 결과가 들어온다. 단축키를 누른 순간의
+// 강조 위치는 터미널이 출력과 함께 옮겨 둔 좌표이므로 같은 줄의 여러 결과도 구별한다.
+fn adjacent_log_match(
+    result: &TerminalSearchResult,
+    selected: Option<TerminalPoint>,
+    previous: bool,
+) -> usize {
+    let hits = &result.matches;
+    let last = hits.len() - 1;
+    let Some(start) = selected else {
+        return if previous { last } else { 0 };
+    };
+    let position = (start.line, start.column);
+    let next = hits.partition_point(|hit| {
+        let point = hit.range.start;
+        let key = (point.line, point.column);
+        if previous {
+            key < position
+        } else {
+            key <= position
+        }
+    });
+    if previous {
+        next.checked_sub(1).unwrap_or(last)
+    } else {
+        next % hits.len()
+    }
+}
+
 impl Find {
     pub(super) fn reset_results(&mut self) {
         self.query.clear();
@@ -208,6 +237,15 @@ impl Pane {
         self.selection = None;
         self.anchor = None;
         let engine = self.engine.get_mut();
+        let continuing_log = current.is_some() && self.target.read_only();
+        let selected = if continuing_log {
+            engine
+                .render_snapshot(RenderSnapshotRequest::default())
+                .selection
+                .map(|s| s.start)
+        } else {
+            None
+        };
         engine.set_selection(None);
         cx.notify();
         if find.query.is_empty() {
@@ -230,6 +268,7 @@ impl Pane {
         }
         let index = match current {
             None => total - 1,
+            Some(_) if continuing_log => adjacent_log_match(&result, selected, previous),
             Some(index) if previous => (index + total - 1) % total,
             Some(index) => (index + 1) % total,
         };
