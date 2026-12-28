@@ -316,3 +316,49 @@ impl Devices {
         list
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terms_can_match_different_parts_of_one_visible_device() {
+        let disk = ("mp2", "DataStore  ·  /srv/문서  ·  20G");
+        let flags = ["읽기 전용", "백업 제외"];
+        assert!(matches(
+            disk,
+            &flags,
+            "  문서   mp2 datastore 전용 제외 20g "
+        ));
+        assert!(!matches(disk, &flags, "문서 백업 허용"));
+        assert!(!matches(disk, &[], "백업 제외"));
+        assert!(matches(disk, &[], "  "));
+    }
+
+    #[test]
+    fn address_and_network_flags_stay_scoped_to_the_matching_adapter() {
+        let net = ("net1", "vmbr0  ·  VLAN 101  ·  2001:DB8::1/64");
+        assert!(matches(net, &["연결 해제"], "2001:db8 vlan 101 해제"));
+        assert!(!matches(net, &["연결 해제"], "net2 해제"));
+        assert!(!matches(net, &[], "vmbr0 102"));
+    }
+
+    #[test]
+    fn only_one_summary_stays_expanded_and_filter_changes_reset_the_page() {
+        let mut d = Devices {
+            scope: Scope::Networks,
+            page: 1,
+            ..Default::default()
+        };
+        d.toggle("net1");
+        d.toggle("net2");
+        assert_eq!(d.expanded.as_deref(), Some("net2"));
+        d.toggle("net2");
+        assert!(d.expanded.is_none());
+        d.toggle("net9");
+        d.first_page();
+        assert!(d.expanded.is_none());
+        assert_eq!(d.page, 0);
+        assert!(d.scope == Scope::Networks);
+    }
+}
