@@ -25,6 +25,7 @@ struct ReviewOrigin {
 pub(super) struct State {
     search: Entity<Input>,
     filter: project_list::Filter,
+    cursor: project_list::Cursor,
     timeline: Option<project_history::Timeline>,
     versions: project_versions::Versions,
     copied_endpoint: Option<&'static str>,
@@ -47,14 +48,17 @@ pub(super) struct State {
 impl State {
     pub(super) fn new(cx: &mut Context<Dashboard>) -> Self {
         let search = Input::new(cx, "이름, 소스, 브랜치, 도메인, port:8080", "", false);
-        cx.observe(&search, |this, _, cx| {
-            this.projects.scroll.set_offset(Default::default());
-            cx.notify();
+        cx.observe(&search, |this, field, cx| {
+            if this.projects.search == field {
+                this.projects.search_changed(cx);
+                cx.notify();
+            }
         })
         .detach();
         Self {
             search,
             filter: Default::default(),
+            cursor: Default::default(),
             timeline: None,
             versions: Default::default(),
             copied_endpoint: None,
@@ -514,7 +518,7 @@ impl Dashboard {
             return area.child(self.project_history(history, list, cx));
         }
         if let Some(list) = p.list.as_ref().filter(|v| !v.is_empty()) {
-            return area.child(self.project_list(list, cx));
+            return area.child(self.project_list(list, w, cx));
         }
         let prompt = match (p.list.is_none(), s.is_some()) {
             (true, false) => {
@@ -552,8 +556,8 @@ impl Dashboard {
                             },
                             false,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.projects.return_to_list();
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.projects.return_to_list(w, &this.focus, cx);
                             cx.notify();
                         })),
                     )

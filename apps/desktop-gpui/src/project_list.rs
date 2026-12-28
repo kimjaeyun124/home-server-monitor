@@ -94,7 +94,64 @@ impl Filter {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Cursor {
+    name: Option<String>,
+    reveal: std::cell::Cell<bool>,
+}
+
+impl Cursor {
+    // 같은 위치에 다른 이름이 오거나 같은 이름이 여럿이면 자동으로 열지 않는다.
+    fn position(&self, rows: &[&Project]) -> Option<usize> {
+        let key = self.name.as_ref()?;
+        let mut matches = rows.iter().enumerate().filter(|(_, p)| &p.name == key);
+        let (index, _) = matches.next()?;
+        matches.next().is_none().then_some(index)
+    }
+
+    fn step(&mut self, rows: &[&Project], up: bool) {
+        let Some(last) = rows.len().checked_sub(1) else {
+            *self = Self::default();
+            return;
+        };
+        let index = match (self.position(rows), up) {
+            (Some(i), true) => i.saturating_sub(1),
+            (Some(i), false) => (i + 1).min(last),
+            (None, true) => last,
+            (None, false) => 0,
+        };
+        self.name = Some(rows[index].name.clone());
+        self.reveal.set(true);
+    }
+
+    fn search(&mut self, rows: &[&Project], text: &str) {
+        *self = Self::default();
+        if !text.trim().is_empty()
+            && let [only] = rows
+        {
+            self.name = Some(only.name.clone());
+        }
+    }
+}
+
 impl State {
+    pub(super) fn search_changed(&mut self, cx: &gpui::App) {
+        self.scroll.set_offset(Default::default());
+        let field = self.search.read(cx);
+        let Some(list) = self
+            .list
+            .as_deref()
+            .filter(|_| !field.composing() && !field.text.trim().is_empty())
+        else {
+            self.cursor = Cursor::default();
+            return;
+        };
+        let rows = self
+            .filter
+            .rows(list, &field.text, OffsetDateTime::now_utc());
+        self.cursor.search(&rows, &field.text);
+    }
+
     pub(super) fn select_row(&mut self, name: String) {
         self.versions = Default::default();
         self.list_offset = self.scroll.offset();
@@ -102,10 +159,22 @@ impl State {
         self.selected = Some(name);
     }
 
-    pub(super) fn return_to_list(&mut self) {
+    pub(super) fn return_to_list(
+        &mut self,
+        w: &mut Window,
+        root: &FocusHandle,
+        cx: &mut Context<Dashboard>,
+    ) {
+        let resume =
+            self.timeline.is_none() && self.selected.is_some() && self.cursor.name == self.selected;
         self.selected = None;
         self.reset_info();
         self.scroll.set_offset(self.list_offset);
+        if resume {
+            w.focus(&self.search.read(cx).focus.clone(), cx);
+        } else {
+            w.focus(root, cx);
+        }
     }
 
     fn clear_filter(&mut self, cx: &mut Context<Dashboard>) {
@@ -259,8 +328,7 @@ impl Dashboard {
         }
         if p.selected.is_some() {
             if key.key == "escape" && !m.platform && !e.is_held {
-                p.return_to_list();
-                w.focus(&self.focus, cx);
+                p.return_to_list(w, &self.focus, cx);
                 cx.notify();
                 return true;
             }
@@ -275,29 +343,32 @@ impl Dashboard {
         let field = p.search.read(cx);
         match (m.platform, key.key.as_str()) {
             (true, "f") => {
-                p.scroll.set_offset(Default::default());
-                w.focus(&field.focus.clone(), cx);
+                let focus = field.focus.clone();
+                p.search_changed(cx);
+                w.focus(&focus, cx);
             }
             (false, "escape") if field.focus.is_focused(w) => {
                 if field.composing() || e.is_held {
                     return true;
                 }
                 if field.text.is_empty() {
+                    p.cursor = Cursor::default();
                     w.focus(&self.focus, cx);
                 } else {
                     p.search.update(cx, |f, cx| f.set(String::new(), cx));
                 }
             }
-            (false, "enter") if field.focus.is_focused(w) => {
-                if !field.composing()
-                    && !e.is_held
-                    && !field.text.trim().is_empty()
-                    && let [project] = p
-                        .filter
-                        .rows(list, &field.text, OffsetDateTime::now_utc())
-                        .as_slice()
+            (false, "up" | "down" | "enter") if field.focus.is_focused(w) && !field.composing() => {
+                let rows = p.filter.rows(list, &field.text, OffsetDateTime::now_utc());
+                if key.key != "enter" {
+                    p.cursor.step(&rows, key.key == "up");
+                    if p.cursor.position(&rows) == Some(0) {
+                        p.scroll.set_offset(Default::default());
+                    }
+                } else if !e.is_held
+                    && let Some(i) = p.cursor.position(&rows)
                 {
-                    p.select_row(project.name.clone());
+                    p.select_row(rows[i].name.clone());
                     w.focus(&self.focus, cx);
                 }
             }
@@ -307,12 +378,15 @@ impl Dashboard {
         true
     }
 
-    pub(super) fn project_list(&self, all: &[Project], cx: &Context<Self>) -> Div {
+    pub(super) fn project_list(&self, all: &[Project], w: &Window, cx: &Context<Self>) -> Div {
         let p = &self.projects;
         let query = &p.search.read(cx).text;
         // 30일과 만료 경계에 걸쳐도 개수와 행은 같은 시각 기준으로 표시한다.
         let now = OffsetDateTime::now_utc();
         let rows = p.filter.rows(all, query, now);
+        let searching = p.search.read(cx).focus.is_focused(w);
+        let cursor = p.cursor.position(&rows);
+        let reveal = p.cursor.reveal.take();
         let modified = p.filter != Filter::default() || !query.is_empty();
         let mut controls = row().gap(px(5.)).flex_wrap();
         for (i, (scope, title)) in [
@@ -360,7 +434,7 @@ impl Dashboard {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.projects.filter.scope = scope;
-                        this.projects.scroll.set_offset(Default::default());
+                        this.projects.search_changed(cx);
                         cx.notify();
                     })),
             );
@@ -377,6 +451,7 @@ impl Dashboard {
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.projects.filter.recent = recent;
+                            this.projects.cursor.reveal.set(true);
                             cx.notify();
                         }))
                     }),
@@ -398,6 +473,16 @@ impl Dashboard {
                         12.,
                         MUTED,
                     ))
+                    .when(searching && !rows.is_empty(), |r| {
+                        r.child(label(
+                            cursor.map_or_else(
+                                || "↑↓ 선택".into(),
+                                |i| format!("{} / {}  ↵", i + 1, rows.len()),
+                            ),
+                            11.,
+                            CPU,
+                        ))
+                    })
                     .child(
                         div()
                             .ml_auto()
@@ -447,6 +532,7 @@ impl Dashboard {
         }
         for (i, project) in rows.into_iter().enumerate() {
             let name = project.name.clone();
+            let pointed = cursor == Some(i) && searching;
             let route = project
                 .config
                 .as_ref()
@@ -498,7 +584,22 @@ impl Dashboard {
                         .py(px(6.))
                         .rounded(px(8.))
                         .cursor_pointer()
-                        .hover(|v| v.bg(rgb(0xf5f8fd)))
+                        .when(!pointed, |v| v.hover(|r| r.bg(rgb(0xf5f8fd))))
+                        .when(pointed, |r| {
+                            r.bg(rgb(BLUE_BG)).relative().child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top(px(7.))
+                                    .bottom(px(7.))
+                                    .w(px(3.))
+                                    .rounded_full()
+                                    .bg(rgb(CPU)),
+                            )
+                        })
+                        .when(pointed && reveal, |r| {
+                            r.child(project_history::reveal_entry(p.scroll.clone()))
+                        })
                         .tooltip(move |_, cx| {
                             cx.new(|_| ToolLabel(full_name.clone().into())).into()
                         })
@@ -537,6 +638,7 @@ impl Dashboard {
                         .child(route.map_or_else(recent, routes::ports).flex_shrink_0())
                         .child(icon("m9 5 7 7-7 7", MUTED, 15.))
                         .on_click(cx.listener(move |this, _, w, cx| {
+                            this.projects.cursor = Cursor::default();
                             this.projects.select_row(name.clone());
                             w.focus(&this.focus, cx);
                             cx.notify();
