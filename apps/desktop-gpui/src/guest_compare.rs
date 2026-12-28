@@ -664,4 +664,67 @@ mod tests {
         assert_eq!(Metric::Used.value(&i).as_deref(), Some("0 MiB"));
         assert_eq!(Metric::Cpu.value(&i), None);
     }
+
+    #[test]
+    fn root_comparison_requires_two_measured_running_containers() {
+        let mut first = item(1);
+        first.maxdisk = Some(200);
+        first.disk = Some(180);
+        let mut other = item(2);
+        other.maxdisk = Some(100);
+        other.disk = Some(70);
+        assert_eq!(
+            Metric::Root.difference(&first, &other).as_deref(),
+            Some("+20.0%p")
+        );
+        assert_eq!(
+            Metric::Free.difference(&first, &other).as_deref(),
+            Some("−10 B")
+        );
+        for status in ["stopped", "paused"] {
+            other.guest.status = status.into();
+            for m in [Metric::Root, Metric::Free] {
+                assert!(m.value(&other).is_none());
+                assert!(m.difference(&first, &other).is_none());
+            }
+        }
+        other.guest.status = "running".into();
+        other.guest.kind = "qemu".into();
+        other.disk = Some(0);
+        for m in [Metric::Root, Metric::Free] {
+            assert!(m.value(&other).is_none());
+            assert!(m.difference(&other, &first).is_none());
+        }
+    }
+
+    #[test]
+    fn shows_full_and_overflowing_roots_without_unsigned_wrap_or_fake_headroom() {
+        let mut first = item(1);
+        first.maxdisk = Some(200);
+        first.disk = Some(200);
+        let mut other = first.clone();
+        other.disk = Some(0);
+        assert_eq!(Metric::Root.value(&other).as_deref(), Some("0.0%"));
+        assert_eq!(Metric::Free.value(&first).as_deref(), Some("여유 없음"));
+        assert_eq!(
+            Metric::Free.difference(&other, &first).as_deref(),
+            Some("+200 B")
+        );
+        first.disk = Some(203);
+        assert_eq!(Metric::Free.value(&first).as_deref(), Some("3 B 초과"));
+        assert!(Metric::Free.difference(&other, &first).is_none());
+        assert_eq!(Metric::Root.value(&first).as_deref(), Some("101.5%"));
+        first.maxdisk = Some(u64::MAX);
+        first.disk = Some(u64::MAX);
+        other.maxdisk = Some(u64::MAX);
+        other.disk = Some(u64::MAX - 1);
+        assert_eq!(
+            Metric::Root.difference(&first, &other).as_deref(),
+            Some("+0.1%p 미만")
+        );
+        assert_eq!(
+            Metric::Free.difference(&first, &other).as_deref(),
+            Some("−1 B")
+        );
+    }
 }
