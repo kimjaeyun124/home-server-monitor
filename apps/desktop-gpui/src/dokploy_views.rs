@@ -341,8 +341,10 @@ impl Dashboard {
                         )))
                         .child(
                             control("dk-confirm", "실행 확인", true).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    if let Some(req) = this.dokploy.data.confirmed() {
+                                |this, event: &ClickEvent, _, cx| {
+                                    if event.click_count() == 1
+                                        && let Some(req) = this.dokploy.data.confirmed()
+                                    {
                                         this.request_dokploy(req, cx);
                                     }
                                 },

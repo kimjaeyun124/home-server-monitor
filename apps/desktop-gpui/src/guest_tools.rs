@@ -220,8 +220,8 @@ impl Dashboard {
         .detach();
     }
 
-    fn confirm_guest_control(&mut self, cx: &mut Context<Self>) {
-        let Some((container, action)) = self.guest_tools.pending.take() else {
+    fn confirm_guest_control(&mut self, event: &ClickEvent, cx: &mut Context<Self>) {
+        let Some((container, action)) = take_confirmed(&mut self.guest_tools.pending, event) else {
             return;
         };
         if self.page != Page::Docker
@@ -464,7 +464,9 @@ impl Dashboard {
                                 }),
                             ))
                             .child(button("confirm-guest-docker", "실행 확인", true).on_click(
-                                cx.listener(|this, _, _, cx| this.confirm_guest_control(cx)),
+                                cx.listener(|this, event, _, cx| {
+                                    this.confirm_guest_control(event, cx)
+                                }),
                             )),
                     ),
             );
