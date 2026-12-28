@@ -197,3 +197,100 @@ impl Panel {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh::inventory::Service;
+
+    fn container(i: usize) -> Container {
+        Container {
+            id: format!("{i:064x}"),
+            name: format!("worker-{i}"),
+            image: "test/web:latest".into(),
+            state: if i == 4 { "exited" } else { "running" }.into(),
+            created: String::new(),
+        }
+    }
+
+    fn mixed() -> Catalog {
+        let mut catalog = Catalog::default();
+        catalog
+            .compose
+            .insert("site".into(), (1..=15).map(container).collect());
+        for (name, id, replicas) in [
+            ("worker-4", "123456789abc", "1/1"),
+            ("api", "123456789abd", "1/2"),
+        ] {
+            catalog.services.push(Service {
+                id: id.into(),
+                name: name.into(),
+                image: "test/api:latest".into(),
+                replicas: replicas.into(),
+            });
+        }
+        catalog.local.push(container(16));
+        catalog
+    }
+
+    #[test]
+    fn navigation_crosses_pages_in_render_order_and_stops_at_the_ends() {
+        let catalog = mixed();
+        let mut f = Filter::default();
+        let mut pick = Selection::default();
+        pick.step(&mut f, &catalog, "", false);
+        assert!(pick.opened(&container(1).id));
+        pick.step(&mut f, &catalog, "", true);
+        assert!(pick.opened(&container(1).id));
+        assert!(pick.close());
+        pick.step(&mut f, &catalog, "", true);
+        assert!(pick.opened("123456789abc"));
+        pick.step(&mut f, &catalog, "", false);
+        assert_eq!(f.page, 1);
+        assert!(pick.opened("123456789abd"));
+        for _ in 0..2 {
+            pick.step(&mut f, &catalog, "", false);
+            assert!(pick.opened(&container(16).id));
+        }
+        for _ in 0..2 {
+            pick.step(&mut f, &catalog, "", true);
+        }
+        assert_eq!(f.page, 0);
+        assert!(pick.opened("123456789abc"));
+    }
+
+    #[test]
+    fn selection_uses_ids_even_when_names_match_and_drops_copy_feedback() {
+        let catalog = mixed();
+        let mut f = Filter::default();
+        let mut pick = Selection::default();
+        pick.step(&mut f, &catalog, "worker-4", false);
+        assert!(pick.opened(&container(4).id));
+        pick.copied = Some("runtime-copy-id");
+        pick.step(&mut f, &catalog, "worker-4", false);
+        assert!(pick.opened("123456789abc"));
+        assert!(pick.copied.is_none());
+        pick.step(&mut f, &catalog, "no-such-thing", false);
+        assert!(pick.id.is_none());
+        assert!(!pick.reveal.get());
+    }
+
+    #[test]
+    fn steps_only_between_filtered_items_and_stays_in_a_linked_group() {
+        let catalog = mixed();
+        let mut f = Filter {
+            attention: true,
+            ..Default::default()
+        };
+        let mut pick = Selection::default();
+        pick.step(&mut f, &catalog, "", false);
+        assert!(pick.opened(&container(4).id));
+        pick.step(&mut f, &catalog, "", false);
+        assert!(pick.opened("123456789abd"));
+        f.group = Some("site".into());
+        f.scope = Scope::Compose;
+        pick.close();
+        pick.step(&mut f, &catalog, "", true);
+        assert!(pick.opened(&container(4).id));
+    }
+}
