@@ -513,6 +513,73 @@ mod tests {
     }
 
     #[test]
+    fn groups_follow_latest_actions_even_with_duplicate_versions_and_times() {
+        let mut p = project();
+        p.history[4].version = "v1".into();
+        let groups = releases(&p);
+        let summaries = groups
+            .iter()
+            .map(|g| (g.id, g.latest.id.as_str(), g.count, g.failed))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            summaries,
+            [("e6", "e6", 1, 1), ("e1", "e5", 3, 1), ("e2", "e3", 2, 0)]
+        );
+        assert_eq!(groups[0].caption(), "원본 실패");
+        assert_eq!(groups[1].caption(), "v1");
+        assert_eq!(groups[2].caption(), "v1");
+        let mut picker = Versions {
+            scope: Scope::ByRelease,
+            ..Default::default()
+        };
+        assert!(p.history.iter().all(|e| !picker.show(&p, e)));
+        picker.selected = Some("e2".into());
+        assert_eq!(
+            p.history
+                .iter()
+                .filter(|e| picker.show(&p, e))
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>(),
+            ["e3", "e2"]
+        );
+    }
+
+    #[test]
+    fn missing_references_are_not_combined_or_treated_as_success() {
+        let mut p = project();
+        p.history.pop();
+        p.history[0].release.clear();
+        p.history[3].release = "   ".into();
+        p.config = None;
+        let groups = releases(&p);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].caption(), "원본 미확인");
+        assert_eq!(groups[0].count, 2);
+        assert!(
+            rollback_activity(&p, "e9", Zone::Utc)
+                .0
+                .contains("없습니다")
+        );
+        assert!(rollback_activity(&p, "", Zone::Utc).1.is_none());
+    }
+
+    #[test]
+    fn rollback_summary_uses_failures_only_for_the_selected_release() {
+        let mut p = project();
+        p.history[1].time = "2026-12-31 15:03 UTC".into();
+        p.history[2].status = "실패".into();
+        p.history[3].status = "진행 중".into();
+        let (summary, failure) = rollback_activity(&p, "e1", Zone::Kst);
+        assert!(summary.contains("작업 3건"));
+        let warning = failure.unwrap();
+        assert!(warning.contains("실패 기록 2건"));
+        assert!(warning.contains("중지  ·  2027-01-01 00:03 KST"));
+        let (other, failure) = rollback_activity(&p, "e2", Zone::Kst);
+        assert!(other.contains("재배포 진행 중"));
+        assert!(failure.is_none());
+    }
+
+    #[test]
     fn malformed_success_with_empty_target_cannot_be_an_original() {
         let mut p = project();
         let e = &mut p.history[4];
