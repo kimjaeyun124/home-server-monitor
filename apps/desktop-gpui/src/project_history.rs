@@ -4,6 +4,8 @@ use crate::dashboard::console::ToolLabel;
 use crate::deploy_client::Event;
 
 const PER_PAGE: usize = 15;
+const FAILURE_FG: u32 = 0x954807;
+const FAILURE_BG: u32 = 0xfff6ec;
 
 #[derive(Clone, Copy, PartialEq, Default)]
 enum Scope {
@@ -53,6 +55,26 @@ impl<'a> FailureRun<'a> {
             previous_success,
         })
     }
+}
+
+// 오른쪽 마지막 작업과 결과가 중복되지 않을 때만 별도 배포 경고를 붙인다.
+pub(super) fn failure_before_latest_action(project: &Project) -> Option<&Event> {
+    if deployment(project.history.first()?) {
+        return None;
+    }
+    Some(FailureRun::from_project(project)?.latest)
+}
+
+pub(super) fn failure_badge(project: &Project) -> Option<Div> {
+    let event = failure_before_latest_action(project)?;
+    Some(
+        label(format!("최근 {} 실패", event.action), 11., FAILURE_FG)
+            .bg(rgb(FAILURE_BG))
+            .px(px(6.))
+            .rounded(px(4.))
+            .flex_shrink_0()
+            .font_weight(FontWeight::MEDIUM),
+    )
 }
 
 struct Entry<'a> {
@@ -295,6 +317,72 @@ impl Dashboard {
         }
         cx.notify();
         true
+    }
+
+    pub(super) fn project_failure_notice(
+        &self,
+        project: &Project,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let failure = FailureRun::from_project(project)?;
+        let last = failure.latest;
+        let caption = if failure.count == 1 {
+            format!("최근 {} 실패", last.action)
+        } else {
+            format!(
+                "최근 {} 실패  ·  {}회 연속 실패",
+                last.action, failure.count
+            )
+        };
+        let log = |id: &'static str, title: &'static str, event: &Event| {
+            self.project_button(
+                id,
+                title,
+                Request::Log {
+                    name: project.name.clone(),
+                    target: event.id.clone(),
+                },
+                cx,
+            )
+            .flex_shrink_0()
+        };
+        let details = format!("{}  ·  {}", last.time, last.version);
+        Some(
+            row()
+                .gap(px(8.))
+                .p(px(11.))
+                .rounded(px(9.))
+                .bg(rgb(FAILURE_BG))
+                .flex_wrap()
+                .child(
+                    col()
+                        .gap(px(4.))
+                        .flex_1()
+                        .min_w(px(195.))
+                        .child(label(caption, 13., FAILURE_FG).font_weight(FontWeight::SEMIBOLD))
+                        .child(
+                            label(details.clone(), 12., MUTED)
+                                .truncate()
+                                .id("failed-release-detail")
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| ToolLabel(details.clone().into())).into()
+                                }),
+                        ),
+                )
+                .child(
+                    row()
+                        .gap(px(6.))
+                        .ml_auto()
+                        .flex_shrink_0()
+                        .when_some(
+                            failure.previous_success.filter(|e| !e.id.is_empty()),
+                            |r, e| r.child(log("failed-release-previous", "직전 성공 로그", e)),
+                        )
+                        .when(!last.id.is_empty(), |r| {
+                            r.child(log("failed-release-last", "실패 로그", last))
+                        }),
+                ),
+        )
     }
 
     fn failure_context(

@@ -27,6 +27,7 @@ impl Scope {
                         Some(Runtime::Conflict | Runtime::Partial | Runtime::Missing)
                     )
                     || p.history.first().is_some_and(|e| e.status == "실패")
+                    || project_history::failure_before_latest_action(p).is_some()
             }
             Self::Auto => p.config.as_ref().is_some_and(|s| s.auto),
             Self::Routes => p
@@ -416,16 +417,16 @@ impl Dashboard {
                                 .child(if let Some(spec) = route {
                                     routes::destination(spec, now)
                                 } else {
-                                    label(
-                                        source(),
-                                        12.,
-                                        if project.config.is_some() {
-                                            MUTED
-                                        } else {
-                                            ORANGE
-                                        },
-                                    )
-                                    .truncate()
+                                    let color = if project.config.is_some() {
+                                        MUTED
+                                    } else {
+                                        ORANGE
+                                    };
+                                    row()
+                                        .gap(px(7.))
+                                        .min_w_0()
+                                        .children(project_history::failure_badge(project))
+                                        .child(label(source(), 12., color).min_w_0().truncate())
                                 }),
                         )
                         .child(route.map_or_else(recent, routes::ports).flex_shrink_0())

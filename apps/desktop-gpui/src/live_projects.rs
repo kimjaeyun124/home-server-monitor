@@ -591,6 +591,9 @@ impl Dashboard {
                         ))
                     }),
             );
+        if let Some(notice) = self.project_failure_notice(project, cx) {
+            detail = detail.child(notice);
+        }
         if !allowed {
             detail = detail.child(label("현재 배포와 소유자 또는 버전이 다른 컨테이너가 있습니다. 실행 현황에서 확인하세요.", 13., ORANGE));
         }
