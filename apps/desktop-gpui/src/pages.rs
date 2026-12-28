@@ -759,6 +759,7 @@ impl Dashboard {
             .gap(px(14.))
             .flex_shrink_0()
             .when(m.live.is_none(), |v| v.child(self.resource_alerts(m, cx)))
+            .when(m.live.is_some(), |v| v.child(self.connection_card(m, cx)))
             .child(terminal)
             .child(self.terminal_shortcuts(cx))
             .child(

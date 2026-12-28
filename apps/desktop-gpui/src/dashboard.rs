@@ -11,6 +11,8 @@ mod actions;
 mod chat;
 #[path = "codex_panel.rs"]
 mod codex_panel;
+#[path = "connection_status.rs"]
+mod connection_status;
 #[path = "console.rs"]
 mod console;
 #[path = "deployment_page.rs"]
@@ -248,6 +250,7 @@ pub struct Dashboard {
     command: Entity<Input>,
     quick_menu: Option<usize>,
     settings_scroll: gpui::ScrollHandle,
+    status_copied_at: Option<String>,
     shortcuts: Option<terminal_guide::Guide>,
     terminal_logs: console::LogPanels,
     ssh: Option<Entity<ssh_workspace::Workspace>>,
@@ -358,6 +361,7 @@ impl Dashboard {
             )),
             focus,
             page: Page::Hosts,
+            status_copied_at: None,
             pve: proxmox_page::Panel::new(cx),
             node_guests: Default::default(),
             node_trend: Default::default(),
@@ -416,6 +420,7 @@ impl Dashboard {
         self.projects.cancel_confirmation();
         self.codex_open = false;
         self.codex_return = None;
+        self.status_copied_at = None;
         self.page = page;
         self.shortcuts = None;
         self.settings_scroll.set_offset(Default::default());
