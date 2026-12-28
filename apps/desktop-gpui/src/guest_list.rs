@@ -478,4 +478,53 @@ mod tests {
         assert_eq!(ids(&list, &items, ""), [2, 4, 3, 1, 5]);
         assert!(items[0].guest == selected);
     }
+
+    #[test]
+    fn ranks_only_running_lxc_roots_and_keeps_actual_zero_above_unknown() {
+        let mut items = inventory();
+        for item in &mut items {
+            item.disk = Some(90);
+            item.maxdisk = Some(100);
+        }
+        let list = GuestList {
+            order: Order::Root,
+            ..Default::default()
+        };
+        items[0].maxdisk = Some(0);
+        items[4].disk = Some(0);
+        assert_eq!(ids(&list, &items, ""), [5, 1, 2, 3, 4]);
+        items[0].maxdisk = Some(100);
+        items[4].disk = None;
+        assert_eq!(ids(&list, &items, ""), [4, 1, 2, 3, 5]);
+        items[0].maxdisk = Some(u64::MAX);
+        items[0].disk = Some(u64::MAX - 1);
+        items[4].maxdisk = Some(u64::MAX);
+        items[4].disk = Some(u64::MAX);
+        assert_eq!(ids(&list, &items, ""), [5, 4, 1, 2, 3]);
+        items[0].disk = Some(u64::MAX);
+        assert_eq!(ids(&list, &items, ""), [4, 5, 1, 2, 3]);
+    }
+
+    #[test]
+    fn root_threshold_uses_visible_precision_and_keeps_over_capacity_guests() {
+        let mut items = inventory();
+        for item in &mut items {
+            item.disk = Some(11_000);
+            item.maxdisk = Some(10_000);
+        }
+        let list = GuestList {
+            usage: Some(UsageFilter {
+                resource: Resource::Root,
+                percent: 80,
+            }),
+            ..Default::default()
+        };
+        items[0].disk = Some(7994);
+        assert_eq!(ids(&list, &items, ""), [5]);
+        items[0].disk = Some(7995);
+        assert_eq!(ids(&list, &items, ""), [4, 5]);
+        assert_eq!(ids(&list, &items, "tag:prod"), [4]);
+        items[0].maxdisk = None;
+        assert!(list.select(&items, "tag:prod").is_empty());
+    }
 }
