@@ -76,15 +76,22 @@ impl Dashboard {
     }
 
     fn confirm_pause(&mut self, event: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(review) = take_confirmed(&mut self.pve.pause, event) else {
+        let Some(mut review) = take_confirmed(&mut self.pve.pause, event) else {
             return;
         };
         // 확인 중 전송이 끝났거나 게스트 세션이 바뀌면 기존 확인으로 정지하지 않는다.
-        let valid = review.current(&self.pve, self.monitor.read(cx))
-            && review.warnings == self.pause_warnings(cx);
+        let valid = review.current(&self.pve, self.monitor.read(cx));
+        let warnings = self.pause_warnings(cx);
+        if valid && guest_switch::has_new_warnings(&review.warnings, &warnings) {
+            review.warnings = warnings;
+            w.focus(&review.focus, cx);
+            self.pve.pause = Some(review);
+            cx.notify();
+            return;
+        }
         w.focus(review.previous.as_ref().unwrap_or(&self.focus), cx);
         cx.notify();
-        if valid {
+        if valid && review.warnings == warnings {
             run_command(Command::Pause, cx);
         }
     }

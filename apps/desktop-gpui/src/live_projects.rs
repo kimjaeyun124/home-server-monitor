@@ -101,6 +101,13 @@ impl State {
     }
 
     pub(super) fn switch_warning(&self) -> Option<&'static str> {
+        if self.unconfirmed {
+            return Some(if self.edit.is_some() {
+                "직접 배포 결과를 확인하지 못했습니다. 작성 중인 배포 양식과 입력값도 사라집니다."
+            } else {
+                "직접 배포 결과를 확인하지 못했습니다. 배포 관리에서 결과를 다시 조회하세요."
+            });
+        }
         if self.edit.is_some() {
             Some("작성 중인 배포 양식과 입력값이 사라집니다.")
         } else if self.busy {
