@@ -11,6 +11,27 @@ struct Filter {
 pub(super) struct Search {
     input: Entity<Input>,
     filter: Filter,
+    selected: Option<String>,
+    reveal: std::cell::Cell<bool>,
+}
+
+// 같은 행에 새 레코드가 들어오더라도 방금 보던 항목이 아니면 열지 않는다.
+fn position(rows: &[(usize, &str)], selected: Option<&str>) -> Option<usize> {
+    let id = selected.filter(|s| !s.trim().is_empty())?;
+    let mut found = rows.iter().enumerate().filter(|(_, row)| row.1 == id);
+    let (index, _) = found.next()?;
+    found.next().is_none().then_some(index)
+}
+
+fn step(rows: &[(usize, &str)], selected: Option<&str>, up: bool) -> Option<String> {
+    let current = position(rows, selected);
+    let unique = |i: &usize| position(rows, Some(rows[*i].1)).is_some();
+    let next = if up {
+        (0..current.unwrap_or(rows.len())).rev().find(unique)
+    } else {
+        (current.map_or(0, |i| i + 1)..rows.len()).find(unique)
+    };
+    next.or(current).map(|i| rows[i].1.to_string())
 }
 
 fn matches_zone(query: &str, zone: &Zone) -> bool {
@@ -52,6 +73,32 @@ impl Filter {
 }
 
 impl Search {
+    fn rows<'a>(&self, state: &'a State, cx: &Context<Dashboard>) -> Vec<(usize, &'a str)> {
+        if let Some(zone) = &state.zone {
+            state
+                .records
+                .iter()
+                .flat_map(|l| l.items.iter().enumerate())
+                .filter(|(_, r)| self.record(zone, r, cx))
+                .map(|(i, r)| (i, r.id.as_str()))
+                .collect()
+        } else {
+            state
+                .zones
+                .iter()
+                .flat_map(|l| l.items.iter().enumerate())
+                .filter(|(_, z)| self.zone(z, cx))
+                .map(|(i, z)| (i, z.id.as_str()))
+                .collect()
+        }
+    }
+
+    pub(super) fn selected_row(&self, state: &State, cx: &Context<Dashboard>) -> Option<usize> {
+        let id = self.selected.as_deref()?;
+        let rows = self.rows(state, cx);
+        position(&rows, Some(id)).map(|i| rows[i].0)
+    }
+
     pub(super) fn record(&self, zone: &Zone, r: &Record, cx: &Context<Dashboard>) -> bool {
         self.filter.matches(&self.input.read(cx).text, zone, r)
     }
@@ -61,7 +108,82 @@ impl Search {
     }
 }
 
+impl State {
+    pub(super) fn result_row(&self, selected: bool) -> Div {
+        let reveal = selected && self.search.as_ref().is_some_and(|s| s.reveal.take());
+        row()
+            .when(self.search.is_some(), |r| r.px(px(8.)).pb(px(8.)))
+            .when(selected, |r| r.rounded(px(7.)).bg(rgb(BLUE_BG)))
+            .when(reveal, |r| {
+                let scroll = self.scroll.clone();
+                r.relative().child(
+                    gpui::canvas(
+                        move |bounds, w, _| {
+                            let view = scroll.bounds();
+                            let shift = (view.top() - bounds.top()).max(px(0.))
+                                + (view.bottom() - bounds.bottom()).min(px(0.));
+                            if shift != px(0.) {
+                                scroll.set_offset(scroll.offset() + gpui::point(px(0.), shift));
+                                w.refresh();
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
+    }
+}
+
 impl Dashboard {
+    fn dns_query_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.cloud.search.as_ref() else {
+            return;
+        };
+        self.cloud.scroll.set_offset(Default::default());
+        let input = s.input.read(cx);
+        let rows = s.rows(&self.cloud, cx);
+        let only = match rows.as_slice() {
+            [(_, id)]
+                if !id.trim().is_empty()
+                    && !input.composing()
+                    && (!input.text.trim().is_empty()
+                        || s.filter.kind.is_some()
+                        || s.filter.proxy.is_some()) =>
+            {
+                Some(id.to_string())
+            }
+            _ => None,
+        };
+        if let Some(search) = self.cloud.search.as_mut() {
+            search.selected = only;
+            search.reveal.set(false);
+        }
+        cx.notify();
+    }
+
+    pub(in crate::dashboard) fn return_to_dns_search(
+        &mut self,
+        id: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.page != Page::Dns
+            || self.cloud.records.is_none()
+            || self.cloud.tunnels.zone.is_some()
+        {
+            return false;
+        }
+        let Some(search) = self.cloud.search.as_mut() else {
+            return false;
+        };
+        search.selected = Some(id.to_string());
+        search.reveal.set(true);
+        w.focus(&search.input.read(cx).focus.clone(), cx);
+        true
+    }
+
     fn open_dns_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.cloud.search.is_none() {
             let hint = if self.cloud.zone.is_some() {
@@ -70,10 +192,17 @@ impl Dashboard {
                 "도메인, 계정 이름, 상태 검색"
             };
             let input = Input::new(cx, hint, "", false);
-            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            cx.observe(&input, |this, input, cx| {
+                if this.cloud.search.as_ref().is_some_and(|s| s.input == input) {
+                    this.dns_query_changed(cx);
+                }
+            })
+            .detach();
             self.cloud.search = Some(Search {
                 input,
                 filter: Filter::default(),
+                selected: None,
+                reveal: Default::default(),
             });
         }
         self.cloud.scroll.set_offset(Default::default());
@@ -115,6 +244,41 @@ impl Dashboard {
         }
         if m.platform && k.key == "f" {
             self.open_dns_search(w, cx);
+        } else if !m.platform
+            && matches!(k.key.as_str(), "up" | "down" | "enter")
+            && let Some(search) = &self.cloud.search
+            && search.input.read(cx).focus.is_focused(w)
+        {
+            if !search.input.read(cx).composing() && self.cloud.busy.is_none() {
+                let rows = search.rows(&self.cloud, cx);
+                if k.key == "enter" {
+                    if !e.is_held
+                        && let Some(i) = position(&rows, search.selected.as_deref())
+                    {
+                        let index = rows[i].0;
+                        if self.cloud.zone.is_some() {
+                            if let Some(record) =
+                                self.cloud.records.as_ref().and_then(|r| r.items.get(index))
+                            {
+                                self.prompt(Action::CloudDetails(Arc::new(record.clone())), w, cx);
+                            }
+                        } else if let Some(zone) =
+                            self.cloud.zones.as_ref().and_then(|z| z.items.get(index))
+                        {
+                            let zone = zone.clone();
+                            w.focus(&self.focus, cx);
+                            self.cloud_records(zone, 1, cx);
+                        }
+                    }
+                } else {
+                    let selected = step(&rows, search.selected.as_deref(), k.key == "up");
+                    if let Some(s) = &mut self.cloud.search {
+                        s.selected = selected;
+                        s.reveal.set(true);
+                        cx.notify();
+                    }
+                }
+            }
         } else if !m.platform
             && k.key == "escape"
             && let Some(s) = &self.cloud.search
@@ -168,7 +332,17 @@ impl Dashboard {
                 button("cf-reset", "초기화", false)
                     .on_click(cx.listener(|this, _, w, cx| this.reset_dns_search(false, w, cx))),
             );
-        let mut panel = col().gap(px(8.)).child(search);
+        let mut panel = col().gap(px(8.)).child(search).when(shown > 0, |v| {
+            v.child(label(
+                if self.cloud.zone.is_some() {
+                    "↑ ↓ 선택   ·   Enter 상세 보기"
+                } else {
+                    "↑ ↓ 선택   ·   Enter 레코드 보기"
+                },
+                12.,
+                MUTED,
+            ))
+        });
         if self.cloud.zone.is_some() {
             let types = row()
                 .gap(px(3.))
@@ -186,10 +360,11 @@ impl Dashboard {
                             let selected = s.filter.kind == Some(kind);
                             button(("cf-type", i), kind, selected)
                                 .px(px(8.))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, w, cx| {
                                     if let Some(search) = &mut this.cloud.search {
                                         search.filter.kind = (!selected).then_some(kind);
-                                        cx.notify();
+                                        w.focus(&search.input.read(cx).focus.clone(), cx);
+                                        this.dns_query_changed(cx);
                                     }
                                 }))
                         }),
@@ -209,10 +384,11 @@ impl Dashboard {
                             let proxied = i == 1;
                             let selected = s.filter.proxy == Some(proxied);
                             button(("cf-route", i), title, selected).on_click(cx.listener(
-                                move |this, _, _, cx| {
+                                move |this, _, w, cx| {
                                     if let Some(search) = &mut this.cloud.search {
                                         search.filter.proxy = (!selected).then_some(proxied);
-                                        cx.notify();
+                                        w.focus(&search.input.read(cx).focus.clone(), cx);
+                                        this.dns_query_changed(cx);
                                     }
                                 },
                             ))
@@ -240,6 +416,41 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_follows_the_id_after_reordering_or_narrowing_results() {
+        let initial = [(1, "api"), (7, "worker"), (10, "mail")];
+        let id = step(&initial, None, false);
+        let next = step(&initial, id.as_deref(), false);
+        assert_eq!(next.as_deref(), Some("worker"));
+        let changed = [(2, "worker"), (7, "api")];
+        assert_eq!(position(&changed, next.as_deref()), Some(0));
+        assert_eq!(position(&[(7, "api")], next.as_deref()), None);
+        assert_eq!(position(&changed, None), None);
+    }
+
+    #[test]
+    fn dns_navigation_skips_ambiguous_ids_and_stops_at_edges() {
+        let rows = [
+            (0, ""),
+            (1, "a"),
+            (2, "dup"),
+            (3, "dup"),
+            (4, "b"),
+            (5, " "),
+        ];
+        assert_eq!(step(&[], None, true), None);
+        assert_eq!(position(&rows, Some("dup")), None);
+        assert_eq!(position(&rows, Some("")), None);
+        for from in [None, Some("missing"), Some("dup")] {
+            assert_eq!(step(&rows, from, false).as_deref(), Some("a"));
+            assert_eq!(step(&rows, from, true).as_deref(), Some("b"));
+        }
+        for current in [Some("a"), Some("b")] {
+            assert_eq!(step(&rows, current, false).as_deref(), Some("b"));
+            assert_eq!(step(&rows, current, true).as_deref(), Some("a"));
+        }
+    }
 
     fn zone() -> Zone {
         serde_json::from_value(serde_json::json!({

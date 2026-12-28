@@ -528,6 +528,10 @@ impl Dashboard {
                 )
                 .child(self.tunnel_content(zone, m, cx));
         }
+        let selected = state
+            .search
+            .as_ref()
+            .and_then(|s| s.selected_row(state, cx));
         if let Some(zone) = &state.zone {
             let list = state.records.as_ref();
             let current = state
@@ -585,7 +589,8 @@ impl Dashboard {
                     .children(rows.into_iter().map(|(index, record)| {
                         let record = Arc::new(record.clone());
                         let fields = &record.fields;
-                        row()
+                        state
+                            .result_row(selected == Some(index))
                             .gap(px(10.))
                             .pt(px(10.))
                             .border_t_1()
@@ -657,7 +662,7 @@ impl Dashboard {
                     "조회할 수 있는 도메인이 없습니다. 토큰의 영역 범위와 Zone 읽기 권한을 확인하세요.", 13., MUTED)))
                 .children(rows.into_iter().map(|(index, z)| {
                     let zone = z.clone();
-                    row().gap(px(10.)).border_t_1().border_color(rgb(LINE)).pt(px(10.))
+                    state.result_row(selected==Some(index)).gap(px(10.)).border_t_1().border_color(rgb(LINE)).pt(px(10.))
                         .child(col().flex_1().min_w_0().gap(px(3.))
                             .child(bold(z.name.clone(), 14.).truncate())
                             .when_some(z.account.as_ref().and_then(|a| a.name.clone()), |r, n| r.child(label(n, 12., MUTED).truncate())))

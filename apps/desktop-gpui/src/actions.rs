@@ -869,7 +869,15 @@ impl Dashboard {
 
 impl Dashboard {
     pub(super) fn cancel_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.form = None;
+        if let Some(Dialog {
+            action: Action::CloudDetails(record),
+            ..
+        }) = self.form.take()
+            && self.return_to_dns_search(&record.id, w, cx)
+        {
+            cx.notify();
+            return;
+        }
         if self.page == Page::Chat {
             self.focus_chat(w, cx);
         } else if self.page == Page::Terminal {
