@@ -177,3 +177,52 @@ pub(super) fn move_paths(
             ))
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Part::*, ancestor, parts};
+
+    #[test]
+    fn only_hides_middle_components_beyond_three_levels() {
+        assert_eq!(parts(0, false), [Folder(0)]);
+        assert_eq!(
+            parts(3, false),
+            [Folder(0), Folder(1), Folder(2), Folder(3)]
+        );
+        assert_eq!(
+            parts(7, false),
+            [Folder(0), Toggle(5), Folder(6), Folder(7)]
+        );
+        assert_eq!(
+            parts(4, true),
+            [
+                Folder(0),
+                Toggle(2),
+                Folder(1),
+                Folder(2),
+                Folder(3),
+                Folder(4)
+            ]
+        );
+    }
+
+    #[test]
+    fn repeated_names_resolve_by_depth_within_the_same_open_folder() {
+        let original: super::Folder = serde_json::from_value(serde_json::json!({
+            "root":"/data","root_id":"r1","path":["백업","12월","백업","archive"],"id":"f1"
+        }))
+        .unwrap();
+        assert_eq!(ancestor(&original, Some(&original), 1).unwrap(), ["백업"]);
+        assert_eq!(
+            ancestor(&original, Some(&original), 3).unwrap(),
+            ["백업", "12월", "백업"]
+        );
+        assert!(ancestor(&original, Some(&original), 0).unwrap().is_empty());
+        assert!(ancestor(&original, Some(&original), 4).is_none());
+        assert!(ancestor(&original, Some(&original), usize::MAX).is_none());
+        let mut other = original.clone();
+        other.root = "/other".into();
+        assert!(ancestor(&original, Some(&other), 1).is_none());
+        assert!(ancestor(&original, None, 0).is_none());
+    }
+}
