@@ -34,12 +34,14 @@ pub(super) enum Order {
     Id,
     Cpu,
     Memory,
+    Ratio,
 }
 impl Order {
-    pub const OPTIONS: [(Self, &'static str); 3] = [
+    pub const OPTIONS: [(Self, &'static str); 4] = [
         (Self::Id, "번호 ↑"),
         (Self::Cpu, "CPU ↓"),
-        (Self::Memory, "메모리 ↓"),
+        (Self::Memory, "메모리 사용량 ↓"),
+        (Self::Ratio, "메모리 사용률 ↓"),
     ];
 }
 
@@ -50,6 +52,10 @@ pub(super) fn cpu(i: &Item) -> Option<f64> {
 
 pub(super) fn ram(i: &Item) -> Option<u64> {
     i.mem.filter(|_| i.guest.status == "running")
+}
+
+pub(super) fn ram_ratio(i: &Item) -> Option<f64> {
+    Some(ram(i)? as f64 / i.maxmem.filter(|v| *v > 0)? as f64)
 }
 
 pub(super) const PAGE_SIZE: usize = 20;
@@ -141,6 +147,9 @@ impl GuestList {
                 Order::Id => Ordering::Equal,
                 Order::Cpu => cpu(b).partial_cmp(&cpu(a)).unwrap_or(Ordering::Equal),
                 Order::Memory => ram(b).cmp(&ram(a)),
+                Order::Ratio => ram_ratio(b)
+                    .partial_cmp(&ram_ratio(a))
+                    .unwrap_or(Ordering::Equal),
             }
             .then_with(|| a.guest.vmid.cmp(&b.guest.vmid))
         });
@@ -291,6 +300,30 @@ mod tests {
         assert_eq!(list.range(23), 20..23);
         assert_eq!(list.range(20), 0..20);
         assert_eq!(list.range(0), 0..0);
+    }
+
+    #[test]
+    fn memory_pressure_is_distinct_from_used_bytes_and_unknown_limits() {
+        let mut list = GuestList {
+            order: Order::Ratio,
+            ..Default::default()
+        };
+        let mut items = inventory();
+        for (i, max) in [250, 1000, 500, 100, 500].into_iter().enumerate() {
+            items[i].maxmem = Some(max);
+        }
+        assert_eq!(ids(&list, &items, ""), [4, 2, 3, 1, 5]);
+        assert_eq!(ram_ratio(&items[0]), Some(1.2));
+        assert_eq!(ram_ratio(&items[2]), Some(0.));
+        assert_eq!(ram_ratio(&items[3]), None);
+        assert_eq!(ram_ratio(&items[4]), None);
+        items[0].maxmem = Some(600);
+        assert_eq!(ids(&list, &items, "tag:prod"), [2, 4]);
+        items[0].maxmem = None;
+        items[1].maxmem = Some(0);
+        assert_eq!(ids(&list, &items, ""), [3, 1, 2, 4, 5]);
+        list.order = Order::Memory;
+        assert_eq!(ids(&list, &items, ""), [2, 4, 3, 1, 5]);
     }
 
     #[test]
