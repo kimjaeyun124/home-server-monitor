@@ -490,6 +490,51 @@ mod tests {
     }
 
     #[test]
+    fn successful_power_actions_do_not_resolve_an_earlier_failed_deployment() {
+        let now = OffsetDateTime::UNIX_EPOCH;
+        let time = "2026-01-01 10:00 UTC";
+        let mut service = item("shop", Some(Runtime::Running), time, "실패");
+        service.history[0].id = "failed-id".into();
+        service.history[0].action = "자동 배포".into();
+        // 마지막 작업에 이미 실패가 나타나므로 보조 표시는 생략한다.
+        assert!(project_history::failure_before_latest_action(&service).is_none());
+        for (action, runtime) in [("시작", Runtime::Running), ("중지", Runtime::Stopped)] {
+            let mut power = item("shop", None, time, "성공").history.remove(0);
+            power.action = action.into();
+            service.runtime = Some(runtime);
+            service.history.insert(0, power);
+            assert!(Scope::Attention.accepts(&service, now));
+            assert_eq!(
+                project_history::failure_before_latest_action(&service)
+                    .unwrap()
+                    .id,
+                "failed-id"
+            );
+        }
+        for (action, status) in [("롤백", "성공"), ("배포", "성공"), ("업데이트", "진행 중")]
+        {
+            let mut newer = item("shop", None, time, status).history.remove(0);
+            newer.action = action.into();
+            service.history.insert(0, newer);
+            assert!(!Scope::Attention.accepts(&service, now));
+            assert!(project_history::failure_before_latest_action(&service).is_none());
+            service.history.remove(0);
+        }
+    }
+
+    #[test]
+    fn still_reports_independent_power_failure_without_inventing_a_release_failure() {
+        let mut service = item("web", Some(Runtime::Stopped), "", "실패");
+        service.history[0].action = "시작".into();
+        assert!(Scope::Attention.accepts(&service, OffsetDateTime::UNIX_EPOCH));
+        assert!(project_history::failure_before_latest_action(&service).is_none());
+        service.history[0].status = "성공".into();
+        assert!(!Scope::Attention.accepts(&service, OffsetDateTime::UNIX_EPOCH));
+        service.history.clear();
+        assert!(!Scope::Attention.accepts(&service, OffsetDateTime::UNIX_EPOCH));
+    }
+
+    #[test]
     fn search_combines_public_fields_with_scope_without_matching_secrets_or_history() {
         let mut p = item("store", None, "", "성공");
         let s = p.config.as_mut().unwrap();
