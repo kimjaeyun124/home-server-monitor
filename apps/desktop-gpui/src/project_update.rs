@@ -251,3 +251,78 @@ impl Check {
         area
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commit_and_image_status_come_from_the_complete_comparison() {
+        for (status, label) in [
+            (Status::Changed, "새 커밋 있음"),
+            (Status::Same, "현재 커밋"),
+        ] {
+            let text = format!("{label} · 987654abcd01");
+            let row = entry(&text);
+            assert_eq!(row.status, status);
+            assert_eq!(row.name, "원격 커밋");
+            assert_eq!(row.detail, "987654abcd01");
+        }
+        for (status, label) in [
+            (Status::Changed, "새 버전 있음"),
+            (Status::Same, "현재 버전"),
+        ] {
+            let name = "registry.example:5000/api/release:Git_32.1";
+            let text = format!("{label} · {name} · sha256:ab0123456789");
+            let row = entry(&text);
+            assert_eq!(row.status, status);
+            assert_eq!(row.name, name);
+            assert_eq!(row.detail, "sha256:ab0123456789");
+        }
+    }
+
+    #[test]
+    fn partial_failures_and_malformed_labels_keep_the_original_message() {
+        for line in [
+            "worker · 레지스트리 조회 · Docker Buildx 설치 및 로그인 확인 실패",
+            "로컬 이미지 다이제스트를 확인할 수 없습니다.",
+            "현재 커밋 · abc",
+            "현재 커밋 · 12345678901x",
+            "현재 커밋 · 123456789012 · 응답 오류",
+            "현재 버전 · api:prod · sha256:abc",
+            "현재 버전 · api:prod · sha256:0123456789ab · 실패",
+            "현재 버전 ·  · sha256:0123456789ab",
+            "새 버전 있음 · [가림] · sha256:0123456789ab",
+            "새 버전 있음 · a b · sha256:0123456789ab",
+            "현재 버전 · api:prod · sha512:0123456789ab",
+            "응답 변경 · api:prod · sha256:0123456789ab",
+        ] {
+            let row = entry(line);
+            assert_eq!(row.status, Status::Unknown);
+            assert_eq!(row.name, line);
+        }
+    }
+
+    #[test]
+    fn changing_status_filter_resets_the_page_and_new_requests_start_unfiltered() {
+        let mut check = Check::for_request(&Request::Check { name: "api".into() }).unwrap();
+        check.page = 3;
+        check.select(Some(Status::Unknown));
+        assert_eq!(check.page, 0);
+        let next = Check::for_request(&Request::Inspect {
+            id: "abc".into(),
+            image: "worker:stable".into(),
+        })
+        .unwrap();
+        assert_eq!(next.target, "worker:stable");
+        assert_eq!(next.filter, None);
+        assert!(Check::for_request(&Request::List).is_none());
+        assert!(
+            Check::for_request(&Request::Update {
+                name: "api".into(),
+                generation: "test".into()
+            })
+            .is_none()
+        );
+    }
+}
