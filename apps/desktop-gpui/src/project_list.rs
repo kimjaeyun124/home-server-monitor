@@ -27,6 +27,7 @@ impl Scope {
                         Some(Runtime::Conflict | Runtime::Partial | Runtime::Missing)
                     )
                     || p.history.first().is_some_and(|e| e.status == "실패")
+                    || project_history::failure_before_latest_action(p).is_some()
             }
             Self::Auto => p.config.as_ref().is_some_and(|s| s.auto),
             Self::Routes => p
@@ -416,16 +417,16 @@ impl Dashboard {
                                 .child(if let Some(spec) = route {
                                     routes::destination(spec, now)
                                 } else {
-                                    label(
-                                        source(),
-                                        12.,
-                                        if project.config.is_some() {
-                                            MUTED
-                                        } else {
-                                            ORANGE
-                                        },
-                                    )
-                                    .truncate()
+                                    let color = if project.config.is_some() {
+                                        MUTED
+                                    } else {
+                                        ORANGE
+                                    };
+                                    row()
+                                        .gap(px(7.))
+                                        .min_w_0()
+                                        .children(project_history::failure_badge(project))
+                                        .child(label(source(), 12., color).min_w_0().truncate())
                                 }),
                         )
                         .child(route.map_or_else(recent, routes::ports).flex_shrink_0())
@@ -486,6 +487,51 @@ mod tests {
         p.config = None;
         assert!(Scope::Attention.accepts(&p, OffsetDateTime::UNIX_EPOCH));
         assert!(!Scope::Auto.accepts(&p, OffsetDateTime::UNIX_EPOCH));
+    }
+
+    #[test]
+    fn successful_power_actions_do_not_resolve_an_earlier_failed_deployment() {
+        let now = OffsetDateTime::UNIX_EPOCH;
+        let time = "2026-01-01 10:00 UTC";
+        let mut service = item("shop", Some(Runtime::Running), time, "실패");
+        service.history[0].id = "failed-id".into();
+        service.history[0].action = "자동 배포".into();
+        // 마지막 작업에 이미 실패가 나타나므로 보조 표시는 생략한다.
+        assert!(project_history::failure_before_latest_action(&service).is_none());
+        for (action, runtime) in [("시작", Runtime::Running), ("중지", Runtime::Stopped)] {
+            let mut power = item("shop", None, time, "성공").history.remove(0);
+            power.action = action.into();
+            service.runtime = Some(runtime);
+            service.history.insert(0, power);
+            assert!(Scope::Attention.accepts(&service, now));
+            assert_eq!(
+                project_history::failure_before_latest_action(&service)
+                    .unwrap()
+                    .id,
+                "failed-id"
+            );
+        }
+        for (action, status) in [("롤백", "성공"), ("배포", "성공"), ("업데이트", "진행 중")]
+        {
+            let mut newer = item("shop", None, time, status).history.remove(0);
+            newer.action = action.into();
+            service.history.insert(0, newer);
+            assert!(!Scope::Attention.accepts(&service, now));
+            assert!(project_history::failure_before_latest_action(&service).is_none());
+            service.history.remove(0);
+        }
+    }
+
+    #[test]
+    fn still_reports_independent_power_failure_without_inventing_a_release_failure() {
+        let mut service = item("web", Some(Runtime::Stopped), "", "실패");
+        service.history[0].action = "시작".into();
+        assert!(Scope::Attention.accepts(&service, OffsetDateTime::UNIX_EPOCH));
+        assert!(project_history::failure_before_latest_action(&service).is_none());
+        service.history[0].status = "성공".into();
+        assert!(!Scope::Attention.accepts(&service, OffsetDateTime::UNIX_EPOCH));
+        service.history.clear();
+        assert!(!Scope::Attention.accepts(&service, OffsetDateTime::UNIX_EPOCH));
     }
 
     #[test]
