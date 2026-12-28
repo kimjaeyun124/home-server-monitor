@@ -502,6 +502,94 @@ mod tests {
     }
 
     #[test]
+    fn baseline_tracks_identity_across_column_changes_but_not_removal_or_reuse() {
+        let a = item(12).guest;
+        let b = item(26).guest;
+        let mut c = Comparison {
+            client: std::sync::Weak::new(),
+            guests: vec![a.clone(), b.clone()],
+            baseline: None,
+            viewing: true,
+        };
+        c.choose_baseline(&b);
+        c.toggle(&a);
+        assert!(c.is_baseline(&b));
+        let mut replaced = b.clone();
+        replaced.name = "reused".into();
+        c.choose_baseline(&replaced);
+        assert!(!c.is_baseline(&replaced));
+        assert!(c.is_baseline(&b));
+        c.toggle(&b);
+        c.toggle(&b);
+        assert!(c.baseline.is_none());
+        c.choose_baseline(&b);
+        c.choose_baseline(&b);
+        assert!(c.baseline.is_none());
+    }
+
+    #[test]
+    fn compares_percentage_points_and_keeps_the_direction_of_small_differences() {
+        let a = item(12);
+        let mut b = item(26);
+        b.cpu = Some(0.635);
+        b.mem = Some(0);
+        assert_eq!(Metric::Cpu.difference(&b, &a).as_deref(), Some("+21.5%p"));
+        assert_eq!(Metric::Ram.difference(&b, &a).as_deref(), Some("−50.0%p"));
+        b.cpu = Some(0.4201);
+        assert_eq!(
+            Metric::Cpu.difference(&b, &a).as_deref(),
+            Some("+0.1%p 미만")
+        );
+        b.cpu = Some(0.0001);
+        assert_eq!(Metric::Cpu.value(&b).as_deref(), Some("<0.1%"));
+        b.mem = Some(3 << 20);
+        assert_eq!(Metric::Ram.difference(&b, &a).as_deref(), Some("+100.0%p"));
+    }
+
+    #[test]
+    fn subtracts_unsigned_capacity_in_bytes_before_formatting() {
+        let mut a = item(12);
+        let mut b = item(26);
+        a.maxdisk = Some(u64::MAX);
+        b.maxdisk = Some(u64::MAX - 1);
+        b.maxmem = Some(4 << 30);
+        b.mem = Some((1 << 20) + (3 << 10));
+        assert_eq!(Metric::Disk.difference(&b, &a).as_deref(), Some("−1 B"));
+        assert_eq!(Metric::Used.difference(&b, &a).as_deref(), Some("+3.0 KiB"));
+        assert_eq!(
+            Metric::Allocated.difference(&a, &b).as_deref(),
+            Some("−4 GiB")
+        );
+        assert_eq!(Metric::Cores.difference(&b, &a).as_deref(), Some("동일"));
+        b.maxcpu = Some(1);
+        assert_eq!(Metric::Cores.difference(&a, &b).as_deref(), Some("+1개"));
+    }
+
+    #[test]
+    fn compares_only_known_allocations_after_the_baseline_stops() {
+        let mut a = item(12);
+        let b = item(26);
+        for m in [Metric::Rx, Metric::Tx, Metric::Uptime] {
+            assert!(m.difference(&b, &a).is_none());
+        }
+        a.guest.status = "stopped".into();
+        for m in [Metric::Cpu, Metric::Used, Metric::Ram] {
+            assert!(m.difference(&b, &a).is_none());
+            assert!(m.difference(&a, &b).is_none());
+        }
+        assert_eq!(
+            Metric::Allocated.difference(&b, &a).as_deref(),
+            Some("동일")
+        );
+        a.maxcpu = Some(0);
+        a.maxmem = None;
+        a.maxdisk = Some(0);
+        for m in [Metric::Cores, Metric::Allocated, Metric::Disk] {
+            assert!(m.difference(&b, &a).is_none());
+        }
+    }
+
+    #[test]
     fn stopped_guests_keep_allocations_but_hide_stale_runtime_counters() {
         let mut i = item(21);
         assert_eq!(Metric::Cpu.value(&i).as_deref(), Some("42.0%"));
