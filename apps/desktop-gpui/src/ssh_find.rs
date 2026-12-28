@@ -66,6 +66,8 @@ pub(super) struct Find {
     query: String,
     index: Option<usize>,
     count: String,
+    new_output: bool,
+    truncated: bool,
     options: Options,
     error: Option<&'static str>,
 }
@@ -100,7 +102,14 @@ fn adjacent_log_match(
 }
 
 impl Find {
+    pub(super) fn received_log_output(&mut self) {
+        // 수신 중에는 다시 검색하지 않는다. 0/0도 다음에 다시 확인할 수 있는 결과다.
+        self.new_output = !self.count.is_empty();
+    }
+
     pub(super) fn reset_results(&mut self) {
+        self.new_output = false;
+        self.truncated = false;
         self.query.clear();
         self.index = None;
         self.count.clear();
@@ -143,6 +152,8 @@ impl Pane {
                 query: String::new(),
                 index: None,
                 count: String::new(),
+                new_output: false,
+                truncated: false,
                 options: Options::default(),
                 error: None,
             });
@@ -222,6 +233,16 @@ impl Pane {
         self.find_match(false, cx);
     }
 
+    pub(super) fn latest_log_match(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else { return };
+        if !self.target.read_only() || find.field.read(cx).composing() {
+            return;
+        }
+        find.index = None;
+        w.focus(&find.field.read(cx).focus.clone(), cx);
+        self.find_match(false, cx);
+    }
+
     pub(super) fn find_match(&mut self, previous: bool, cx: &mut Context<Self>) {
         let Some(find) = &mut self.find else { return };
         if find.field.read(cx).composing() {
@@ -231,6 +252,8 @@ impl Pane {
             Some(mark) => mark.pattern().to_owned(),
             None => find.field.read(cx).text.clone(),
         };
+        find.new_output = false;
+        find.truncated = false;
         let current = find.index.take().filter(|_| query == find.query);
         find.error = None;
         find.query = query;
@@ -273,6 +296,7 @@ impl Pane {
             Some(index) => (index + 1) % total,
         };
         find.index = Some(index);
+        find.truncated = result.truncated;
         find.count = format!(
             "{}/{}{}",
             index + 1,
@@ -339,17 +363,52 @@ impl Pane {
                         ))
                 };
             let bar = bar.gap(px(2.)).px(px(5.));
-            let hits = label(
-                find.error.unwrap_or(&find.count).to_owned(),
-                11.,
-                if find.error.is_some() {
-                    colors.warning
+            let hits = if self.target.read_only() && !find.count.is_empty() {
+                let hint = if find.truncated {
+                    "일치 1만 개 초과 · 수집한 마지막 결과로  ⌥Enter"
+                } else if find.new_output {
+                    "새 출력 도착 · 최신 일치 항목 찾기  ⌥Enter"
                 } else {
-                    colors.muted
-                },
-            )
-            .px(px(3.))
-            .flex_shrink_0();
+                    "최신 일치 항목 찾기  ⌥Enter"
+                };
+                let (icon, color) = if find.truncated && !find.new_output {
+                    ("↓", colors.warning)
+                } else if find.new_output {
+                    ("↻", colors.accent)
+                } else {
+                    ("↓", colors.muted)
+                };
+                row()
+                    .id("latest-log-match")
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("{} · {hint}", find.count))
+                    .tooltip(move |_, cx| cx.new(|_| ToolLabel(hint.into())).into())
+                    .cursor_pointer()
+                    .rounded(px(5.))
+                    .h(px(24.))
+                    .px(px(4.))
+                    .gap(px(3.))
+                    .flex_shrink_0()
+                    .when(find.new_output, |v| v.bg(rgb(colors.tint)))
+                    .hover(|v| v.bg(rgb(colors.hover)))
+                    .child(label(icon, 13., color))
+                    .child(label(find.count.clone(), 11., color))
+                    .on_click(cx.listener(|p, _, w, cx| p.latest_log_match(w, cx)))
+                    .into_any_element()
+            } else {
+                label(
+                    find.error.unwrap_or(&find.count).to_owned(),
+                    11.,
+                    if find.error.is_some() {
+                        colors.warning
+                    } else {
+                        colors.muted
+                    },
+                )
+                .px(px(3.))
+                .flex_shrink_0()
+                .into_any_element()
+            };
             let bar = if let Some(selected) = find.mark {
                 // 기존 검색 포커스를 재사용해 확대·분할 전환과 Esc의 순서를 그대로 유지한다.
                 let tab = |id, title, hint, mark| {
@@ -624,6 +683,20 @@ mod tests {
         let between = Some(hits.matches[0].range.end);
         assert_eq!(adjacent_log_match(&hits, between, true), 0);
         assert_eq!(adjacent_log_match(&hits, between, false), 1);
+    }
+
+    #[test]
+    fn the_last_search_result_reports_when_later_hits_are_outside_the_limit() {
+        let mut engine = new_engine(true);
+        engine.process_output("xx".repeat(5000).as_bytes());
+        let all = Options::default().search(&engine, "x").unwrap();
+        assert_eq!(all.matches.len(), 10000);
+        assert!(!all.truncated);
+
+        engine.process_output(b"\r\nx");
+        let capped = Options::default().search(&engine, "x").unwrap();
+        assert_eq!(capped.matches.len(), 10000);
+        assert!(capped.truncated);
     }
 
     #[test]
