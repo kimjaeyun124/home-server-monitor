@@ -143,3 +143,104 @@ impl Target {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // 2026-12-27 15:00:00 UTC, 한국에서는 다음 날 자정이다.
+    const MIDNIGHT: i64 = 1_798_383_600;
+    fn point(time: Option<i64>) -> Point {
+        Point {
+            time,
+            name: "before".into(),
+            description: String::new(),
+            parent: None,
+            ram: false,
+            state: None,
+        }
+    }
+
+    #[test]
+    fn accepts_only_valid_korean_dates_and_unambiguous_local_clock_times() {
+        assert!(matches!(Target::parse("2024-02-29"), Some(Target::Day(_))));
+        assert_eq!(
+            Target::parse("2026.12.28   00:00 KST"),
+            Some(Target::At(MIDNIGHT))
+        );
+        assert_eq!(
+            Target::parse("2026-12-28 00:10:20"),
+            Some(Target::At(MIDNIGHT + 620))
+        );
+        for invalid in [
+            "",
+            "2030-02-29",
+            "2026.12-28",
+            "2026-12-00",
+            "2026-01-01 24:00",
+            "2026-12-28 10:60:00",
+            "2026-12-28 11:00:60",
+            "2026-12-28 15:30 UTC",
+            "2026-12-28 10:20 KST 09:00",
+            "2026-12-28 1:9",
+            "2026-12-28 10:20:",
+            "2026-12-28 +1:00",
+            "한한국어",
+        ] {
+            assert_eq!(Target::parse(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn a_day_includes_midnight_but_not_either_adjacent_day_or_unknown_times() {
+        let data = [
+            point(Some(MIDNIGHT + 86400)),
+            point(Some(MIDNIGHT + 86399)),
+            point(Some(MIDNIGHT)),
+            point(Some(MIDNIGHT - 1)),
+            point(None),
+            point(Some(i64::MAX)),
+        ];
+        let mut rows = data.iter().collect();
+        let note = Target::parse("2026-12-28").unwrap().apply(&mut rows);
+        assert_eq!(note, "2026-12-28  ·  2개  ·  시각 미상 2개 제외");
+        assert_eq!(
+            rows.iter().filter_map(|p| p.time).collect::<Vec<_>>(),
+            [MIDNIGHT + 86399, MIDNIGHT]
+        );
+        assert_eq!(
+            recent(&data)
+                .iter()
+                .map(Date::to_string)
+                .collect::<Vec<_>>(),
+            ["2026-12-29", "2026-12-28", "2026-12-27"]
+        );
+    }
+
+    #[test]
+    fn keeps_every_same_second_candidate_and_shows_only_existing_sides() {
+        let data = [7, 3, 3, 1, 1, -8].map(|s| point(Some(MIDNIGHT + s)));
+        let mut rows = data.iter().collect();
+        let at = Target::At(MIDNIGHT + 3);
+        assert_eq!(at.apply(&mut rows), "직전 2개  ·  시각 일치 2개");
+        assert_eq!(
+            rows.iter()
+                .map(|p| p.time.unwrap() - MIDNIGHT)
+                .collect::<Vec<_>>(),
+            [1, 1, 3, 3]
+        );
+        assert_eq!(at.caption(rows[2]), "일치  ·  2026-12-28  00:00:03 KST");
+        let mut rows = data.iter().collect();
+        assert_eq!(
+            Target::At(MIDNIGHT + 2).apply(&mut rows),
+            "직전 2개  ·  직후 2개"
+        );
+        assert_eq!(
+            Target::At(MIDNIGHT + 10).apply(&mut rows),
+            "직전 2개  ·  직후 0개"
+        );
+        assert_eq!(
+            Target::At(MIDNIGHT).apply(&mut rows),
+            "직전 0개  ·  직후 2개"
+        );
+    }
+}
