@@ -42,7 +42,26 @@ enum Toggle {
     Regex,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum LogMark {
+    Error,
+    Warning,
+}
+
+impl LogMark {
+    fn pattern(self) -> &'static str {
+        // 메시지의 수준을 추측하지 않는다. 영어는 error_rate 같은 키 안의 부분 일치를 제외한다.
+        match self {
+            Self::Error => {
+                r"\b(?:err|errors?|fatal|panic|crit|critical|fail|failed|failure|exception)\b|오류|실패"
+            }
+            Self::Warning => r"\b(?:warn|warnings?)\b|경고",
+        }
+    }
+}
+
 pub(super) struct Find {
+    mark: Option<LogMark>,
     pub field: Entity<Input>,
     query: String,
     index: Option<usize>,
@@ -69,6 +88,13 @@ impl Pane {
     }
 
     pub(super) fn open_find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(find) = &mut self.find
+            && find.mark.take().is_some()
+        {
+            find.options = Options::default();
+            find.reset_results();
+            self.clear_selection();
+        }
         if self.find.is_none() {
             let field = Input::new(cx, "터미널 검색", "", true);
             cx.observe(&field, |this, field, cx| {
@@ -76,13 +102,14 @@ impl Pane {
                     && this
                         .find
                         .as_ref()
-                        .is_some_and(|f| f.query != field.read(cx).text)
+                        .is_some_and(|f| f.mark.is_none() && f.query != field.read(cx).text)
                 {
                     this.find_match(false, cx);
                 }
             })
             .detach();
             self.find = Some(Find {
+                mark: None,
                 field,
                 query: String::new(),
                 index: None,
@@ -93,6 +120,36 @@ impl Pane {
         }
         w.focus(&self.input_focus(cx), cx);
         cx.notify();
+    }
+
+    pub(super) fn next_log_mark(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let mark = match &self.find {
+            None => LogMark::Error,
+            Some(find) => match find.mark {
+                Some(LogMark::Error) => LogMark::Warning,
+                Some(LogMark::Warning) => LogMark::Error,
+                None => return, // 작성 중인 일반 검색어를 바꾸지 않는다.
+            },
+        };
+        self.show_log_mark(mark, w, cx);
+    }
+
+    fn show_log_mark(&mut self, mark: LogMark, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.target.read_only() {
+            return;
+        }
+        if self.find.is_none() {
+            self.open_find(w, cx);
+        }
+        let Some(find) = &mut self.find else { return };
+        find.mark = Some(mark);
+        find.options = Options {
+            regex: true,
+            case_sensitive: false,
+        };
+        find.reset_results();
+        w.focus(&find.field.read(cx).focus.clone(), cx);
+        self.find_match(false, cx);
     }
 
     pub(in super::super) fn search_log_text(
@@ -141,7 +198,10 @@ impl Pane {
         if find.field.read(cx).composing() {
             return;
         }
-        let query = find.field.read(cx).text.clone();
+        let query = match find.mark {
+            Some(mark) => mark.pattern().to_owned(),
+            None => find.field.read(cx).text.clone(),
+        };
         let current = find.index.take().filter(|_| query == find.query);
         find.error = None;
         find.query = query;
@@ -197,6 +257,7 @@ impl Pane {
             .h(px(35.))
             .px(px(8.))
             .gap(px(6.))
+            .when(self.target.read_only(), |v| v.px(px(5.)).gap(px(3.)))
             .flex_shrink_0()
             .border_t_1()
             .border_color(rgb(colors.rule));
@@ -207,7 +268,7 @@ impl Pane {
                 .aria_label(title)
                 .cursor_pointer()
                 .rounded(px(5.))
-                .px(px(6.))
+                .px(px(if self.target.read_only() { 5. } else { 6. }))
                 .h(px(24.))
                 .flex_shrink_0()
                 .hover(|s| s.bg(rgb(colors.hover)))
@@ -238,10 +299,55 @@ impl Pane {
                             if active { colors.accent } else { colors.muted },
                         ))
                 };
-            return bar
-                .gap(px(2.))
-                .px(px(5.))
-                .child(
+            let bar = bar.gap(px(2.)).px(px(5.));
+            let hits = label(
+                find.error.unwrap_or(&find.count).to_owned(),
+                11.,
+                if find.error.is_some() {
+                    colors.warning
+                } else {
+                    colors.muted
+                },
+            )
+            .px(px(3.))
+            .flex_shrink_0();
+            let bar = if let Some(selected) = find.mark {
+                // 기존 검색 포커스를 재사용해 확대·분할 전환과 Esc의 순서를 그대로 유지한다.
+                let tab = |id, title, hint, mark| {
+                    control(id, title)
+                        .aria_label(hint)
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| ToolLabel(SharedString::from(hint))).into()
+                        })
+                        .when(mark == selected, |v| {
+                            v.bg(rgb(colors.tint))
+                                .border_1()
+                                .border_color(rgb(colors.accent))
+                        })
+                        .on_click(cx.listener(move |p, _, w, cx| p.show_log_mark(mark, w, cx)))
+                };
+                bar.track_focus(&find.field.read(cx).focus)
+                    .child(tab(
+                        "log-errors",
+                        "오류",
+                        "오류·실패 표기 찾기",
+                        LogMark::Error,
+                    ))
+                    .child(tab(
+                        "log-warnings",
+                        "경고",
+                        "경고 표기 찾기",
+                        LogMark::Warning,
+                    ))
+                    .child(hits)
+                    .child(div().flex_1().min_w_0())
+                    .child(
+                        control("log-text", "⌘F")
+                            .aria_label("문구 검색으로 전환")
+                            .on_click(cx.listener(|p, _, w, cx| p.open_find(w, cx))),
+                    )
+            } else {
+                bar.child(
                     div()
                         .flex_1()
                         .min_w_0()
@@ -252,19 +358,7 @@ impl Pane {
                         .bg(rgb(colors.surface))
                         .child(find.field.clone()),
                 )
-                .child(
-                    label(
-                        find.error.unwrap_or(&find.count).to_owned(),
-                        11.,
-                        if find.error.is_some() {
-                            colors.warning
-                        } else {
-                            colors.muted
-                        },
-                    )
-                    .px(px(3.))
-                    .flex_shrink_0(),
-                )
+                .child(hits)
                 .child(
                     action(
                         "find-case",
@@ -278,6 +372,8 @@ impl Pane {
                     action("find-regex", ".*", "정규식 검색", find.options.regex)
                         .on_click(cx.listener(|p, _, w, cx| p.toggle_find(Toggle::Regex, w, cx))),
                 )
+            };
+            return bar
                 .child(
                     action("find-prev", "↑", "이전 결과  ⇧Enter", false)
                         .on_click(cx.listener(|p, _, _, cx| p.find_match(true, cx))),
@@ -291,11 +387,12 @@ impl Pane {
                         .on_click(cx.listener(|p, _, w, cx| p.close_find(w, cx))),
                 );
         }
-        let status = match self.retry {
+        let status: SharedString = match self.retry {
             Some(Retry::Waiting(delay)) => format!("SSH 연결 끊김 · {delay}초 후 자동 재연결"),
             Some(Retry::Connecting) => "SSH 재연결 중…".into(),
             None => self.warning.unwrap_or(self.status).to_owned(),
-        };
+        }
+        .into();
         bar.child(dot(if self.retry.is_some() {
             colors.warning
         } else if self.ready {
@@ -304,13 +401,24 @@ impl Pane {
             colors.muted
         }))
         .child(
-            label(status, 11., colors.muted)
+            label(status.clone(), 11., colors.muted)
+                .id("panel-status")
+                .tooltip(move |_, cx| cx.new(|_| ToolLabel(status.clone())).into())
                 .truncate()
                 .min_w_0()
                 .flex_1(),
         )
         .when(self.target.read_only(), |bar| {
             bar.child(
+                control("log-marks", "오류 찾기")
+                    .aria_label("오류·경고 표기 찾기 ⇧⌘E")
+                    .tooltip(|_, cx| {
+                        cx.new(|_| ToolLabel("오류·경고 표기 찾기  ⇧⌘E".into()))
+                            .into()
+                    })
+                    .on_click(cx.listener(|p, _, w, cx| p.next_log_mark(w, cx))),
+            )
+            .child(
                 control("log-oldest", "↑ 처음")
                     .aria_label("남아 있는 가장 오래된 로그로 이동 ⌘↑")
                     .on_click(cx.listener(|p, _, w, cx| p.move_log(LogMove::Oldest, w, cx))),
@@ -357,6 +465,55 @@ mod tests {
         options.case_sensitive = false;
         assert_eq!(count(options, "ERROR|WARN"), 4);
         assert_eq!(count(options, r"error.50\d"), 3);
+    }
+
+    #[test]
+    fn log_markers_count_occurrences_without_matching_parts_of_english_keys() {
+        let mut engine = new_engine(true);
+        engine.process_output(
+            concat!(
+                "[ERROR] err: failure CRIT FaTaL failed\r\n",
+                "error_rate warning_code terror warned exceptions\r\n",
+                "{\"level\":\"warning\",\"note\":\"ok\"}\r\n",
+                "오류가 발생했습니다. 연결 실패\r\n",
+                "WARN 경고 warnings\r\n"
+            )
+            .as_bytes(),
+        );
+        let options = Options {
+            regex: true,
+            case_sensitive: false,
+        };
+        let errors = options.search(&engine, LogMark::Error.pattern()).unwrap();
+        assert_eq!(errors.matches.len(), 8);
+        assert_eq!(
+            options
+                .search(&engine, LogMark::Warning.pattern())
+                .unwrap()
+                .matches
+                .len(),
+            4
+        );
+    }
+
+    #[test]
+    fn markers_follow_new_log_output_without_changing_literal_find() {
+        let mut engine = new_engine(true);
+        let options = Options {
+            regex: true,
+            ..Default::default()
+        };
+        let pattern = LogMark::Error.pattern();
+        assert!(options.search(&engine, pattern).unwrap().matches.is_empty());
+        engine.process_output(b"info\r\n[panic] exception\r\n");
+        assert_eq!(options.search(&engine, pattern).unwrap().matches.len(), 2);
+        assert!(
+            Options::default()
+                .search(&engine, pattern)
+                .unwrap()
+                .matches
+                .is_empty()
+        );
     }
 
     #[test]
