@@ -920,4 +920,56 @@ mod tests {
         assert_eq!(names(false), ["alpha", "archive", "beta", "web"]);
         assert_eq!(all[0].name, "beta");
     }
+
+    #[test]
+    fn arrows_clamp_at_list_ends_and_start_at_either_edge() {
+        let a = item("app", None, "", "성공");
+        let b = item("db", None, "", "성공");
+        let rows = [&a, &b];
+        let mut c = Cursor::default();
+        c.step(&rows, true);
+        assert_eq!(c.position(&rows), Some(1));
+        c.step(&rows, false);
+        assert_eq!(c.position(&rows), Some(1));
+        c.step(&rows, true);
+        assert_eq!(c.position(&rows), Some(0));
+        c.step(&rows, true);
+        assert_eq!(c.position(&rows), Some(0));
+        c.step(&[], false);
+        assert!(c.position(&rows).is_none());
+        c.step(&rows, false);
+        assert_eq!(c.position(&rows), Some(0));
+        assert!(c.reveal.take());
+        assert!(!c.reveal.take());
+    }
+
+    #[test]
+    fn keyboard_open_is_bound_to_a_unique_name_not_the_row_index() {
+        let a = item("api", None, "2026-01-02 08:00 UTC", "성공");
+        let b = item("billing", None, "2026-01-03 08:00 UTC", "성공");
+        let copy = item("api", None, "2026-01-04 08:00 UTC", "성공");
+        let mut c = Cursor::default();
+        c.step(&[&a, &b], false);
+        assert_eq!(c.position(&[&b, &a]), Some(1));
+        assert_eq!(c.position(&[&b]), None);
+        assert_eq!(c.position(&[&copy, &a]), None);
+        c.step(&[&b], true);
+        assert_eq!(c.position(&[&b]), Some(0));
+    }
+
+    #[test]
+    fn only_a_single_nonempty_search_selects_a_project_automatically() {
+        let a = item("app-dev", None, "", "성공");
+        let b = item("app-prod", None, "", "성공");
+        let mut c = Cursor::default();
+        c.search(&[&a], "dev");
+        assert_eq!(c.position(&[&a]), Some(0));
+        c.search(&[&a, &b], "app");
+        assert!(c.name.is_none());
+        c.search(&[&a], "  ");
+        assert!(c.name.is_none());
+        c.search(&[&b], "PROD");
+        c.search(&[], "removed");
+        assert!(c.name.is_none());
+    }
 }
