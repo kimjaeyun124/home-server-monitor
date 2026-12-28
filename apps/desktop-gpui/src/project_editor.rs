@@ -796,7 +796,26 @@ impl Dashboard {
 
 #[cfg(test)]
 mod tests {
-    use super::next_field;
+    use super::{issue_position, next_field};
+
+    #[test]
+    fn issue_navigation_wraps_both_ways_and_ignores_empty_results() {
+        for reverse in [false, true] {
+            assert_eq!(issue_position(0, false, 0, reverse), None);
+            assert_eq!(issue_position(0, true, 1, reverse), Some(0));
+        }
+        assert_eq!(issue_position(0, true, 7, true), Some(6));
+        assert_eq!(issue_position(6, true, 7, false), Some(0));
+        assert_eq!(issue_position(7, false, 7, true), Some(6));
+        assert_eq!(issue_position(7, false, 7, false), Some(0));
+    }
+
+    #[test]
+    fn correcting_the_active_field_does_not_skip_its_next_neighbour() {
+        assert_eq!(issue_position(2, true, 5, false), Some(3));
+        assert_eq!(issue_position(2, false, 4, false), Some(2));
+        assert_eq!(issue_position(2, false, 4, true), Some(1));
+    }
 
     #[test]
     fn tab_visits_the_whole_form_and_returns_to_first_or_last() {
