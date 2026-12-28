@@ -39,7 +39,7 @@ fn branch_or_file(input: &str, branch: bool) -> bool {
         }
 }
 
-fn domain(s: &str) -> bool {
+pub(super) fn domain(s: &str) -> bool {
     crate::dns::domain(s)
         && !s.contains('_')
         && s.rsplit_once('.')
