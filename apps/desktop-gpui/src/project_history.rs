@@ -755,7 +755,7 @@ impl Dashboard {
 mod tests {
     use super::*;
 
-    fn record(id: &str, action: &str, status: &str, time: &str) -> Event {
+    pub(super) fn record(id: &str, action: &str, status: &str, time: &str) -> Event {
         Event {
             id: id.to_owned(),
             release: id.to_owned(),
@@ -765,7 +765,7 @@ mod tests {
             status: status.into(),
         }
     }
-    fn project(name: &str, history: Vec<Event>) -> Project {
+    pub(super) fn project(name: &str, history: Vec<Event>) -> Project {
         Project {
             name: name.into(),
             config: Some(Spec {
@@ -837,11 +837,11 @@ mod tests {
             ],
         )];
         let mut c = HistoryCursor::default();
-        c.search(Zone::Utc, &all, "frontend", Scope::All);
+        c.search(Zone::Utc, &all, "frontend", Scope::All, &Days::default());
         assert!(c.selected.is_none());
-        c.search(Zone::Utc, &all, "  ", Scope::Failed);
+        c.search(Zone::Utc, &all, "  ", Scope::Failed, &Days::default());
         assert!(c.selected.is_none());
-        c.search(Zone::Utc, &all, "frontend", Scope::Failed);
+        c.search(Zone::Utc, &all, "frontend", Scope::Failed, &Days::default());
         assert_eq!(
             c.position(&Entry::select(Zone::Utc, &all, "frontend", Scope::Failed)),
             Some(0)

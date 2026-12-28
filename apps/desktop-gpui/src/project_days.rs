@@ -240,3 +240,108 @@ impl Dashboard {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{project, record};
+    use super::*;
+
+    fn sample() -> [Project; 2] {
+        [
+            project(
+                "api",
+                vec![
+                    record("new", "재배포", "성공", "31 16:00"),
+                    record("bad", "배포", "실패", "31 15:00"),
+                    record("base", "배포", "성공", "31 14:59"),
+                    record("early", "시작", "성공", "30 22:11"),
+                ],
+            ),
+            project(
+                "app",
+                vec![
+                    record("started", "자동 배포", "진행 중", "31 15:00"),
+                    record("bad", "중지", "실패", "31 15:00"),
+                    record("miss", "배포", "미확인", "??"),
+                ],
+            ),
+        ]
+    }
+
+    #[test]
+    fn buckets_follow_displayed_day_and_include_all_statuses_exactly_once() {
+        let all = sample();
+        let rows = Entry::select(Zone::Kst, &all, "", Scope::All);
+        let local = summarize(Zone::Kst, &rows);
+        let groups = local
+            .iter()
+            .rev()
+            .map(|(d, c)| (d.title(), c.0))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            groups,
+            [
+                ("2027-01-01".into(), [1, 2, 1, 0]),
+                ("2026-12-31".into(), [2, 0, 0, 0]),
+                ("시각 미상".into(), [0, 0, 0, 1]),
+            ]
+        );
+        let utc = summarize(Zone::Utc, &rows);
+        assert_eq!(utc.last_key_value().unwrap().1.0, [2, 2, 1, 0]);
+        assert_eq!(utc.values().map(Counts::total).sum::<usize>(), rows.len());
+        assert_eq!(local.values().map(Counts::total).sum::<usize>(), rows.len());
+    }
+
+    #[test]
+    fn selection_intersects_search_and_status_without_recomputing_latest_failure_from_older_runs() {
+        let all = sample();
+        let days = Days {
+            selected: Some(Day::from(Zone::Kst, &all[0].history[1])),
+            ..Default::default()
+        };
+        let mut cursor = HistoryCursor::default();
+        cursor.search(Zone::Kst, &all, "api", Scope::Failed, &days);
+        assert_eq!(cursor.selected, Some(("api".into(), "bad".into())));
+        cursor.search(Zone::Kst, &all, "api", Scope::LatestFailed, &days);
+        assert!(cursor.selected.is_none());
+        cursor.search(Zone::Kst, &all, "", Scope::Auto, &days);
+        assert_eq!(cursor.selected, Some(("app".into(), "started".into())));
+        cursor.search(Zone::Utc, &all, "", Scope::Auto, &days);
+        assert!(cursor.selected.is_none());
+        let mut rows = Entry::select(Zone::Kst, &all, "", Scope::All);
+        days.apply(Zone::Kst, &mut rows);
+        let keys = rows
+            .iter()
+            .map(|e| (e.project.name.as_str(), e.event.id.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            [
+                ("api", "new"),
+                ("api", "bad"),
+                ("app", "started"),
+                ("app", "bad")
+            ]
+        );
+    }
+
+    #[test]
+    fn undated_is_distinct_from_all_and_empty_matches_do_not_invent_dates() {
+        let all = sample();
+        let mut rows = Entry::select(Zone::Utc, &all, "", Scope::All);
+        let days = Days {
+            selected: Some(Day(None)),
+            ..Default::default()
+        };
+        days.apply(Zone::Utc, &mut rows);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].event.id, "miss");
+        assert!(
+            summarize(
+                Zone::Utc,
+                &Entry::select(Zone::Utc, &all, "impossible", Scope::All)
+            )
+            .is_empty()
+        );
+    }
+}
