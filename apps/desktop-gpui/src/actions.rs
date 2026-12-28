@@ -53,6 +53,19 @@ pub(super) enum Action {
     DisconnectBot,
 }
 
+impl Action {
+    // 내용 검토와 실제 적용 버튼이 같은 위치에 나타나도 한 번의 연속 클릭으로 두 단계를 넘기지 않는다.
+    fn accepts_submit_click(&self, count: usize) -> bool {
+        match self {
+            Self::CloudConfirm(_) | Self::CloudDisconnect => count == 1,
+            Self::Tunnel(prompt) if matches!(prompt.as_ref(), tunnel_page::Prompt::Confirm(_)) => {
+                count == 1
+            }
+            _ => true,
+        }
+    }
+}
+
 pub(super) struct Dialog {
     target: u32,
     action: Action,
@@ -1034,7 +1047,16 @@ impl Dashboard {
                                             },
                                             true,
                                         )
-                                        .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
+                                        .on_click(
+                                            cx.listener(|this, event: &ClickEvent, w, cx| {
+                                                if this.form.as_ref().is_some_and(|form| {
+                                                    form.action
+                                                        .accepts_submit_click(event.click_count())
+                                                }) {
+                                                    this.submit(w, cx)
+                                                }
+                                            }),
+                                        ),
                                     )
                                 },
                             ),
