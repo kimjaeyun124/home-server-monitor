@@ -123,10 +123,79 @@ impl<'a> Entry<'a> {
     }
 }
 
+// 갱신 때 같은 행 번호로 들어온 다른 실행을 열지 않는다.
+#[derive(Default)]
+struct HistoryCursor {
+    page: usize,
+    selected: Option<(String, String)>,
+    reveal: std::cell::Cell<bool>,
+}
+
+impl HistoryCursor {
+    fn page(&self, len: usize) -> usize {
+        self.page.min(len.saturating_sub(1) / PER_PAGE)
+    }
+
+    fn position(&self, rows: &[Entry<'_>]) -> Option<usize> {
+        let (name, id) = self.selected.as_ref()?;
+        let mut matches = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| &e.project.name == name && &e.event.id == id);
+        let (i, _) = matches.next()?;
+        (matches.next().is_none() && i / PER_PAGE == self.page(rows.len())).then_some(i)
+    }
+
+    fn search(&mut self, all: &[Project], text: &str, scope: Scope) {
+        *self = Self::default();
+        if !text.trim().is_empty()
+            && let [hit] = Entry::select(all, text, scope).as_slice()
+        {
+            self.selected = Some((hit.project.name.clone(), hit.event.id.clone()));
+        }
+    }
+
+    fn step(&mut self, rows: &[Entry<'_>], up: bool) {
+        if rows.is_empty() {
+            *self = Self::default();
+            return;
+        }
+        let first = self.page(rows.len()) * PER_PAGE;
+        let index = match (self.position(rows), up) {
+            (Some(i), true) => i.saturating_sub(1),
+            (Some(i), false) => (i + 1).min(rows.len() - 1),
+            (None, true) => (first + PER_PAGE).min(rows.len()) - 1,
+            (None, false) => first,
+        };
+        let hit = &rows[index];
+        self.selected = Some((hit.project.name.clone(), hit.event.id.clone()));
+        self.page = index / PER_PAGE;
+        self.reveal.set(true);
+    }
+}
+
+// 키를 누른 직후 한 번만 보이게 하여 이후의 수동 스크롤을 방해하지 않는다.
+fn reveal_entry(scroll: gpui::ScrollHandle) -> impl IntoElement {
+    gpui::canvas(
+        move |item, w, _| {
+            let view = scroll.bounds();
+            let shift =
+                (view.top() - item.top()).max(px(0.)) + (view.bottom() - item.bottom()).min(px(0.));
+            if shift != px(0.) {
+                scroll.set_offset(scroll.offset() + gpui::point(px(0.), shift));
+                w.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
 pub(super) struct Timeline {
     search: Entity<Input>,
     scope: Scope,
-    page: usize,
+    cursor: HistoryCursor,
     previous: gpui::Point<gpui::Pixels>,
 }
 
@@ -143,7 +212,11 @@ impl Dashboard {
                 if let Some(history) = &mut this.projects.timeline
                     && history.search == field
                 {
-                    history.page = 0;
+                    history.cursor.search(
+                        this.projects.list.as_deref().unwrap_or_default(),
+                        &field.read(cx).text,
+                        history.scope,
+                    );
                     this.projects.scroll.set_offset(Default::default());
                     cx.notify();
                 }
@@ -152,7 +225,7 @@ impl Dashboard {
             p.timeline = Some(Timeline {
                 search,
                 scope: Scope::All,
-                page: 0,
+                cursor: HistoryCursor::default(),
                 previous,
             });
         }
@@ -167,7 +240,7 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) -> bool {
         let p = &mut self.projects;
-        let Some(history) = &p.timeline else {
+        let Some(history) = &mut p.timeline else {
             return false;
         };
         let field = history.search.read(cx);
@@ -187,14 +260,34 @@ impl Dashboard {
                     self.toggle_history(w, cx);
                 }
             }
-            (false, "enter") if field.focus.is_focused(w) => {
+            (false, "up" | "down") | (_, "enter")
                 if !field.composing()
-                    && !e.is_held
-                    && !field.text.trim().is_empty()
-                    && let Some(all) = &p.list
-                    && let [hit] = Entry::select(all, &field.text, history.scope).as_slice()
+                    && (field.focus.is_focused(w) || self.focus.is_focused(w)) =>
+            {
+                let Some(all) = &p.list else { return false };
+                let rows = Entry::select(all, &field.text, history.scope);
+                if key.key != "enter" {
+                    history.cursor.step(&rows, key.key == "up");
+                    if history
+                        .cursor
+                        .position(&rows)
+                        .is_some_and(|i| i % PER_PAGE == 0)
+                    {
+                        p.scroll.set_offset(Default::default());
+                    }
+                } else if !e.is_held
+                    && let Some(i) = history.cursor.position(&rows)
                 {
-                    p.select_row(hit.project.name.clone());
+                    let hit = &rows[i];
+                    let name = hit.project.name.clone();
+                    if key.modifiers.platform {
+                        let target = hit.event.id.clone();
+                        if !target.is_empty() {
+                            self.project_request(Request::Log { name, target }, cx);
+                        }
+                    } else {
+                        p.select_row(name);
+                    }
                     w.focus(&self.focus, cx);
                 }
             }
@@ -264,7 +357,9 @@ impl Dashboard {
         let text = &history.search.read(cx).text;
         let rows = Entry::select(all, text, history.scope);
         let pages = rows.len().div_ceil(PER_PAGE);
-        let page = history.page.min(pages.saturating_sub(1));
+        let page = history.cursor.page(rows.len());
+        let selected = history.cursor.position(&rows);
+        let reveal = history.cursor.reveal.take();
         let mut filters = row().gap(px(4.)).flex_wrap();
         for (i, (scope, title)) in [
             (Scope::All, "전체"),
@@ -281,7 +376,11 @@ impl Dashboard {
                     move |this, _, _, cx| {
                         if let Some(h) = &mut this.projects.timeline {
                             h.scope = scope;
-                            h.page = 0;
+                            h.cursor.search(
+                                this.projects.list.as_deref().unwrap_or_default(),
+                                &h.search.read(cx).text,
+                                scope,
+                            );
                         }
                         this.projects.scroll.set_offset(Default::default());
                         cx.notify();
@@ -306,7 +405,10 @@ impl Dashboard {
                     paging = paging.child(button(("history-page", i), title, false).on_click(
                         cx.listener(move |this, _, _, cx| {
                             if let Some(h) = &mut this.projects.timeline {
-                                h.page = n;
+                                h.cursor = HistoryCursor {
+                                    page: n,
+                                    ..Default::default()
+                                };
                             }
                             this.projects.scroll.set_offset(Default::default());
                             cx.notify();
@@ -323,9 +425,9 @@ impl Dashboard {
             format!("{}건", rows.len())
         };
         let hint = if latest_failures {
-            "프로젝트별 최근 20건 중 마지막 배포가 실패한 경우입니다. 시작·중지는 제외합니다."
+            "마지막 배포 실패  ·  시작·중지 제외"
         } else {
-            "프로젝트별 최근 20건을 시작 시각순으로 표시합니다. 이름을 누르면 프로젝트가 열립니다."
+            "프로젝트별 최근 20건  ·  시작 시각순"
         };
         let mut panel = card()
             .p(px(16.))
@@ -356,7 +458,15 @@ impl Dashboard {
                             .into_any_element()
                     }),
             )
-            .child(label(hint, 12., MUTED))
+            .child(
+                row()
+                    .gap(px(6.))
+                    .flex_wrap()
+                    .child(label(hint, 12., MUTED))
+                    .when(!rows.is_empty(), |r| {
+                        r.child(label("↑↓ 선택    ↵ 프로젝트    ⌘↵ 로그", 12., MUTED).ml_auto())
+                    }),
+            )
             .child(filters);
         if rows.is_empty() {
             return panel.child(label(
@@ -377,6 +487,7 @@ impl Dashboard {
             .take(PER_PAGE)
             .enumerate()
         {
+            let pointed = selected == Some(page * PER_PAGE + i);
             let e = entry.event;
             let name = entry.project.name.clone();
             let target = Request::Log {
@@ -398,13 +509,30 @@ impl Dashboard {
                     .child(
                         row()
                             .id(("history-item", i))
+                            .when(pointed, |r| {
+                                r.bg(rgb(BLUE_BG)).relative().child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top(px(7.))
+                                        .bottom(px(7.))
+                                        .w(px(3.))
+                                        .rounded_full()
+                                        .bg(rgb(CPU)),
+                                )
+                            })
+                            .when(pointed && reveal, |r| {
+                                r.relative()
+                                    .child(reveal_entry(self.projects.scroll.clone()))
+                            })
                             .flex_1()
                             .min_w_0()
                             .p(px(5.))
+                            .pl(px(9.))
                             .gap(px(10.))
                             .cursor_pointer()
                             .rounded(px(7.))
-                            .hover(|r| r.bg(rgb(0xf5f8fd)))
+                            .when(!pointed, |r| r.hover(|s| s.bg(rgb(0xf5f8fd))))
                             .tooltip(move |_, cx| {
                                 cx.new(|_| ToolLabel(detail.clone().into())).into()
                             })
@@ -486,6 +614,74 @@ mod tests {
             history,
         }
     }
+    #[test]
+    fn crosses_partial_pages_in_both_directions_and_clamps_to_the_ends() {
+        let all = [project(
+            "app",
+            (0..PER_PAGE + 2)
+                .map(|i| record(&i.to_string(), "배포", "성공", "26 12:00"))
+                .collect(),
+        )];
+        let rows = Entry::select(&all, "", Scope::All);
+        let mut c = HistoryCursor::default();
+        c.step(&rows, true);
+        assert_eq!(c.position(&rows), Some(PER_PAGE - 1));
+        c.step(&rows, false);
+        assert_eq!(c.page, 1);
+        c.step(&rows, false);
+        c.step(&rows, false);
+        assert_eq!(c.position(&rows), Some(PER_PAGE + 1));
+        for _ in 0..PER_PAGE + 3 {
+            c.step(&rows, true);
+        }
+        assert_eq!(c.page, 0);
+        assert_eq!(c.position(&rows), Some(0));
+        c.step(&[], false);
+        assert!(c.position(&rows).is_none());
+    }
+
+    #[test]
+    fn tracks_the_same_project_and_event_across_insertions_and_rejects_ambiguity() {
+        let event = || record("same", "자동 배포", "실패", "26 12:00");
+        let mut all = vec![project("a", vec![event()]), project("b", vec![event()])];
+        let mut c = HistoryCursor::default();
+        c.step(&Entry::select(&all, "", Scope::All), false);
+        all[0]
+            .history
+            .insert(0, record("new", "시작", "성공", "26 12:01"));
+        assert_eq!(c.position(&Entry::select(&all, "", Scope::All)), Some(1));
+        all[0].history.push(event());
+        assert_eq!(c.position(&Entry::select(&all, "", Scope::All)), None);
+        all.remove(0);
+        assert_eq!(c.position(&Entry::select(&all, "", Scope::All)), None);
+    }
+
+    #[test]
+    fn selects_only_a_unique_nonempty_query_and_never_substitutes_a_later_refresh() {
+        let mut all = [project(
+            "frontend",
+            vec![
+                record("current", "배포", "실패", "26 12:00"),
+                record("old", "배포", "성공", "25 12:00"),
+            ],
+        )];
+        let mut c = HistoryCursor::default();
+        c.search(&all, "frontend", Scope::All);
+        assert!(c.selected.is_none());
+        c.search(&all, "  ", Scope::Failed);
+        assert!(c.selected.is_none());
+        c.search(&all, "frontend", Scope::Failed);
+        assert_eq!(
+            c.position(&Entry::select(&all, "frontend", Scope::Failed)),
+            Some(0)
+        );
+        all[0].history[0].id = "replacement".into();
+        assert!(
+            c.position(&Entry::select(&all, "frontend", Scope::Failed))
+                .is_none()
+        );
+    }
+
     #[test]
     fn interleaves_by_utc_minute_without_using_random_event_suffixes() {
         let all = [
