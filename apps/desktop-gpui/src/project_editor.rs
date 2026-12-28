@@ -78,7 +78,116 @@ fn text(field: &Entity<Input>, cx: &App) -> String {
     field.read(cx).text.trim().to_string()
 }
 
+struct RoutePreview {
+    url: Option<String>,
+    destination: String,
+}
+
+// 양식의 포트 설정만 예고한다. 실제 바인딩과 DNS, 인증서 상태는 알 수 없다.
+fn route_preview(
+    kind: Kind,
+    internal: &str,
+    port: &str,
+    host: &str,
+    https: bool,
+) -> (Option<RoutePreview>, &'static str) {
+    if https && host.is_empty() {
+        return (
+            None,
+            "도메인과 서버 로컬 포트를 지정하면 HTTPS 경로가 표시됩니다.",
+        );
+    }
+    if !host.is_empty() && !validation::domain(host) {
+        return (None, "도메인을 확인하면 예상 경로가 표시됩니다.");
+    }
+    let Ok(port) = validation::server_port(port, !host.is_empty()) else {
+        return (None, "서버 로컬 포트를 확인하면 예상 경로가 표시됩니다.");
+    };
+    if kind.compose() && host.is_empty() {
+        return (
+            None,
+            "게시 포트는 Compose 파일에서 설정합니다. 도메인을 쓰려면 서버 로컬 포트도 입력하세요.",
+        );
+    }
+    if port == 0 {
+        return (
+            None,
+            "서버 로컬 포트를 비워 두면 컨테이너 포트를 서버에 게시하지 않습니다.",
+        );
+    }
+    let mut path = RoutePreview {
+        url: None,
+        destination: format!("127.0.0.1:{port}"),
+    };
+    if !kind.compose() {
+        let Ok(internal) = validation::internal_port(internal) else {
+            return (None, "컨테이너 포트를 확인하면 예상 경로가 표시됩니다.");
+        };
+        path.destination
+            .push_str(&format!("  →  컨테이너 {internal}"));
+    }
+    if host.is_empty() {
+        return (Some(path), "서버 내부에서만 접속할 수 있습니다.");
+    }
+    let scheme = if https { "https" } else { "http" };
+    path.url = Some(format!("{scheme}://{}", host.to_ascii_lowercase()));
+    let note = match (kind.compose(), https) {
+        (true, true) => {
+            "Compose에 같은 로컬 포트를 TCP로 게시하세요. Caddy가 인증서를 발급·갱신합니다."
+        }
+        (true, false) => {
+            "Compose에 같은 로컬 포트를 TCP로 게시하세요. HTTP 연결에는 인증서를 쓰지 않습니다."
+        }
+        (false, true) => "DNS를 서버에 연결하세요. Caddy가 HTTPS 인증서를 발급·갱신합니다.",
+        (false, false) => "HTTP 연결은 암호화되지 않습니다. 인증서가 필요하면 HTTPS를 켜세요.",
+    };
+    (Some(path), note)
+}
+
 impl Editor {
+    fn route_note(&self, cx: &App) -> Div {
+        let (path, note) = route_preview(
+            self.kind,
+            self.internal.read(cx).text.trim(),
+            self.port.read(cx).text.trim(),
+            self.domain.read(cx).text.trim(),
+            self.https,
+        );
+        col()
+            .flex_1()
+            .min_w_0()
+            .gap(px(3.))
+            .when_some(path, |view, path| {
+                view.child(
+                    row()
+                        .gap(px(6.))
+                        .child(bold("예상 경로", 12.).flex_shrink_0())
+                        .when_some(path.url, |r, url| {
+                            // 도메인이 길어도 연결할 포트는 남기고 전체 주소는 도구 설명에 보여 준다.
+                            let tip = url
+                                .as_bytes()
+                                .chunks(54)
+                                .filter_map(|part| std::str::from_utf8(part).ok())
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            r.child(
+                                bold(url, 13.)
+                                    .text_color(rgb(CPU))
+                                    .min_w_0()
+                                    .id("project-route")
+                                    .truncate()
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| console::ToolLabel(tip.clone().into())).into()
+                                    }),
+                            )
+                            .child(label("→", 13., MUTED).flex_shrink_0())
+                        })
+                        .child(bold(path.destination, 13.).flex_shrink_0()),
+                )
+            })
+            .child(label(note, 12., MUTED))
+    }
+
     fn new_spec() -> Spec {
         Spec {
             file: default_file(Kind::Git).into(),
@@ -778,45 +887,85 @@ impl Dashboard {
                 .when_some(hints.source, validation::hint)
                 .when_some(e.references.as_ref(), |form, r| form.child(r.view(e, cx)));
         }
-        form=form.child(bold("포트 및 도메인",14.))
-            .child(row().id("domain-check").anchor_scroll(e.binding_anchor.clone()).gap(px(9.)).items_end()
-                 .when(!e.kind.compose(),|r|r.child(field("컨테이너 포트",&e.internal)))
-                 .child(field("서버 로컬 포트",&e.port)).child(field("도메인",&e.domain))
-                 .child(control("https",if e.https{"✓ HTTPS"}else{"HTTPS"},e.https).on_click(cx.listener(
-                      |this,_,_,cx|this.edit_project(cx,|edit,_|edit.https = !edit.https)))))
+        form = form
+            .child(bold("포트 및 도메인", 14.))
+            .child(
+                row()
+                    .id("domain-check")
+                    .anchor_scroll(e.binding_anchor.clone())
+                    .gap(px(9.))
+                    .items_end()
+                    .when(!e.kind.compose(), |r| {
+                        r.child(field("컨테이너 포트", &e.internal))
+                    })
+                    .child(field("서버 로컬 포트", &e.port))
+                    .child(field("도메인", &e.domain))
+                    .child(
+                        control("https", if e.https { "✓ HTTPS" } else { "HTTPS" }, e.https)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.edit_project(cx, |edit, _| edit.https = !edit.https)
+                            })),
+                    ),
+            )
             .when_some(hints.internal, validation::hint)
             .when_some(hints.port, validation::hint)
             .when_some(hints.domain, validation::hint)
-            .child(row().gap(px(8.)).child(label(if e.kind.compose(){
-                    "Compose에서 127.0.0.1로 게시한 포트를 지정하세요. 도메인은 서버를 가리켜야 합니다."
-                }else{"게시 포트는 서버 내부에서만 열립니다. 도메인을 서버에 연결하면 Caddy가 HTTPS 인증서를 발급·갱신합니다."},12.,MUTED).flex_1())
-                .child(control("project-dns","DNS 열기",false).on_click(cx.listener(|this,_,w,cx|{
-                    if this.monitor.read(cx).pve.active {
-                        this.guest_navigate(Page::Dns,w,cx);
-                    } else {
-                        this.live_navigate(Page::Dns,w,cx);
-                    }
-                }))))
-            .child(row().gap(px(6.)).flex_wrap().child(bold("환경 변수",14.))
-                .child(label(if e.kind.compose(){"Compose 치환용"}else{"실행 시 주입"},12.,MUTED))
-                .when(!e.variables.is_empty(),|row| row.child(
-                    control("find-variable", "변수 찾기  ⌘F", false)
-                    .ml_auto()
-                    .on_mouse_down(gpui::MouseButton::Left,keep_focus)
-                    .on_click(cx.listener(|this,_,w,cx|this.find_variable(w,cx)))))
-                .child(control("paste-vars","여러 줄 붙여넣기",false)
-                    .when(e.variables.is_empty(),|v|v.ml_auto()).on_mouse_down(gpui::MouseButton::Left,keep_focus)
-                    .on_click(cx.listener(|this,event:&ClickEvent,w,cx| {
-                        if event.click_count()==1 { this.preview_variables(w,cx); }
-                    })))
-                .child(control("add-var","＋ 변수",false).on_click(cx.listener(|this,_,w,cx|{
-                    this.edit_project(cx,|edit,cx| {
-                        let variable=Variable::new("",cx);
-                        w.focus(&variable.key.read(cx).focus.clone(),cx);
-                        edit.variables.push(variable);
-                        edit.reveal_focus.set(true);
-                    });
-                }))));
+            .child(
+                row().gap(px(8.)).child(e.route_note(cx)).child(
+                    control("project-dns", "DNS 열기", false)
+                        .flex_shrink_0()
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            if this.monitor.read(cx).pve.active {
+                                this.guest_navigate(Page::Dns, w, cx);
+                            } else {
+                                this.live_navigate(Page::Dns, w, cx);
+                            }
+                        })),
+                ),
+            )
+            .child(
+                row()
+                    .gap(px(6.))
+                    .flex_wrap()
+                    .child(bold("환경 변수", 14.))
+                    .child(label(
+                        if e.kind.compose() {
+                            "Compose 치환용"
+                        } else {
+                            "실행 시 주입"
+                        },
+                        12.,
+                        MUTED,
+                    ))
+                    .when(!e.variables.is_empty(), |row| {
+                        row.child(
+                            control("find-variable", "변수 찾기  ⌘F", false)
+                                .ml_auto()
+                                .on_mouse_down(gpui::MouseButton::Left, keep_focus)
+                                .on_click(cx.listener(|this, _, w, cx| this.find_variable(w, cx))),
+                        )
+                    })
+                    .child(
+                        control("paste-vars", "여러 줄 붙여넣기", false)
+                            .when(e.variables.is_empty(), |v| v.ml_auto())
+                            .on_mouse_down(gpui::MouseButton::Left, keep_focus)
+                            .on_click(cx.listener(|this, event: &ClickEvent, w, cx| {
+                                if event.click_count() == 1 {
+                                    this.preview_variables(w, cx);
+                                }
+                            })),
+                    )
+                    .child(control("add-var", "＋ 변수", false).on_click(cx.listener(
+                        |this, _, w, cx| {
+                            this.edit_project(cx, |edit, cx| {
+                                let variable = Variable::new("", cx);
+                                w.focus(&variable.key.read(cx).focus.clone(), cx);
+                                edit.variables.push(variable);
+                                edit.reveal_focus.set(true);
+                            });
+                        },
+                    ))),
+            );
         for (i, v) in e.variables.iter().enumerate() {
             let remove = Leave::Remove {
                 index: i,
