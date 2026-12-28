@@ -351,6 +351,47 @@ mod tests {
     }
 
     #[test]
+    fn lookup_distinguishes_modifier_sets_and_alternatives_on_the_same_row() {
+        assert_eq!(found("⌘D"), vec!["⌘D"]);
+        assert_eq!(found("cmd f"), vec!["⌘F"]);
+        for query in [
+            "⌘⇧F",
+            "cmd-shift-f",
+            "Shift + Command + F",
+            "커맨드 시프트 F",
+        ] {
+            assert_eq!(found(query), vec!["⇧⌘F"], "{query}");
+        }
+        assert!(found("cmd + home").is_empty());
+        assert!(found("shift enter cmd").is_empty());
+        assert!(found("cmd+c+a").is_empty());
+        assert_eq!(found("ctrl+shift+tab"), vec!["⌃Tab  /  ⇧⌃Tab"]);
+        assert!(found("분할 cmd").contains(&"⇧⌘D"));
+    }
+
+    #[test]
+    fn korean_key_names_and_numbered_tabs_find_the_actual_action() {
+        for q in [
+            "옵션 엔터",
+            "option+return",
+            "alt-enter",
+            "⌥Enter",
+            "로그 최신 일치",
+        ] {
+            assert_eq!(found(q), vec!["⌥Enter"], "{q}");
+        }
+        assert_eq!(found("커맨드+백스페이스"), vec!["⌘Backspace"]);
+        assert_eq!(found("컨트롤 tab"), vec!["⌃Tab  /  ⇧⌃Tab"]);
+        assert_eq!(found("로그 목록 열기"), vec!["↑  /  ↓  /  Enter"]);
+        for i in 1..=8 {
+            assert_eq!(found(&format!("⌘{i}")), vec!["⌘1~8"]);
+        }
+        assert_eq!(found("cmd 0"), vec!["⌘0"]);
+        assert!(found("cmd 9").is_empty());
+        assert!(found("⌥3").is_empty());
+    }
+
+    #[test]
     fn single_letter_is_a_key_and_plus_or_minus_can_be_literal() {
         assert_eq!(found("cmd + a"), vec!["⌘A  /  ⌘C"]);
         for q in ["+", "⌘+", "cmd + +", "cmd -", "⌘−"] {
