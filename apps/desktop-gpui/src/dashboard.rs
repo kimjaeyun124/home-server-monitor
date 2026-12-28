@@ -138,6 +138,71 @@ enum DockerMetric {
     Memory,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkStatus {
+    Draft,
+    Queued,
+    Running,
+    Check,
+}
+
+impl WorkStatus {
+    // 요청 중에도 편집 양식과 업로드 대기열은 유지된다. 현재 조치가 가능한 상태를 먼저 보여준다.
+    fn current(running: bool, check: bool, idle: Option<Self>) -> Option<Self> {
+        if running {
+            Some(Self::Running)
+        } else if check {
+            Some(Self::Check)
+        } else {
+            idle
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Draft => "작성 중",
+            Self::Queued => "대기 중",
+            Self::Running => "처리 중",
+            Self::Check => "확인 필요",
+        }
+    }
+
+    fn symbol(self) -> &'static str {
+        match self {
+            Self::Draft => "M4 17 16 5l3 3L7 20H4z M14 7l3 3 M11 20h9",
+            Self::Queued => "M12 3v11m-5-5 5 5 5-5 M4 15v5h16v-5",
+            Self::Running => TIMER,
+            Self::Check => "M12 3 2 20h20z M12 9v4 M12 16v.2",
+        }
+    }
+
+    fn color(self, palette: &Palette) -> u32 {
+        if self == Self::Check {
+            palette.warning
+        } else {
+            palette.accent
+        }
+    }
+
+    fn background(self, palette: &Palette) -> u32 {
+        if self == Self::Check && !palette.dark {
+            0xfff3e6
+        } else {
+            palette.tint
+        }
+    }
+
+    fn badge(self, palette: &Palette) -> Div {
+        label(self.label(), 11., self.color(palette))
+            .font_weight(FontWeight::MEDIUM)
+            .bg(rgb(self.background(palette)))
+            .rounded(px(5.))
+            .px(px(5.))
+            .py(px(2.))
+            .flex_shrink_0()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Overview,
@@ -489,6 +554,13 @@ impl Dashboard {
             .gap(px(3.))
             .children(links.map(|(page, title, path)| {
                 let active = self.page == page;
+                let status = match page {
+                    _ if active || (!is_pve && live.is_none()) => None,
+                    Page::Deployments => self.projects.work_status(),
+                    Page::Storage => self.files.work_status(),
+                    _ => None,
+                };
+                let palette = if dark { colors } else { &terminal_theme::LIGHT };
                 let color = match (dark, active) {
                     (true, true) => colors.accent,
                     (true, false) => colors.output,
@@ -522,11 +594,28 @@ impl Dashboard {
                             }
                         }
                     }))
-                    .child(icon(path, color, if narrow { 15. } else { 17. }))
+                    .child(match status.filter(|_| narrow) {
+                        Some(state) => icon(state.symbol(), state.color(palette), 15.),
+                        None => icon(path, color, if narrow { 15. } else { 17. }),
+                    })
                     .child(
                         label(title, if narrow { 12. } else { 13. }, color)
                             .font_weight(FontWeight::SEMIBOLD),
                     )
+                    .when_some(status, |el, state| {
+                        let hint = match page {
+                            Page::Deployments if is_pve => "배포 관리 → 프로젝트",
+                            _ => title,
+                        };
+                        let description = format!("{hint}  ·  {}", state.label());
+                        el.role(gpui::Role::Button)
+                            .aria_label(description.clone())
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| console::ToolLabel(description.clone().into()))
+                                    .into()
+                            })
+                            .when(!narrow, |el| el.child(state.badge(palette).ml_auto()))
+                    })
                     .when_some(
                         count.filter(|_| !narrow && page == Page::Docker),
                         |el, count| {
@@ -1588,6 +1677,17 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_prioritizes_processing_and_unknown_results_over_retained_inputs() {
+        use WorkStatus::*;
+        for idle in [Some(Draft), Some(Queued), None] {
+            assert_eq!(WorkStatus::current(true, false, idle), Some(Running));
+            assert_eq!(WorkStatus::current(true, true, idle), Some(Running));
+            assert_eq!(WorkStatus::current(false, true, idle), Some(Check));
+            assert_eq!(WorkStatus::current(false, false, idle), idle);
+        }
+    }
 
     #[test]
     fn repeated_clicks_keep_the_review_until_a_separate_confirmation() {
