@@ -1019,6 +1019,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn marked_spans_follow_the_filtered_text_without_rewriting_it() {
+        let text = "오류: Build 빌드 [가림] bUiLd";
+        let parts = match_spans(text, "  build ")
+            .into_iter()
+            .map(|r| &text[r])
+            .collect::<Vec<_>>();
+        assert_eq!(parts, ["Build", "bUiLd"]);
+        assert_eq!(Line::select(&Line::read(text), None, " build "), [0]);
+        assert!(match_spans(text, " \t ").is_empty());
+        assert!(match_spans(text, "숨겨진 값").is_empty());
+        assert_eq!(&text[match_spans(text, "빌드")[0].clone()], "빌드");
+    }
+
+    #[test]
+    fn folded_search_uses_original_byte_boundaries_even_inside_expansions() {
+        let text = "İ: K ↔ 이미지 ΟΣ";
+        for (query, shown) in [
+            ("i", "İ"),
+            ("\u{307}", "İ"),
+            ("i\u{307}: k", "İ: K"),
+            ("K", "K"),
+            ("이미지", "이미지"),
+            ("ος", "ΟΣ"),
+        ] {
+            let spans = match_spans(text, query);
+            assert_eq!(spans.len(), 1);
+            assert_eq!(&text[spans[0].clone()], shown);
+        }
+    }
+
+    #[test]
+    fn adjacent_hits_share_a_single_highlight_in_large_logs() {
+        let hits = match_spans(&"Aa".repeat(16_000), "a");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0], 0..32_000);
+        assert_eq!(match_spans("aa bb aa", "a"), [0..2, 6..8]);
+    }
+
+    #[test]
     fn classifies_build_diagnostics_without_changing_the_output() {
         for text in [
             "#6 ERROR: exit 1",
