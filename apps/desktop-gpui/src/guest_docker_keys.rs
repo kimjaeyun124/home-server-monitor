@@ -139,3 +139,54 @@ pub(super) fn reveal(scroll: gpui::ScrollHandle) -> impl IntoElement {
     .absolute()
     .inset_0()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn follows_id_after_resorting_but_never_reuses_a_position_or_short_id() {
+        let mut c = Cursor::default();
+        let first = Entry::Container("a".repeat(64));
+        let other = Entry::Container("b".repeat(64));
+        let replaced = Entry::Container(format!("{}b", "a".repeat(63)));
+        c.step(&[first.clone(), other.clone()], false);
+        assert_eq!(c.position(&[other.clone(), first.clone()]), Some(1));
+        assert_eq!(c.position(&[replaced, other]), None);
+        assert_eq!(c.position(&[first.clone(), first]), None);
+        assert_eq!(c.step(&[], false), None);
+        assert!(c.current.is_none());
+    }
+
+    #[test]
+    fn group_names_cannot_collide_with_a_container_or_an_unassigned_group() {
+        let mut c = Cursor::default();
+        let key = "f".repeat(64);
+        c.back_to(Some(key.clone()));
+        assert!(c.group(Some(&key)));
+        assert!(!c.group(None));
+        assert!(!c.container(&key));
+        assert_eq!(c.position(&[Entry::Container(key)]), None);
+        c.back_to(None);
+        assert!(c.group(None));
+        assert!(!c.group(Some("unassigned")));
+    }
+
+    #[test]
+    fn keyboard_steps_stop_at_edges_and_request_one_scroll() {
+        let rows = [
+            Entry::Group(Some("a".into())),
+            Entry::Group(Some("b".into())),
+            Entry::Group(None),
+        ];
+        let mut c = Cursor::default();
+        assert_eq!(c.step(&rows, true), Some(2));
+        assert!(c.reveal());
+        assert!(!c.reveal());
+        assert_eq!(c.step(&rows, false), Some(2));
+        assert_eq!(c.step(&rows, true), Some(1));
+        assert_eq!(c.step(&rows, true), Some(0));
+        assert_eq!(c.step(&rows, true), Some(0));
+        assert!(c.group(Some("a")));
+    }
+}
