@@ -9,6 +9,8 @@ use discard::Leave;
 mod validation;
 #[path = "project_variable_find.rs"]
 mod variable_find;
+#[path = "project_variable_paste.rs"]
+mod variable_paste;
 
 struct Variable {
     key: Entity<Input>,
@@ -53,6 +55,7 @@ pub(super) struct Editor {
     auto: bool,
     variables: Vec<Variable>,
     finder: Option<variable_find::Finder>,
+    paste: Option<variable_paste::Preview>,
     yaml: Option<String>,
     yaml_focus: gpui::FocusHandle,
     stored_yaml: bool,
@@ -132,6 +135,7 @@ impl Editor {
             https: spec.https,
             auto: spec.auto,
             finder: None,
+            paste: None,
             variables: spec.env.keys().map(|k| Variable::new(k, cx)).collect(),
             yaml: None,
             yaml_focus: cx.focus_handle(),
@@ -454,6 +458,9 @@ impl Dashboard {
         if let Some(picker) = e.branch_picker(cx) {
             return picker.view(e, w, cx);
         }
+        if let Some(preview) = &e.paste {
+            return preview.view(cx);
+        }
         if let Some(finder) = &e.finder {
             return finder.view(e.variables.len(), w, cx);
         }
@@ -677,14 +684,19 @@ impl Dashboard {
                         this.live_navigate(Page::Dns,w,cx);
                     }
                 }))))
-            .child(row().gap(px(6.)).child(bold("환경 변수",14.))
+            .child(row().gap(px(6.)).flex_wrap().child(bold("환경 변수",14.))
                 .child(label(if e.kind.compose(){"Compose 치환용"}else{"실행 시 주입"},12.,MUTED))
                 .when(!e.variables.is_empty(),|row| row.child(
                     control("find-variable", "변수 찾기  ⌘F", false)
                     .ml_auto()
                     .on_mouse_down(gpui::MouseButton::Left,keep_focus)
                     .on_click(cx.listener(|this,_,w,cx|this.find_variable(w,cx)))))
-                .child(control("add-var","＋ 변수",false).when(e.variables.is_empty(),|v|v.ml_auto()).on_click(cx.listener(|this,_,w,cx|{
+                .child(control("paste-vars","여러 줄 붙여넣기",false)
+                    .when(e.variables.is_empty(),|v|v.ml_auto()).on_mouse_down(gpui::MouseButton::Left,keep_focus)
+                    .on_click(cx.listener(|this,event:&ClickEvent,w,cx| {
+                        if event.click_count()==1 { this.preview_variables(w,cx); }
+                    })))
+                .child(control("add-var","＋ 변수",false).on_click(cx.listener(|this,_,w,cx|{
                     this.edit_project(cx,|edit,cx| {
                         let variable=Variable::new("",cx);
                         w.focus(&variable.key.read(cx).focus.clone(),cx);
