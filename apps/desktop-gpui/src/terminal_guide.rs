@@ -506,4 +506,39 @@ mod tests {
             HELP.iter().map(|s| s.2.len()).sum::<usize>()
         );
     }
+
+    fn groups(query: &str) -> Vec<&'static str> {
+        let query = normalize(query);
+        sections()
+            .filter(|(group, _, rows)| {
+                rows.iter()
+                    .any(|(title, key)| matches(&query, group, title, key))
+            })
+            .map(|s| s.0)
+            .collect()
+    }
+
+    #[test]
+    fn shared_keys_keep_their_screen_context_and_respect_modifiers() {
+        assert_eq!(groups("cmd + enter"), ["검색·로그", "직접 배포"]);
+        assert_eq!(groups("커맨드 2"), ["탭·분할", "대시보드"]);
+        assert_eq!(groups("터미널 cmd 2"), ["탭·분할"]);
+        assert_eq!(groups("cmd j"), ["Proxmox"]);
+        assert!(groups("cmd shift j").is_empty());
+        assert!(groups("cmd shift enter").is_empty());
+        assert_eq!(groups("배포 cmd shift g"), ["직접 배포"]);
+        assert_eq!(groups("반복 진단 시프트 엔터"), ["배포 로그"]);
+    }
+
+    #[test]
+    fn search_finds_korean_and_english_action_names_in_the_correct_sections() {
+        assert_eq!(groups("프록스목스 게스트 엔터"), ["Proxmox"]);
+        assert_eq!(groups("도커 그룹"), ["Docker"]);
+        assert_eq!(groups("파일 cmd f"), ["파일"]);
+        assert_eq!(groups("배포 오류"), ["직접 배포"]);
+        assert_eq!(groups("클라우드플레어 dns enter"), ["Cloudflare"]);
+        assert_eq!(groups("SSH 도커"), ["검색·로그"]);
+        assert_eq!(groups("ubuntu codex cmd i"), ["탭·분할"]);
+        assert!(groups("파일 cmd j").is_empty());
+    }
 }
