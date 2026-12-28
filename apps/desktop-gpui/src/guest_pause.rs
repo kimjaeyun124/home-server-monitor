@@ -196,3 +196,48 @@ impl Panel {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn guest() -> Guest {
+        serde_json::from_value(serde_json::json!({
+            "node":"lab","type":"qemu","name":"worker","vmid":110,"status":"running"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn previous_review_cannot_pause_a_new_session_on_the_same_guest() {
+        let source = guest();
+        let session = Arc::new(());
+        let review = Arc::downgrade(&session);
+        assert!(same_guest(&source, &review, Some((&source, &session))));
+        assert!(!same_guest(&source, &review, None));
+        drop(session);
+        assert!(!same_guest(
+            &source,
+            &review,
+            Some((&source, &Arc::new(())))
+        ));
+    }
+
+    #[test]
+    fn review_cannot_pause_another_guest_or_a_changed_power_state() {
+        let source = guest();
+        let session = Arc::new(());
+        let review = Arc::downgrade(&session);
+        let mut other = guest();
+        other.vmid = 111;
+        let mut renamed = guest();
+        renamed.name = "new-worker".into();
+        let mut moved = guest();
+        moved.node = "other".into();
+        let mut stopped = guest();
+        stopped.status = "stopped".into();
+        for target in [other, renamed, moved, stopped] {
+            assert!(!same_guest(&source, &review, Some((&target, &session))));
+        }
+    }
+}
