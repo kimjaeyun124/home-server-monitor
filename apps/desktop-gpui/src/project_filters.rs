@@ -198,3 +198,114 @@ impl Details {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(name: &str, kind: Option<Kind>, runtime: Option<Runtime>) -> Project {
+        Project {
+            name: name.into(),
+            runtime,
+            history: vec![],
+            config: kind.map(|kind| Spec {
+                kind,
+                auto: kind.repository(),
+                ..Spec::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn missing_status_is_not_a_stop_or_a_missing_container() {
+        let set = [
+            item("stopped", Some(Kind::Image), Some(Runtime::Stopped)),
+            item("no-container", Some(Kind::Image), Some(Runtime::Missing)),
+            item("unknown", Some(Kind::Image), None),
+            item("mixed", Some(Kind::Compose), Some(Runtime::Partial)),
+            item("mismatch", Some(Kind::Git), Some(Runtime::Conflict)),
+            item("live", Some(Kind::Yaml), Some(Runtime::Running)),
+        ];
+        for p in &set {
+            let mut d = Details {
+                state: p.runtime.map_or(Choice::Missing, Choice::Value),
+                ..Details::default()
+            };
+            assert!(d.matches(p));
+            assert_eq!(set.iter().filter(|row| d.matches(row)).count(), 1);
+            d.expanded = true;
+            assert!(d.matches(p));
+        }
+        for (state, _) in STATES {
+            assert_eq!(set.iter().filter(|p| state.matches(p.runtime)).count(), 1);
+        }
+    }
+
+    #[test]
+    fn method_is_based_on_active_configuration_only() {
+        let set = [
+            None,
+            Some(Kind::Git),
+            Some(Kind::Compose),
+            Some(Kind::Yaml),
+            Some(Kind::Image),
+        ]
+        .map(|kind| item("api", kind, None));
+        for (method, _) in METHODS {
+            let d = Details {
+                method,
+                ..Details::default()
+            };
+            assert_eq!(set.iter().filter(|p| d.matches(p)).count(), 1);
+        }
+        let d = Details {
+            method: Choice::Missing,
+            ..Details::default()
+        };
+        assert!(d.matches(&set[0]));
+        assert!(!d.matches(&set[1]));
+        assert!(
+            !Details {
+                expanded: true,
+                ..Details::default()
+            }
+            .active()
+        );
+    }
+
+    #[test]
+    fn detailed_conditions_intersect_existing_scope_and_query_without_resetting_either() {
+        let mut set = [
+            item("api-stopped", Some(Kind::Compose), Some(Runtime::Stopped)),
+            item("api-other", Some(Kind::Compose), Some(Runtime::Stopped)),
+            item("api-running", Some(Kind::Compose), Some(Runtime::Running)),
+            item("api-dockerfile", Some(Kind::Git), Some(Runtime::Stopped)),
+            item("web", Some(Kind::Compose), Some(Runtime::Stopped)),
+        ];
+        set[1].config.as_mut().unwrap().auto = false;
+        let mut filter = Filter {
+            scope: Scope::Auto,
+            recent: true,
+            details: Details {
+                expanded: false,
+                method: Choice::Value(Kind::Compose),
+                state: Choice::Value(Runtime::Stopped),
+            },
+        };
+        let names = |filter: &Filter| {
+            filter
+                .rows(&set, "api", OffsetDateTime::UNIX_EPOCH)
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&filter), ["api-stopped"]);
+        filter.details.expanded = true;
+        assert_eq!(names(&filter), ["api-stopped"]);
+        filter.details = Details::default();
+        assert_eq!(
+            names(&filter),
+            ["api-dockerfile", "api-running", "api-stopped"]
+        );
+    }
+}

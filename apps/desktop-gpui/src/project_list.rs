@@ -820,7 +820,7 @@ mod tests {
         let all = [p, item("store-backup", None, "", "성공")];
         let mut filter = Filter {
             scope: Scope::Auto,
-            recent: false,
+            ..Filter::default()
         };
         assert_eq!(
             filter
@@ -868,7 +868,7 @@ mod tests {
         all[3].config = None;
         let filter = Filter {
             scope: Scope::Routes,
-            recent: false,
+            ..Filter::default()
         };
         let names = |q: &str| {
             filter
@@ -923,8 +923,8 @@ mod tests {
         all[3].history.clear();
         let names = |recent| {
             Filter {
-                scope: Scope::All,
                 recent,
+                ..Filter::default()
             }
             .rows(&all, "", OffsetDateTime::UNIX_EPOCH)
             .into_iter()
