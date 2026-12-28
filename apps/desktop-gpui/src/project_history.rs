@@ -3,6 +3,10 @@ use super::*;
 use crate::dashboard::console::ToolLabel;
 use crate::deploy_client::Event;
 
+#[path = "project_days.rs"]
+mod project_days;
+use project_days::Days;
+
 const PER_PAGE: usize = 15;
 const FAILURE_FG: u32 = 0x954807;
 const FAILURE_BG: u32 = 0xfff6ec;
@@ -172,11 +176,14 @@ impl HistoryCursor {
         (matches.next().is_none() && i / PER_PAGE == self.page(rows.len())).then_some(i)
     }
 
-    fn search(&mut self, zone: Zone, all: &[Project], text: &str, scope: Scope) {
+    fn search(&mut self, zone: Zone, all: &[Project], text: &str, scope: Scope, days: &Days) {
         *self = Self::default();
-        if !text.trim().is_empty()
-            && let [hit] = Entry::select(zone, all, text, scope).as_slice()
-        {
+        if text.trim().is_empty() && !days.filtered() {
+            return;
+        }
+        let mut rows = Entry::select(zone, all, text, scope);
+        days.apply(zone, &mut rows);
+        if let [hit] = rows.as_slice() {
             self.selected = Some((hit.project.name.clone(), hit.event.id.clone()));
         }
     }
@@ -221,6 +228,7 @@ pub(super) fn reveal_entry(scroll: gpui::ScrollHandle) -> impl IntoElement {
 pub(super) struct Timeline {
     search: Entity<Input>,
     scope: Scope,
+    days: Days,
     cursor: HistoryCursor,
     previous: gpui::Point<gpui::Pixels>,
 }
@@ -233,10 +241,11 @@ impl Timeline {
         cx: &gpui::App,
     ) -> bool {
         let query = &self.search.read(cx).text;
-        if query.trim().is_empty() {
+        if query.trim().is_empty() && !self.days.filtered() && !self.days.expanded {
             return false;
         }
-        self.cursor.search(zone, all, query, self.scope);
+        self.days.page = 0;
+        self.cursor.search(zone, all, query, self.scope, &self.days);
         true
     }
 }
@@ -254,11 +263,13 @@ impl Dashboard {
                 if let Some(history) = &mut this.projects.timeline
                     && history.search == field
                 {
+                    history.days.page = 0;
                     history.cursor.search(
                         this.projects.zone,
                         this.projects.list.as_deref().unwrap_or_default(),
                         &field.read(cx).text,
                         history.scope,
+                        &history.days,
                     );
                     this.projects.scroll.set_offset(Default::default());
                     cx.notify();
@@ -268,6 +279,7 @@ impl Dashboard {
             p.timeline = Some(Timeline {
                 search,
                 scope: Scope::All,
+                days: Days::default(),
                 cursor: HistoryCursor::default(),
                 previous,
             });
@@ -297,8 +309,20 @@ impl Dashboard {
                 if e.is_held || field.composing() {
                     return true;
                 }
-                if field.focus.is_focused(w) && !field.text.is_empty() {
+                if history.days.expanded {
+                    history.days.expanded = false;
+                } else if field.focus.is_focused(w) && !field.text.is_empty() {
                     history.search.update(cx, |s, cx| s.set(String::new(), cx));
+                } else if history.days.filtered() {
+                    history.days = Days::default();
+                    history.cursor.search(
+                        p.zone,
+                        p.list.as_deref().unwrap_or_default(),
+                        &field.text,
+                        history.scope,
+                        &history.days,
+                    );
+                    p.scroll.set_offset(Default::default());
                 } else {
                     self.toggle_history(w, cx);
                 }
@@ -308,7 +332,8 @@ impl Dashboard {
                     && (field.focus.is_focused(w) || self.focus.is_focused(w)) =>
             {
                 let Some(all) = &p.list else { return false };
-                let rows = Entry::select(p.zone, all, &field.text, history.scope);
+                let mut rows = Entry::select(p.zone, all, &field.text, history.scope);
+                history.days.apply(p.zone, &mut rows);
                 if key.key != "enter" {
                     history.cursor.step(&rows, key.key == "up");
                     if history
@@ -472,7 +497,10 @@ impl Dashboard {
         cx: &Context<Self>,
     ) -> Div {
         let text = &history.search.read(cx).text;
-        let rows = Entry::select(self.projects.zone, all, text, history.scope);
+        let mut rows = Entry::select(self.projects.zone, all, text, history.scope);
+        let summary = (history.days.expanded && !rows.is_empty())
+            .then(|| history.days.summary(self.projects.zone, &rows, cx));
+        history.days.apply(self.projects.zone, &mut rows);
         let pages = rows.len().div_ceil(PER_PAGE);
         let page = history.cursor.page(rows.len());
         let selected = history.cursor.position(&rows);
@@ -493,11 +521,13 @@ impl Dashboard {
                     move |this, _, _, cx| {
                         if let Some(h) = &mut this.projects.timeline {
                             h.scope = scope;
+                            h.days.page = 0;
                             h.cursor.search(
                                 this.projects.zone,
                                 this.projects.list.as_deref().unwrap_or_default(),
                                 &h.search.read(cx).text,
                                 scope,
+                                &h.days,
                             );
                         }
                         this.projects.scroll.set_offset(Default::default());
@@ -555,6 +585,9 @@ impl Dashboard {
                     .gap(px(9.))
                     .child(bold("최근 이력", 15.))
                     .child(label(count, 12., MUTED))
+                    .when(all.iter().any(|p| !p.history.is_empty()), |r| {
+                        r.child(history.days.toggle(cx))
+                    })
                     .child(
                         div()
                             .ml_auto()
@@ -563,18 +596,25 @@ impl Dashboard {
                             .max_w(px(315.))
                             .child(history.search.clone()),
                     )
-                    .child(if text.is_empty() && history.scope == Scope::All {
-                        label("⌘F", 11., MUTED).into_any_element()
-                    } else {
-                        button("history-clear", "초기화", false)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(h) = &mut this.projects.timeline {
-                                    h.scope = Scope::All;
-                                    h.search.update(cx, |s, cx| s.set(String::new(), cx));
-                                }
-                            }))
-                            .into_any_element()
-                    }),
+                    .child(
+                        if text.is_empty()
+                            && history.scope == Scope::All
+                            && !history.days.filtered()
+                        {
+                            label("⌘F", 11., MUTED).into_any_element()
+                        } else {
+                            button("history-clear", "초기화", false)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(h) = &mut this.projects.timeline {
+                                        h.scope = Scope::All;
+                                        h.days = Days::default();
+                                        h.cursor = HistoryCursor::default();
+                                        h.search.update(cx, |s, cx| s.set(String::new(), cx));
+                                    }
+                                }))
+                                .into_any_element()
+                        },
+                    ),
             )
             .child(
                 row()
@@ -585,11 +625,15 @@ impl Dashboard {
                         r.child(label("↑↓ 선택    ↵ 프로젝트    ⌘↵ 로그", 12., MUTED).ml_auto())
                     }),
             )
-            .child(filters);
+            .child(filters)
+            .children(summary)
+            .children(history.days.selection(cx));
         if rows.is_empty() {
             return panel.child(label(
                 if all.iter().all(|p| p.history.is_empty()) {
                     "아직 기록된 작업이 없습니다."
+                } else if history.days.filtered() {
+                    "선택한 날짜에 조건과 일치하는 기록이 없습니다. 작업일을 해제하거나 조건을 바꾸세요."
                 } else if latest_failures && text.trim().is_empty() {
                     "조회한 기록에서 마지막 배포가 실패한 프로젝트가 없습니다."
                 } else {
