@@ -40,6 +40,7 @@ pub(in crate::dashboard) struct Trend {
     pub(super) signal: Option<Signal>,
     limit: usize,
     hover: Option<f32>,
+    together: bool,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
@@ -49,6 +50,7 @@ impl Default for Trend {
             signal: None,
             limit: 60,
             hover: None,
+            together: false,
             bounds: Default::default(),
         }
     }
@@ -116,8 +118,22 @@ impl Data {
         hover.map_or(self.peak, |x| Self::index(x, self.values.len()))
     }
 
-    fn paint(&self, b: Bounds<Pixels>, selected: usize, color: u32, w: &mut Window) {
-        let x = |i| b.left() + b.size.width * (i as f32 / (self.values.len() - 1).max(1) as f32);
+    // 개별 센서의 기록은 누락 때 비워지므로 끝에서 맞춰야 같은 회차가 된다.
+    fn aligned(&self, count: usize, index: usize) -> Option<f32> {
+        let start = count.checked_sub(self.values.len())?;
+        self.values.get(index.checked_sub(start)?).copied()
+    }
+
+    fn shared_cursor(main: Option<&Self>, count: usize, hover: Option<f32>) -> usize {
+        match hover {
+            Some(x) => Self::index(x, count),
+            None => main.map_or(count.saturating_sub(1), |d| count - d.values.len() + d.peak),
+        }
+    }
+
+    fn paint(&self, b: Bounds<Pixels>, count: usize, selected: usize, color: u32, w: &mut Window) {
+        let start = count - self.values.len();
+        let x = |i| b.left() + b.size.width * (i as f32 / (count - 1).max(1) as f32);
         let y = |v| b.bottom() - b.size.height * ((v - self.floor) / (self.ceiling - self.floor));
         let mut grid = PathBuilder::stroke(px(1.));
         for level in [self.floor, (self.floor + self.ceiling) * 0.5, self.ceiling] {
@@ -129,9 +145,9 @@ impl Data {
         }
         let mut line = PathBuilder::stroke(px(2.));
         let mut area = PathBuilder::fill();
-        area.move_to(b.bottom_left());
+        area.move_to(point(x(start), b.bottom()));
         for (i, &v) in self.values.iter().enumerate() {
-            let p = point(x(i), y(v));
+            let p = point(x(i + start), y(v));
             area.line_to(p);
             if i == 0 {
                 line.move_to(p)
@@ -154,11 +170,26 @@ impl Data {
         if let Ok(path) = line.build() {
             w.paint_path(path, rgb(color));
         }
-        let marker = point(x(selected), y(self.values[selected]));
         w.paint_quad(fill(
-            Bounds::new(point(marker.x, b.top()), size(px(1.), b.size.height)),
+            Bounds::new(point(x(selected), b.top()), size(px(1.), b.size.height)),
             rgb(color).alpha(0.48),
         ));
+        let Some(reading) = self.aligned(count, selected) else {
+            if self.values.len() == 1 {
+                w.paint_quad(
+                    fill(
+                        Bounds::new(
+                            point(b.right() - px(3.), y(self.values[0]) - px(3.)),
+                            size(px(6.), px(6.)),
+                        ),
+                        rgb(color),
+                    )
+                    .corner_radii(px(3.)),
+                );
+            }
+            return;
+        };
+        let marker = point(x(selected), y(reading));
         for (radius, ink) in [(5., 0xffffff), (3.5, color)] {
             w.paint_quad(
                 fill(
@@ -180,19 +211,189 @@ impl Trend {
         self.hover = None;
     }
 
+    fn plot(&self, n: usize, cx: &Context<Dashboard>) -> Stateful<Div> {
+        div()
+            .id("node-trend-plot")
+            .cursor(gpui::CursorStyle::Crosshair)
+            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+                let t = &mut this.node_trend;
+                let b = t.bounds.get();
+                if b.size.width > px(0.) {
+                    let x = (e.position.x - b.left()) / b.size.width;
+                    if !(0.0..=1.0).contains(&x) {
+                        if t.hover.take().is_some() {
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    if t.hover
+                        .replace(x)
+                        .is_none_or(|old| Data::index(old, n) != Data::index(x, n))
+                    {
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                if !over && this.node_trend.hover.take().is_some() {
+                    cx.notify();
+                }
+            }))
+    }
+
+    fn compare(
+        &self,
+        panel: Div,
+        focus: Signal,
+        summary: &Overview,
+        cx: &Context<Dashboard>,
+    ) -> Div {
+        let lines = summary
+            .series
+            .each_ref()
+            .map(|v| Data::recent(v, self.limit));
+        let n = lines
+            .iter()
+            .flatten()
+            .map(|line| line.values.len())
+            .max()
+            .unwrap_or_default();
+        if n < 2 {
+            return panel.child(label("두 번째 측정부터 추이가 표시됩니다.", 13., MUTED));
+        }
+        let main = lines[focus as usize].as_ref();
+        let selected = Data::shared_cursor(main, n, self.hover);
+        let ago = n - 1 - selected;
+        let when = if ago == 0 {
+            "마지막 측정".into()
+        } else {
+            format!("{ago}회 전")
+        };
+        let title = if self.hover.is_none() && main.is_some() {
+            format!("{} 최고 지점  ·  {when}", focus.name())
+        } else {
+            format!("같은 회차  ·  {when}")
+        };
+        let gaps = lines
+            .iter()
+            .any(|d| d.as_ref().is_none_or(|v| v.values.len() < n));
+        let mut plots = self.plot(n, cx).flex().flex_col().gap(px(12.));
+        for (signal, series) in [Signal::Cpu, Signal::Temperature, Signal::Memory]
+            .into_iter()
+            .zip(lines)
+        {
+            let color = signal.color();
+            let unit = signal.unit();
+            let reading = series.as_ref().and_then(|d| d.aligned(n, selected));
+            let mut strip = row().h(px(60.)).gap(px(10.)).child(
+                col()
+                    .w(px(80.))
+                    .gap(px(2.))
+                    .child(row().gap(px(5.)).child(dot(color)).child(label(
+                        signal.name(),
+                        12.,
+                        MUTED,
+                    )))
+                    .child(
+                        bold(value(reading, unit), 16.).text_color(rgb(if reading.is_some() {
+                            color
+                        } else {
+                            MUTED
+                        })),
+                    ),
+            );
+            if let Some(data) = series {
+                let bounds = self.bounds.clone();
+                let scale = col()
+                    .w(px(48.))
+                    .h_full()
+                    .justify_between()
+                    .child(label(format!("{:.0}{unit}", data.ceiling), 11., MUTED).text_right())
+                    .child(label(format!("{:.0}{unit}", data.floor), 11., MUTED).text_right());
+                strip = strip
+                    .child(
+                        div().flex_1().min_w_0().h(px(50.)).child(
+                            canvas(
+                                move |b, _, _| bounds.set(b),
+                                move |b, _, w, _| data.paint(b, n, selected, color, w),
+                            )
+                            .size_full(),
+                        ),
+                    )
+                    .child(scale);
+            } else {
+                strip = strip.child(label("측정값 없음", 12., MUTED));
+            }
+            plots = plots.child(strip);
+        }
+        panel
+            .child(
+                row()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .child(bold(title, 13.))
+                    .child(div().ml_auto())
+                    .child(label(
+                        if gaps {
+                            "빈 구간은 측정값 없음"
+                        } else {
+                            "그래프 위에서 같은 회차의 측정값 확인"
+                        },
+                        11.,
+                        MUTED,
+                    )),
+            )
+            .child(plots)
+            .child(
+                row()
+                    .pl(px(90.))
+                    .pr(px(58.))
+                    .justify_between()
+                    .child(label(format!("{}회 전", n - 1), 11., MUTED))
+                    .child(label(
+                        format!("마지막 측정  {}", summary.updated.as_deref().unwrap_or("—")),
+                        11.,
+                        MUTED,
+                    )),
+            )
+    }
+
     pub(super) fn view(&self, signal: Signal, summary: &Overview, cx: &Context<Dashboard>) -> Div {
         let source = &summary.series[signal as usize];
+        let count = if self.together {
+            summary
+                .series
+                .iter()
+                .map(VecDeque::len)
+                .max()
+                .unwrap_or_default()
+        } else {
+            source.len()
+        }
+        .min(self.limit);
         let bar = row()
             .gap(px(6.))
             .flex_wrap()
             .child(dot(signal.color()))
-            .child(bold(format!("{} 추이", signal.name()), 15.))
-            .child(label(
-                format!("측정 {}회", source.len().min(self.limit)),
-                12.,
-                MUTED,
+            .child(bold(
+                if self.together {
+                    "본체 지표 비교".to_owned()
+                } else {
+                    format!("{} 추이", signal.name())
+                },
+                15.,
             ))
+            .child(label(format!("최근 {count}회"), 12., MUTED))
             .child(div().ml_auto())
+            .child(
+                button("node-shared-trends", "함께 보기", self.together).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.node_trend.together = !this.node_trend.together;
+                        this.node_trend.hover = None;
+                        cx.notify();
+                    },
+                )),
+            )
             .children([(12, "12회"), (30, "30회"), (60, "60회")].into_iter().map(
                 |(limit, title)| {
                     button(title, title, self.limit == limit).on_click(cx.listener(
@@ -214,6 +415,9 @@ impl Trend {
                 )),
             );
         let panel = card().p(px(16.)).gap(px(12.)).child(bar);
+        if self.together {
+            return self.compare(panel, signal, summary, cx);
+        }
         let Some(data) = Data::recent(source, self.limit) else {
             return panel.child(label(
                 "이 항목은 측정값이 없어 추이를 표시할 수 없습니다.",
@@ -271,37 +475,13 @@ impl Trend {
             [data.ceiling, (data.floor + data.ceiling) * 0.5, data.floor]
                 .map(|v| label(format!("{v:.0}{unit}"), 11., MUTED).text_right()),
         );
-        let graph = div()
-            .id("node-trend-plot")
-            .h(px(110.))
-            .flex_1()
-            .min_w_0()
-            .cursor(gpui::CursorStyle::Crosshair)
-            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
-                let t = &mut this.node_trend;
-                let b = t.bounds.get();
-                if b.size.width > px(0.) {
-                    let x = ((e.position.x - b.left()) / b.size.width).clamp(0., 1.);
-                    if t.hover
-                        .replace(x)
-                        .is_none_or(|old| Data::index(old, n) != Data::index(x, n))
-                    {
-                        cx.notify();
-                    }
-                }
-            }))
-            .on_hover(cx.listener(|this, over: &bool, _, cx| {
-                if !over && this.node_trend.hover.take().is_some() {
-                    cx.notify();
-                }
-            }))
-            .child(
-                canvas(
-                    move |b, _, _| bounds.set(b),
-                    move |b, _, w, _| data.paint(b, selected, color, w),
-                )
-                .size_full(),
-            );
+        let graph = self.plot(n, cx).h(px(110.)).flex_1().min_w_0().child(
+            canvas(
+                move |b, _, _| bounds.set(b),
+                move |b, _, w, _| data.paint(b, n, selected, color, w),
+            )
+            .size_full(),
+        );
         let caption = summary.updated.as_ref().map_or_else(
             || "마지막 측정".to_string(),
             |v| format!("마지막 측정  {v}"),
