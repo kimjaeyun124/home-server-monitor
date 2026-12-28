@@ -63,9 +63,10 @@ impl Filter {
                 }
                 let mut terms = p.name.to_lowercase();
                 if let Some(s) = &p.config {
+                    let source = display_source(s);
                     for v in [
-                        s.source.as_str(),
-                        s.branch.as_str(),
+                        source.as_str(),
+                        if s.kind.repository() { &s.branch } else { "" },
                         routes::host(s).unwrap_or_default(),
                     ] {
                         terms.push(' ');
@@ -114,7 +115,106 @@ impl State {
     }
 }
 
+fn display_source(spec: &Spec) -> String {
+    if spec.kind == Kind::Yaml {
+        return String::new();
+    }
+    project_review::source(spec)
+}
+
+fn repository_info(spec: &Spec) -> Vec<(&'static str, String)> {
+    if !spec.kind.repository() {
+        return Vec::new();
+    }
+    let mut info = Vec::new();
+    if !spec.branch.is_empty() {
+        info.push(("브랜치", spec.branch.clone()));
+    }
+    if !spec.file.is_empty() {
+        info.push((
+            if spec.kind.compose() {
+                "Compose 파일"
+            } else {
+                "빌드 파일"
+            },
+            spec.file.clone(),
+        ));
+    }
+    if matches!(spec.commit.len(), 40 | 64) && spec.commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        info.push(("커밋", spec.commit[..10].to_owned()));
+    }
+    info
+}
+
 impl Dashboard {
+    pub(super) fn project_summary(&self, spec: &Spec, cx: &Context<Self>) -> Div {
+        let source = display_source(spec);
+        let info = repository_info(spec);
+        let auto = if spec.auto {
+            "자동 배포 켜짐"
+        } else {
+            "자동 배포 꺼짐"
+        };
+        col()
+            .gap(px(10.))
+            .p(px(13.))
+            .rounded(px(10.))
+            .bg(rgb(0xf6f8fc))
+            .child(
+                row()
+                    .gap(px(9.))
+                    .flex_wrap()
+                    .child(icon(
+                        if spec.kind.compose() || spec.kind == Kind::Image {
+                            BOX
+                        } else {
+                            deployment_page::CLOUD
+                        },
+                        CPU,
+                        16.,
+                    ))
+                    .child(bold(spec.kind.title(), 13.))
+                    .when(spec.kind.repository(), |r| {
+                        r.child(
+                            label(auto, 11., if spec.auto { CPU } else { MUTED })
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(5.))
+                                .bg(rgb(if spec.auto { BLUE_BG } else { 0xe8edf5 })),
+                        )
+                    })
+                    .child(label(format!("환경 변수 {}개", spec.env.len()), 12., MUTED).ml_auto()),
+            )
+            .when(!source.is_empty(), |c| {
+                c.child(
+                    label(source.clone(), 13., INK)
+                        .truncate()
+                        .id("project-source-summary")
+                        .tooltip(move |_, cx| cx.new(|_| ToolLabel(source.clone().into())).into()),
+                )
+            })
+            .when(!info.is_empty(), |c| {
+                c.child(
+                    row()
+                        .flex_wrap()
+                        .gap(px(12.))
+                        .children(info.into_iter().enumerate().map(|(i, (title, value))| {
+                            row()
+                                .id(("project-source-info", i))
+                                .min_w_0()
+                                .max_w_full()
+                                .gap(px(6.))
+                                .child(label(title, 12., MUTED).flex_shrink_0())
+                                .child(label(value.clone(), 12., INK).min_w_0().truncate())
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| ToolLabel(value.clone().into())).into()
+                                })
+                        })),
+                )
+            })
+            .child(routes::connections(spec, self.projects.copied_endpoint, cx))
+    }
+
     pub(in crate::dashboard) fn project_key(
         &mut self,
         e: &KeyDownEvent,
@@ -356,11 +456,16 @@ impl Dashboard {
                 project.config.as_ref().map_or_else(
                     || "활성 버전 없음".to_owned(),
                     |s| {
-                        [s.kind.title(), &s.source, &s.branch]
-                            .into_iter()
-                            .filter(|s| !s.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("  ·  ")
+                        let source = display_source(s);
+                        [
+                            s.kind.title(),
+                            source.as_str(),
+                            if s.kind.repository() { &s.branch } else { "" },
+                        ]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("  ·  ")
                     },
                 )
             };
@@ -532,6 +637,57 @@ mod tests {
         assert!(!Scope::Attention.accepts(&service, OffsetDateTime::UNIX_EPOCH));
         service.history.clear();
         assert!(!Scope::Attention.accepts(&service, OffsetDateTime::UNIX_EPOCH));
+    }
+
+    #[test]
+    fn source_only_shows_metadata_applicable_to_the_configured_deployment_method() {
+        let mut spec = Spec {
+            source: "https://github.com/example/web".into(),
+            branch: "main".into(),
+            file: "docker/Dockerfile".into(),
+            commit: "b".repeat(40),
+            ..Default::default()
+        };
+        assert_eq!(
+            repository_info(&spec),
+            vec![
+                ("브랜치", "main".into()),
+                ("빌드 파일", "docker/Dockerfile".into()),
+                ("커밋", "bbbbbbbbbb".into())
+            ]
+        );
+        spec.kind = Kind::Compose;
+        spec.file = "deploy/production.yml".into();
+        spec.commit = "아".repeat(12) + "test";
+        assert_eq!(
+            repository_info(&spec),
+            vec![
+                ("브랜치", "main".into()),
+                ("Compose 파일", "deploy/production.yml".into())
+            ]
+        );
+        spec.kind = Kind::Image;
+        spec.source = format!("web@sha256:{}", "c".repeat(64));
+        assert!(repository_info(&spec).is_empty());
+        assert_eq!(display_source(&spec), spec.source);
+        spec.kind = Kind::Yaml;
+        spec.yaml = Some("private contents".into());
+        assert!(repository_info(&spec).is_empty());
+        assert!(display_source(&spec).is_empty());
+    }
+
+    #[test]
+    fn masks_credentials_in_the_summary_and_excludes_them_from_search() {
+        let mut app = item("shop", None, "", "성공");
+        let spec = app.config.as_mut().unwrap();
+        spec.source = "https://user:private@github.com/example/shop".into();
+        assert!(!display_source(spec).contains("private"));
+        let apps = [app];
+        assert!(
+            Filter::default()
+                .rows(&apps, "private", OffsetDateTime::UNIX_EPOCH)
+                .is_empty()
+        );
     }
 
     #[test]

@@ -46,7 +46,7 @@ fn variables(old: Option<&Spec>, next: &Spec) -> Variables {
     counts
 }
 
-fn source(spec: &Spec) -> String {
+pub(super) fn source(spec: &Spec) -> String {
     if spec.kind == Kind::Yaml {
         return if spec.yaml.is_some() {
             "입력한 YAML"

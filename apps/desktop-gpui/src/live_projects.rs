@@ -27,6 +27,7 @@ pub(super) struct State {
     filter: project_list::Filter,
     timeline: Option<project_history::Timeline>,
     versions: project_versions::Versions,
+    copied_endpoint: Option<&'static str>,
     list_offset: gpui::Point<gpui::Pixels>,
     target: Option<std::sync::Weak<()>>,
     images: bool,
@@ -56,6 +57,7 @@ impl State {
             filter: Default::default(),
             timeline: None,
             versions: Default::default(),
+            copied_endpoint: None,
             list_offset: Default::default(),
             target: None,
             images: false,
@@ -92,6 +94,7 @@ impl State {
     }
 
     fn reset_info(&mut self) {
+        self.copied_endpoint = None;
         self.error.clear();
         self.message.clear();
         self.log = None;
@@ -598,124 +601,82 @@ impl Dashboard {
             detail = detail.child(label("현재 배포와 소유자 또는 버전이 다른 컨테이너가 있습니다. 실행 현황에서 확인하세요.", 13., ORANGE));
         }
         if let Some(s) = &project.config {
-            let meta = if s.kind.repository() {
-                format!(
-                    "{}   ·   {}   ·   {}",
-                    s.source,
-                    s.branch,
-                    s.commit.chars().take(10).collect::<String>()
-                )
-            } else if s.kind == Kind::Image {
-                s.source.clone()
-            } else {
-                "Compose YAML".into()
-            };
-            detail = detail
-                .child(label(meta, 13., INK))
-                .child(label(
-                    format!(
-                        "{}   ·   환경 변수 {}개   ·   자동 배포 {}",
-                        s.kind.title(),
-                        s.env.len(),
-                        if s.auto { "켜짐" } else { "꺼짐" }
-                    ),
-                    12.,
-                    MUTED,
-                ))
-                .when(s.port > 0, |r| {
-                    r.child(label(format!("서버 로컬 포트  {}", s.port), 12., MUTED))
-                })
-                .when(!s.domain.is_empty(), |r| {
-                    r.child(label(
-                        format!(
-                            "{}://{}   {}",
-                            if s.https { "https" } else { "http" },
-                            s.domain,
-                            s.certificate
-                        ),
-                        12.,
-                        CPU,
+            detail = detail.child(self.project_summary(s, cx)).child(
+                row()
+                    .gap(px(7.))
+                    .flex_wrap()
+                    .child(self.project_button(
+                        "check-release",
+                        "버전 확인",
+                        Request::Check { name: name.clone() },
+                        cx,
                     ))
-                })
-                .child(
-                    row()
-                        .gap(px(7.))
-                        .flex_wrap()
-                        .child(self.project_button(
-                            "check-release",
-                            "버전 확인",
-                            Request::Check { name: name.clone() },
+                    .when(allowed, |r| {
+                        r.child(self.project_button(
+                            "update-release",
+                            "최신 버전 배포",
+                            Request::Update {
+                                name: name.clone(),
+                                generation: s.generation.clone(),
+                            },
                             cx,
                         ))
-                        .when(allowed, |r| {
-                            r.child(self.project_button(
-                                "update-release",
-                                "최신 버전 배포",
-                                Request::Update {
-                                    name: name.clone(),
-                                    generation: s.generation.clone(),
-                                },
-                                cx,
-                            ))
-                        })
-                        .when(allowed && project.runtime.is_some(), |r| {
-                            let r = r.child(self.project_button(
-                                "redeploy-project",
-                                "재배포",
-                                Request::Redeploy {
-                                    name: name.clone(),
-                                    generation: s.generation.clone(),
-                                },
-                                cx,
-                            ));
-                            r.when(
-                                matches!(
+                    })
+                    .when(allowed && project.runtime.is_some(), |r| {
+                        let r = r.child(self.project_button(
+                            "redeploy-project",
+                            "재배포",
+                            Request::Redeploy {
+                                name: name.clone(),
+                                generation: s.generation.clone(),
+                            },
+                            cx,
+                        ));
+                        r.when(
+                            matches!(project.runtime, Some(Runtime::Stopped | Runtime::Partial)),
+                            |r| {
+                                r.child(self.project_button(
+                                    "start-project",
+                                    "시작",
+                                    Request::Start {
+                                        name: name.clone(),
+                                        generation: s.generation.clone(),
+                                    },
+                                    cx,
+                                ))
+                            },
+                        )
+                        .when(
+                            !s.auto
+                                && matches!(
                                     project.runtime,
-                                    Some(Runtime::Stopped | Runtime::Partial)
+                                    Some(Runtime::Running | Runtime::Partial)
                                 ),
-                                |r| {
-                                    r.child(self.project_button(
-                                        "start-project",
-                                        "시작",
-                                        Request::Start {
-                                            name: name.clone(),
-                                            generation: s.generation.clone(),
-                                        },
-                                        cx,
-                                    ))
-                                },
-                            )
-                            .when(
-                                !s.auto
-                                    && matches!(
-                                        project.runtime,
-                                        Some(Runtime::Running | Runtime::Partial)
-                                    ),
-                                |r| {
-                                    r.child(self.project_button(
-                                        "stop-project",
-                                        "중지",
-                                        Request::Stop {
-                                            name: name.clone(),
-                                            generation: s.generation.clone(),
-                                        },
-                                        cx,
-                                    ))
-                                },
-                            )
-                        })
-                        .when(s.auto, |r| {
-                            r.child(self.project_button(
-                                "pause-release",
-                                "자동 배포 중지",
-                                Request::Pause {
-                                    name: name.clone(),
-                                    generation: s.generation.clone(),
-                                },
-                                cx,
-                            ))
-                        }),
-                );
+                            |r| {
+                                r.child(self.project_button(
+                                    "stop-project",
+                                    "중지",
+                                    Request::Stop {
+                                        name: name.clone(),
+                                        generation: s.generation.clone(),
+                                    },
+                                    cx,
+                                ))
+                            },
+                        )
+                    })
+                    .when(s.auto, |r| {
+                        r.child(self.project_button(
+                            "pause-release",
+                            "자동 배포 중지",
+                            Request::Pause {
+                                name: name.clone(),
+                                generation: s.generation.clone(),
+                            },
+                            cx,
+                        ))
+                    }),
+            );
         }
         if project.runtime.is_some() && project.config.as_ref().is_some_and(|s| s.auto) {
             detail = detail.child(label(
