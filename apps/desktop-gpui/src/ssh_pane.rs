@@ -408,6 +408,13 @@ impl Pane {
             return;
         }
         let key = k.key.as_str();
+        if self.target.read_only() && m.platform && m.shift && !m.alt && !m.control && key == "e" {
+            if !e.is_held {
+                self.next_log_mark(w, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if m.platform && key == "f" {
             self.open_find(w, cx);
             cx.stop_propagation();
