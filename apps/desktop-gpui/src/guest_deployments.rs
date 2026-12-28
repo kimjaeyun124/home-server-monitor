@@ -8,6 +8,8 @@ use crate::{
 
 #[path = "runtime_filter.rs"]
 mod runtime_filter;
+#[path = "runtime_tasks.rs"]
+mod runtime_tasks;
 use runtime_filter::{Filter, PAGE, Results, Scope, shortfall};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -24,6 +26,7 @@ pub(super) struct Panel {
     pub(super) scroll: gpui::ScrollHandle,
     catalog: Option<Catalog>,
     details: Option<(String, Vec<Task>)>,
+    history: runtime_tasks::History,
     busy: bool,
     error: Option<&'static str>,
 }
@@ -44,6 +47,7 @@ impl Panel {
             scroll: gpui::ScrollHandle::new(),
             catalog: None,
             details: None,
+            history: Default::default(),
             busy: false,
             error: None,
         }
@@ -255,6 +259,7 @@ impl Dashboard {
             p.go_to(0, cx);
         }
         p.details = None;
+        p.history = Default::default();
         p.busy = true;
         p.error = None;
         cx.notify();
@@ -547,30 +552,7 @@ impl Dashboard {
                 )
                 .child(label(svc.image.clone(), 12., MUTED).truncate());
             if let Some((_, tasks)) = tasks {
-                if tasks.is_empty() {
-                    service = service.child(label("저장된 실행 기록이 없습니다.", 12., MUTED));
-                }
-                for task in tasks {
-                    service = service.child(
-                        row()
-                            .border_t_1()
-                            .border_color(rgb(LINE))
-                            .pt(px(9.))
-                            .gap(px(8.))
-                            .child(
-                                col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(3.))
-                                    .child(
-                                        bold(format!("{}   ·   {}", task.name, task.node), 13.)
-                                            .truncate(),
-                                    )
-                                    .child(label(task.image.clone(), 12., MUTED).truncate()),
-                            )
-                            .child(label(task.status.clone(), 12., INK).truncate()),
-                    );
-                }
+                service = service.child(p.history.view(tasks, cx));
             }
             area = area.child(service);
         }
