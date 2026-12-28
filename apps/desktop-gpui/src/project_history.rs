@@ -10,6 +10,7 @@ enum Scope {
     #[default]
     All,
     Failed,
+    LatestFailed,
     Running,
     Auto,
 }
@@ -17,16 +18,47 @@ impl Scope {
     fn includes(self, event: &Event) -> bool {
         match self {
             Self::All => true,
-            Self::Failed => event.status == "실패",
+            Self::Failed | Self::LatestFailed => event.status == "실패",
             Self::Running => event.status == "진행 중",
             Self::Auto => event.action == "자동 배포",
         }
     }
 }
 
+// 시작·중지는 같은 버전의 실행 상태만 바꾼다. 이 작업이 성공해도 실패한 배포를 숨기지 않는다.
+fn deployment(event: &Event) -> bool {
+    matches!(
+        event.action.as_str(),
+        "배포" | "자동 배포" | "업데이트" | "재배포" | "롤백"
+    )
+}
+
+#[derive(Clone, Copy)]
+struct FailureRun<'a> {
+    latest: &'a Event,
+    count: usize,
+    previous_success: Option<&'a Event>,
+}
+
+impl<'a> FailureRun<'a> {
+    fn from_project(project: &'a Project) -> Option<Self> {
+        let mut attempts = project.history.iter().filter(|e| deployment(e));
+        let latest = attempts.next().filter(|e| e.status == "실패")?;
+        // 진행 중인 기록에서는 연속 횟수를 끊되 더 앞선 성공 로그는 계속 찾아 준다.
+        let count = 1 + attempts.clone().take_while(|e| e.status == "실패").count();
+        let previous_success = attempts.find(|e| e.status == "성공");
+        Some(Self {
+            latest,
+            count,
+            previous_success,
+        })
+    }
+}
+
 struct Entry<'a> {
     project: &'a Project,
     event: &'a Event,
+    failure: Option<FailureRun<'a>>,
 }
 
 impl<'a> Entry<'a> {
@@ -35,7 +67,19 @@ impl<'a> Entry<'a> {
         let terms = query.split_whitespace().collect::<Vec<_>>();
         let mut rows = Vec::new();
         for p in all {
-            for e in &p.history {
+            // 검색으로 최신 성공을 거른 뒤 과거 실패를 최신으로 오인하지 않게 한다.
+            let failure = if filter == Scope::LatestFailed {
+                let Some(run) = FailureRun::from_project(p) else {
+                    continue;
+                };
+                Some(run)
+            } else {
+                None
+            };
+            let events = failure
+                .as_ref()
+                .map_or(p.history.as_slice(), |run| std::slice::from_ref(run.latest));
+            for e in events {
                 if !filter.includes(e) {
                     continue;
                 }
@@ -52,6 +96,7 @@ impl<'a> Entry<'a> {
                 rows.push(Self {
                     project: p,
                     event: e,
+                    failure,
                 });
             }
         }
@@ -159,6 +204,57 @@ impl Dashboard {
         true
     }
 
+    fn failure_context(
+        &self,
+        i: usize,
+        project: &Project,
+        failure: FailureRun<'_>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let caption = if failure.count == 1 {
+            "1회 실패".into()
+        } else {
+            format!("{}회 연속 실패", failure.count)
+        };
+        let summary = row()
+            .gap(px(10.))
+            .rounded(px(7.))
+            .bg(rgb(0xf7f9fc))
+            .px(px(11.))
+            .py(px(7.))
+            .child(
+                label(caption, 12., ORANGE)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .flex_shrink_0(),
+            );
+        let Some(previous) = failure.previous_success else {
+            return summary.child(label("조회 범위에 이전 성공 기록 없음", 12., MUTED).truncate());
+        };
+        let text = format!("직전 성공  ·  {}  ·  {}", previous.time, previous.version);
+        let detail = format!("{}  ·  {}", previous.action, text);
+        summary
+            .child(
+                label(text, 12., MUTED)
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .id(("prior-deploy", i))
+                    .tooltip(move |_, cx| cx.new(|_| ToolLabel(detail.clone().into())).into()),
+            )
+            .child(
+                self.project_button(
+                    ("history-success-log", i),
+                    "성공 로그",
+                    Request::Log {
+                        name: project.name.clone(),
+                        target: previous.id.clone(),
+                    },
+                    cx,
+                )
+                .flex_shrink_0(),
+            )
+    }
+
     pub(super) fn project_history(
         &self,
         history: &Timeline,
@@ -172,6 +268,7 @@ impl Dashboard {
         let mut filters = row().gap(px(4.)).flex_wrap();
         for (i, (scope, title)) in [
             (Scope::All, "전체"),
+            (Scope::LatestFailed, "최근 배포 실패"),
             (Scope::Failed, "실패"),
             (Scope::Running, "진행 중"),
             (Scope::Auto, "자동 배포"),
@@ -219,26 +316,54 @@ impl Dashboard {
             }
             filters = filters.child(paging);
         }
-        let mut panel=card().p(px(16.)).gap(px(9.))
-            .child(row().gap(px(9.)).child(bold("최근 이력",15.))
-                .child(label(format!("{}건",rows.len()),12.,MUTED))
-                .child(div().ml_auto().flex_1().min_w(px(130.)).max_w(px(315.)).child(history.search.clone()))
-                .child(if text.is_empty() && history.scope==Scope::All{
-                    label("⌘F",11.,MUTED).into_any_element()
-                }else{
-                    button("history-clear","초기화",false).on_click(cx.listener(|this,_,_,cx|{
-                        if let Some(h)=&mut this.projects.timeline {
-                            h.scope=Scope::All;
-                            h.search.update(cx,|s,cx|s.set(String::new(),cx));
-                        }
-                    })).into_any_element()
-                }))
-            .child(label("프로젝트별 최근 20건을 시작 시각순으로 표시합니다. 이름을 누르면 프로젝트가 열립니다.",12.,MUTED))
+        let latest_failures = history.scope == Scope::LatestFailed;
+        let count = if latest_failures {
+            format!("{}개 프로젝트", rows.len())
+        } else {
+            format!("{}건", rows.len())
+        };
+        let hint = if latest_failures {
+            "프로젝트별 최근 20건 중 마지막 배포가 실패한 경우입니다. 시작·중지는 제외합니다."
+        } else {
+            "프로젝트별 최근 20건을 시작 시각순으로 표시합니다. 이름을 누르면 프로젝트가 열립니다."
+        };
+        let mut panel = card()
+            .p(px(16.))
+            .gap(px(9.))
+            .child(
+                row()
+                    .gap(px(9.))
+                    .child(bold("최근 이력", 15.))
+                    .child(label(count, 12., MUTED))
+                    .child(
+                        div()
+                            .ml_auto()
+                            .flex_1()
+                            .min_w(px(130.))
+                            .max_w(px(315.))
+                            .child(history.search.clone()),
+                    )
+                    .child(if text.is_empty() && history.scope == Scope::All {
+                        label("⌘F", 11., MUTED).into_any_element()
+                    } else {
+                        button("history-clear", "초기화", false)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(h) = &mut this.projects.timeline {
+                                    h.scope = Scope::All;
+                                    h.search.update(cx, |s, cx| s.set(String::new(), cx));
+                                }
+                            }))
+                            .into_any_element()
+                    }),
+            )
+            .child(label(hint, 12., MUTED))
             .child(filters);
         if rows.is_empty() {
             return panel.child(label(
                 if all.iter().all(|p| p.history.is_empty()) {
                     "아직 기록된 작업이 없습니다."
+                } else if latest_failures && text.trim().is_empty() {
+                    "조회한 기록에서 마지막 배포가 실패한 프로젝트가 없습니다."
                 } else {
                     "조건에 맞는 이력이 없습니다. 검색어나 필터를 변경하세요."
                 },
@@ -317,8 +442,20 @@ impl Dashboard {
                                 cx.notify();
                             })),
                     )
-                    .child(self.project_button(("history-log", i), "로그", target, cx)),
+                    .child(self.project_button(
+                        ("history-log", i),
+                        if latest_failures {
+                            "실패 로그"
+                        } else {
+                            "로그"
+                        },
+                        target,
+                        cx,
+                    )),
             );
+            if let Some(failure) = entry.failure {
+                panel = panel.child(self.failure_context(i, entry.project, failure, cx));
+            }
         }
         panel
     }
