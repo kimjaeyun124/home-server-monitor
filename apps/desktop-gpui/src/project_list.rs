@@ -302,6 +302,21 @@ impl Dashboard {
         }
         let key = &e.keystroke;
         let m = key.modifiers;
+        if !p.busy
+            && p.check.is_some()
+            && p.error.is_empty()
+            && key.key == "escape"
+            && !m.platform
+            && !m.control
+            && !m.shift
+            && !m.alt
+        {
+            if !e.is_held {
+                p.close_check();
+                cx.notify();
+            }
+            return true;
+        }
         if p.images || p.busy || m.control || m.alt {
             return false;
         }

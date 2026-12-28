@@ -16,6 +16,8 @@ mod project_review;
 #[path = "project_time.rs"]
 mod project_time;
 use project_time::Zone;
+#[path = "project_update.rs"]
+mod project_update;
 #[path = "project_versions.rs"]
 mod project_versions;
 use project_log::{HistoryLink, Viewer};
@@ -46,6 +48,7 @@ pub(super) struct State {
     unconfirmed: bool,
     error: String,
     message: String,
+    check: Option<project_update::Check>,
     log: Option<Viewer>,
     pub(super) scroll: gpui::ScrollHandle,
 }
@@ -80,6 +83,7 @@ impl State {
             unconfirmed: false,
             error: String::new(),
             message: String::new(),
+            check: None,
             log: None,
             scroll: gpui::ScrollHandle::new(),
         }
@@ -129,10 +133,15 @@ impl State {
         }
     }
 
+    fn close_check(&mut self) {
+        self.check = None;
+        self.message.clear();
+    }
+
     fn reset_info(&mut self) {
         self.copied_endpoint = None;
         self.error.clear();
-        self.message.clear();
+        self.close_check();
         self.log = None;
         self.pending = None;
         self.review_origin = None;
@@ -229,6 +238,7 @@ impl Dashboard {
         }
         let history = self.projects.history_link(&req);
         self.projects.reset_info();
+        self.projects.check = project_update::Check::for_request(&req);
         let model = self.monitor.read(cx);
         let change = req.change().map(|(name, _)| name.to_owned());
         let (session, task) = if model.pve.active {
@@ -537,7 +547,11 @@ impl Dashboard {
             }
         }
         area = area.child(bar);
-        if !p.message.is_empty() {
+        if let Some(check) = &p.check
+            && p.error.is_empty()
+        {
+            area = area.child(check.view(&p.message, cx));
+        } else if !p.message.is_empty() {
             area = area.child(label(
                 p.message.clone(),
                 13.,
