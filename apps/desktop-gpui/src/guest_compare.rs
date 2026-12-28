@@ -226,7 +226,14 @@ impl Comparison {
                 ORANGE,
             ));
         }
+        let has_root = items
+            .iter()
+            .flatten()
+            .any(|item| guest_list::root(item).is_some());
         for (metric, title) in Metric::ALL {
+            if !has_root && matches!(metric, Metric::Root | Metric::Free) {
+                continue;
+            }
             let mut line = row()
                 .gap(px(10.))
                 .border_t_1()
@@ -253,7 +260,7 @@ impl Comparison {
                             )
                         }),
                 );
-                if matches!(metric, Metric::Cpu | Metric::Ram) {
+                if matches!(metric, Metric::Cpu | Metric::Ram | Metric::Root) {
                     let ratio = item.and_then(|item| metric.ratio(item));
                     cell = cell.child(div().h(px(4.)).rounded_full().when_some(ratio, |r, v| {
                         r.bg(rgb(LINE)).child(
@@ -261,10 +268,13 @@ impl Comparison {
                                 .h_full()
                                 .rounded_full()
                                 .w(relative(v.clamp(0., 1.) as f32))
-                                .bg(rgb(if matches!(metric, Metric::Ram) {
-                                    MEMORY
-                                } else {
-                                    CPU
+                                .bg(rgb(match metric {
+                                    Metric::Ram => MEMORY,
+                                    Metric::Root if guest_list::displayed_percent(v) >= 85. => {
+                                        ORANGE
+                                    }
+                                    Metric::Root => GREEN,
+                                    _ => CPU,
                                 })),
                         )
                     }));
@@ -272,6 +282,13 @@ impl Comparison {
                 line = line.child(cell);
             }
             panel = panel.child(line);
+        }
+        if has_root {
+            panel = panel.child(label(
+                "루트는 측정값이 있는 실행 중 LXC만 표시합니다. 한도 초과 시 여유 공간 차이는 생략합니다.",
+                12.,
+                MUTED,
+            ));
         }
         if let Some(base) = baseline {
             panel = panel.child(label(
@@ -295,6 +312,8 @@ impl Comparison {
 enum Metric {
     Cpu,
     Ram,
+    Root,
+    Free,
     Cores,
     Used,
     Allocated,
@@ -305,9 +324,11 @@ enum Metric {
 }
 
 impl Metric {
-    const ALL: [(Self, &'static str); 9] = [
+    const ALL: [(Self, &'static str); 11] = [
         (Self::Cpu, "CPU 사용률"),
         (Self::Ram, "메모리 사용률"),
+        (Self::Root, "LXC 루트 사용률"),
+        (Self::Free, "LXC 루트 여유"),
         (Self::Cores, "가상 CPU"),
         (Self::Used, "메모리 사용"),
         (Self::Allocated, "메모리 할당"),
@@ -321,6 +342,7 @@ impl Metric {
         match self {
             Self::Cpu => guest_list::cpu(i),
             Self::Ram => guest_list::ram_ratio(i),
+            Self::Root => guest_list::root(i).map(|(used, total)| used as f64 / total as f64),
             _ => None,
         }
     }
@@ -328,13 +350,20 @@ impl Metric {
     fn difference(self, current: &Item, base: &Item) -> Option<String> {
         // 가동 시간이 다른 게스트의 누적 전송량 차이는 현재 부하를 나타내지 않는다.
         let (a, b) = match self {
-            Self::Cpu | Self::Ram => {
+            Self::Cpu | Self::Ram | Self::Root => {
                 let (a, b) = (self.ratio(current)?, self.ratio(base)?);
                 let gap = guest_list::displayed_percent(a) - guest_list::displayed_percent(b);
-                return Some(if a == b {
+                let order = if matches!(self, Self::Root) {
+                    let (au, at) = guest_list::root(current)?;
+                    let (bu, bt) = guest_list::root(base)?;
+                    (u128::from(au) * u128::from(bt)).cmp(&(u128::from(bu) * u128::from(at)))
+                } else {
+                    a.partial_cmp(&b)?
+                };
+                return Some(if order.is_eq() {
                     "동일".into()
                 } else {
-                    let sign = if a > b { "+" } else { "−" };
+                    let sign = if order.is_gt() { "+" } else { "−" };
                     if gap == 0. {
                         format!("{sign}0.1%p 미만")
                     } else {
@@ -346,9 +375,14 @@ impl Metric {
             Self::Used => (guest_list::ram(current)?, guest_list::ram(base)?),
             Self::Allocated => (current.maxmem?, base.maxmem?),
             Self::Disk => (current.maxdisk?, base.maxdisk?),
+            Self::Free => {
+                let (au, at) = guest_list::root(current)?;
+                let (bu, bt) = guest_list::root(base)?;
+                (at.checked_sub(au)?, bt.checked_sub(bu)?)
+            }
             Self::Rx | Self::Tx | Self::Uptime => return None,
         };
-        if !matches!(self, Self::Used) && (a == 0 || b == 0) {
+        if !matches!(self, Self::Used | Self::Free) && (a == 0 || b == 0) {
             return None;
         }
         if a == b {
@@ -358,6 +392,7 @@ impl Metric {
         let d = a.abs_diff(b);
         let value = match self {
             Self::Cores => format!("{d}개"),
+            Self::Free => guest_page::quantity(d),
             _ if d < 1024 => format!("{d} B"),
             _ if d < 1 << 20 => format!("{:.1} KiB", d as f64 / 1024.),
             _ => guest_size(d),
@@ -367,7 +402,7 @@ impl Metric {
 
     fn value(self, i: &Item) -> Option<String> {
         match self {
-            Self::Cpu | Self::Ram => self.ratio(i).map(|r| {
+            Self::Cpu | Self::Ram | Self::Root => self.ratio(i).map(|r| {
                 let shown = guest_list::displayed_percent(r);
                 if r > 0. && shown == 0. {
                     "<0.1%".into()
@@ -379,6 +414,9 @@ impl Metric {
             Self::Allocated => i.maxmem.filter(|n| *n > 0).map(guest_size),
             Self::Disk => i.maxdisk.filter(|n| *n > 0).map(memory),
             Self::Used => guest_list::ram(i).map(guest_size),
+            Self::Free => {
+                guest_list::root(i).map(|(used, total)| guest_page::headroom(used, total))
+            }
             _ if i.guest.status != "running" => None,
             Self::Rx | Self::Tx => {
                 let n = if matches!(self, Self::Rx) {
