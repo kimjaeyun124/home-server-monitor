@@ -54,7 +54,7 @@ impl Dashboard {
                 ]
                 .map(|(zone, title, hint)| {
                     button(title, title, self.projects.zone == zone)
-                        .h(px(25.))
+                        .h(px(24.))
                         .px(px(7.))
                         .role(gpui::Role::Button)
                         .aria_label(hint)

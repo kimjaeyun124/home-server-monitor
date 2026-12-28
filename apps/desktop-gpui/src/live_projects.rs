@@ -451,7 +451,15 @@ impl Dashboard {
         } else {
             bar = bar
                 .child(icon(deployment_page::CLOUD, CPU, 17.))
-                .child(label("SSH 직접 배포  ·  API 키 없이 사용", 13., INK));
+                .child(label(
+                    if p.list.is_some() {
+                        "SSH 직접 배포"
+                    } else {
+                        "SSH 직접 배포  ·  API 키 없이 사용"
+                    },
+                    13.,
+                    INK,
+                ));
         }
         if !p.images || s.is_none() {
             if p.selected.is_none() && p.list.is_some() {
