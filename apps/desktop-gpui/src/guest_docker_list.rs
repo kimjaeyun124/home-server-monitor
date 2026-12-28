@@ -224,6 +224,61 @@ mod tests {
     }
 
     #[test]
+    fn memory_sort_and_limit_sort_keep_distinct_units_and_exclude_stopped_items() {
+        let mut d = inventory();
+        for (id, sample) in [
+            ("A", " 900MiB / 1GiB"),
+            ("b", "1.2 GB / 4.0GB"),
+            ("c", "0B / 512MiB"),
+            ("d", "3MiB / 0B"),
+            ("e", "9GiB / 1GiB"),
+        ] {
+            d.usage.get_mut(&id.repeat(64)).unwrap().1 = sample.into();
+        }
+        let mut list = List {
+            order: Order::Limit,
+            ..List::default()
+        };
+        let rows = list.select(&d, "");
+        assert_eq!(rows[0].memory, Some(("900MiB", 900. * 1024. * 1024.)));
+        assert_eq!(rows[0].limit.unwrap().label, "1GiB");
+        assert_eq!(ratio_text(rows[0].limit.unwrap().percent), "87.9%");
+        assert_eq!(rows[1].limit.unwrap().percent, 30.);
+        assert_eq!(rows[2].limit.unwrap().percent, 0.);
+        assert!(rows[3..].iter().all(|r| r.limit.is_none()));
+        assert!(
+            rows.iter()
+                .find(|r| r.item.name == "old")
+                .unwrap()
+                .memory
+                .is_none()
+        );
+        list.order = Order::Memory;
+        assert!(ids(list.select(&d, "")).starts_with("bAdc"));
+    }
+
+    #[test]
+    fn unusable_denominators_never_hide_a_valid_amount_or_produce_a_false_zero() {
+        for value in ["", "0B", "NaN MB", "-1GiB", "1KB / 42MB", "5.1", "??"] {
+            assert!(Limit::read(10., value).is_none());
+        }
+        let mut d = inventory();
+        d.usage.get_mut(&"A".repeat(64)).unwrap().1 = "1KiB / ?".into();
+        let rows = List::default().select(&d, "web shop");
+        assert_eq!(rows[0].memory, Some(("1KiB", 1024.)));
+        assert!(rows[0].limit.is_none());
+        assert_eq!(
+            ratio_text(Limit::read(1., "1GiB").unwrap().percent),
+            "<0.1%"
+        );
+        assert_eq!(ratio_text(Limit::read(0., "9B").unwrap().percent), "0.0%");
+        assert_eq!(
+            ratio_text(Limit::read(10., "8B").unwrap().percent),
+            "125.0%"
+        );
+    }
+
+    #[test]
     fn search_matches_words_across_fields_and_disambiguates_equal_names() {
         let docker = inventory();
         let list = List::default();

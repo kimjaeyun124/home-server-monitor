@@ -344,6 +344,29 @@ mod tests {
     }
 
     #[test]
+    fn compares_the_highest_measured_member_instead_of_summing_shared_limits() {
+        let mut d = snapshot();
+        for (idx, value) in [
+            (0, "6MiB / 8MiB"),
+            (1, "1MiB / 8MiB"),
+            (2, "1MiB"),
+            (3, "1GiB / 1GiB"),
+            (4, "1GiB / 2GiB"),
+        ] {
+            d.usage.get_mut(d.items[idx].identifier()).unwrap().1 = value.into();
+        }
+        let rows = List::default().select(&d, "");
+        let groups = summarize(&rows, Order::Limit);
+        assert_eq!(groups[0].name, Some("shop"));
+        assert_eq!(groups[0].highest, Some(75.));
+        assert_eq!((groups[0].with_limit, groups[0].running), (2, 3));
+        assert_eq!(groups[1].highest, Some(50.));
+        assert_eq!(groups[2].highest, None);
+        let filtered = List::default().select(&d, "db");
+        assert_eq!(summarize(&filtered, Order::Limit)[0].highest, Some(12.5));
+    }
+
+    #[test]
     fn totals_keep_independent_sample_counts_and_skip_stale_stopped_stats() {
         let d = snapshot();
         let rows = List::default().select(&d, "");

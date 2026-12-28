@@ -153,7 +153,10 @@ mod tests {
         );
         let docker = parse_docker(data.as_bytes()).unwrap();
         assert_eq!(docker.items.len(), 2);
-        assert_eq!(docker.usage[&a], ("2.0%".to_string(), "21MiB".to_string()));
+        assert_eq!(
+            docker.usage[&a],
+            ("2.0%".to_string(), "21MiB / 1GiB".to_string())
+        );
         assert!(!docker.usage.contains_key(&b));
         assert!(parse_docker(b"").is_err());
     }
