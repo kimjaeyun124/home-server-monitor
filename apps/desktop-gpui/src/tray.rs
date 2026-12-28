@@ -12,6 +12,7 @@ pub enum Command {
     Open,
     Close,
     Settings,
+    PauseFromMenu,
     Pause,
     Quit,
 }
@@ -193,7 +194,7 @@ impl StatusBar {
                 "open" => Command::Open,
                 "settings" => Command::Settings,
                 "close" => Command::Close,
-                "pause" => Command::Pause,
+                "pause" => Command::PauseFromMenu,
                 "quit" => Command::Quit,
                 _ => return,
             };
