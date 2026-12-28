@@ -331,6 +331,7 @@ impl Workspace {
         self.pair_query = None;
         self.dismiss_exit();
         self.tree.incoming = None;
+        self.tree.clear_cursor();
         self.tree.picking = None;
         self.active = tab;
         if let Some(i) = tab {
@@ -568,13 +569,8 @@ impl Workspace {
             } else {
                 w.focus(&self.focus, cx);
             }
-        } else if k.key == "escape" && self.picker_focused(w, cx) {
-            self.select(self.active, w, cx);
-        } else if k.key == "enter" && m == gpui::Modifiers::default() && self.picker_focused(w, cx)
-        {
-            if !e.is_held {
-                self.accept_log(w, cx);
-            }
+        } else if self.log_list_key(e, w, cx) {
+            w.prevent_default();
         } else if m.control && k.key == "tab" && !self.tabs.is_empty() {
             let n = self.tabs.len();
             let step = if m.shift { n - 1 } else { 1 };
@@ -1463,7 +1459,7 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .when(self.tree.open, |r| {
-                        r.child(self.log_tree(colors, cx))
+                        r.child(self.log_tree(colors, w, cx))
                             .child(self.logs(colors, cx))
                     })
                     .when(!self.tree.open, |r| {
@@ -1481,7 +1477,7 @@ impl Render for Workspace {
                             ))
                         } else {
                             r.child(main.flex_1())
-                                .when(picking, |r| r.child(self.log_tree(colors, cx)))
+                                .when(picking, |r| r.child(self.log_tree(colors, w, cx)))
                         }
                     }),
             )

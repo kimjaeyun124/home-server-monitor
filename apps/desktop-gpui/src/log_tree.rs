@@ -105,6 +105,47 @@ impl Filter {
         groups
     }
 
+    fn closed(&self) -> &BTreeSet<Group> {
+        if self.active() {
+            &self.result_folds
+        } else {
+            &self.folded
+        }
+    }
+
+    fn step<'a>(
+        &self,
+        items: &'a [Container],
+        id: Option<&str>,
+        up: bool,
+    ) -> Option<&'a Container> {
+        let visible = self
+            .groups(items)
+            .into_iter()
+            .filter(|(group, _)| !self.closed().contains(group))
+            .flat_map(|(_, members)| members)
+            .collect::<Vec<_>>();
+        let last = visible.len().checked_sub(1)?;
+        let index = match id.and_then(|id| visible.iter().position(|item| item.identifier() == id))
+        {
+            Some(current) if up => current.saturating_sub(1),
+            Some(current) => (current + 1).min(last),
+            None if up => last,
+            None => 0,
+        };
+        Some(visible[index])
+    }
+
+    fn chosen<'a>(&self, items: &'a [Container], id: Option<&str>) -> Option<&'a Container> {
+        // 선택한 대상이 목록에서 사라졌다면 남은 검색 결과를 대신 열지 않는다.
+        match id {
+            Some(id) => items.iter().find(|c| {
+                c.identifier() == id && self.matches(c) && !self.closed().contains(&Group::of(c))
+            }),
+            None => self.single_visible(items),
+        }
+    }
+
     fn single_visible<'a>(&self, items: &'a [Container]) -> Option<&'a Container> {
         if self.words.is_empty() {
             return None;
@@ -124,6 +165,8 @@ pub(super) struct Tree {
     search: Entity<Input>,
     filter: Filter,
     scroll: ScrollHandle,
+    cursor: Option<String>,
+    reveal: std::cell::Cell<bool>,
 }
 
 impl Tree {
@@ -132,6 +175,7 @@ impl Tree {
         cx.observe(&search, |this, field, cx| {
             let tree = &mut this.tree;
             if tree.filter.change(&field.read(cx).text, tree.filter.scope) {
+                tree.clear_cursor();
                 tree.scroll.set_offset(Default::default());
                 cx.notify();
             }
@@ -145,16 +189,47 @@ impl Tree {
             search,
             filter: Filter::default(),
             scroll: ScrollHandle::new(),
+            cursor: None,
+            reveal: Default::default(),
         }
     }
 
+    pub(super) fn clear_cursor(&mut self) {
+        self.cursor = None;
+        self.reveal.set(false);
+    }
+
     fn reset(&mut self, cx: &mut Context<Workspace>) {
+        self.clear_cursor();
         self.search
             .update(cx, |field, cx| field.set(String::new(), cx));
         self.filter.change("", Scope::All);
         self.scroll.set_offset(Default::default());
         cx.notify();
     }
+}
+
+// 그룹마다 행 수가 다르므로 키로 이동한 한 행의 실제 위치만 확인한다.
+fn reveal_cursor(scroll: ScrollHandle) -> impl IntoElement {
+    gpui::canvas(
+        move |bounds, w, _| {
+            let view = scroll.bounds();
+            let gap = px(2.);
+            let delta = if bounds.top() < view.top() + gap || bounds.size.height > view.size.height
+            {
+                view.top() + gap - bounds.top()
+            } else {
+                (view.bottom() - gap - bounds.bottom()).min(px(0.))
+            };
+            if delta != px(0.) {
+                scroll.set_offset(scroll.offset() + gpui::point(px(0.), delta));
+                w.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 fn service_icon(c: &Container, colors: &Palette) -> Svg {
@@ -321,20 +396,75 @@ impl Workspace {
             return self.show_tree(slot, w, cx);
         }
         self.pair_query = None;
+        self.tree.clear_cursor();
         self.tree.picking = Some(slot);
         w.focus(&self.tree.search.read(cx).focus.clone(), cx);
         cx.notify();
     }
 
-    pub(super) fn picker_focused(&self, w: &Window, cx: &Context<Self>) -> bool {
-        let search = self.tree.search.read(cx);
-        self.tree.picking.is_some() && search.focus.is_focused(w) && !search.composing()
-    }
-
-    pub(super) fn accept_log(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(c) = self.tree.filter.single_visible(&self.items) {
-            self.choose_log(c.clone(), w, cx);
+    pub(super) fn log_list_key(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let k = &e.keystroke;
+        if self.tree.incoming.is_some() || (!self.tree.open && self.tree.picking.is_none()) {
+            return false;
         }
+        let field = self.tree.search.read(cx);
+        if self.tree.open
+            && self.focus.is_focused(w)
+            && k.key == "f"
+            && k.modifiers
+                == (gpui::Modifiers {
+                    platform: true,
+                    ..Default::default()
+                })
+        {
+            w.focus(&field.focus.clone(), cx);
+            cx.notify();
+            return true;
+        }
+        if k.modifiers != gpui::Modifiers::default()
+            || !field.focus.is_focused(w)
+            || field.composing()
+        {
+            return false;
+        }
+        match k.key.as_str() {
+            "up" | "down" => {
+                let target =
+                    self.tree
+                        .filter
+                        .step(&self.items, self.tree.cursor.as_deref(), k.key == "up");
+                self.tree.cursor = target.map(|c| c.identifier().to_owned());
+                self.tree.reveal.set(target.is_some());
+            }
+            "enter" => {
+                if !e.is_held
+                    && let Some(target) = self
+                        .tree
+                        .filter
+                        .chosen(&self.items, self.tree.cursor.as_deref())
+                {
+                    self.choose_log(target.clone(), w, cx);
+                }
+            }
+            "escape" if self.tree.picking.is_some() => self.select(self.active, w, cx),
+            "escape" => {
+                if self.tree.cursor.is_some() {
+                    self.tree.clear_cursor();
+                } else if self.tree.filter.active() || !field.text.is_empty() {
+                    self.tree.reset(cx);
+                } else {
+                    w.focus(&self.focus, cx);
+                }
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
     }
 
     pub(super) fn log_slot(&self, c: &Container, cx: &Context<Self>) -> Option<usize> {
@@ -345,6 +475,7 @@ impl Workspace {
     }
 
     fn choose_log(&mut self, c: Container, w: &mut Window, cx: &mut Context<Self>) {
+        self.tree.clear_cursor();
         let picker = self.tree.picking.take();
         let slot = self.log_slot(&c, cx).or(picker).unwrap_or(self.tree.slot);
         self.watch(c, slot, w, cx);
@@ -370,7 +501,7 @@ impl Workspace {
         self.select(None, w, cx);
     }
 
-    pub(super) fn log_tree(&self, colors: &'static Palette, cx: &Context<Self>) -> Div {
+    pub(super) fn log_tree(&self, colors: &'static Palette, w: &Window, cx: &Context<Self>) -> Div {
         if let Some(target) = &self.tree.incoming {
             return self.log_replacement(target, colors, cx);
         }
@@ -379,11 +510,10 @@ impl Workspace {
         let filtering = filter.active();
         let groups = filter.groups(&self.items);
         let count: usize = groups.values().map(Vec::len).sum();
-        let folds = if filtering {
-            &filter.result_folds
-        } else {
-            &filter.folded
-        };
+        let folds = filter.closed();
+        let focused = self.tree.search.read(cx).focus.is_focused(w);
+        let reveal = self.tree.reveal.take();
+        let mut has_cursor = false;
         let mut list = col()
             .id("compose-log-tree")
             .track_scroll(&self.tree.scroll)
@@ -455,6 +585,8 @@ impl Workspace {
             for c in items {
                 let selected = self.log_slot(c, cx);
                 let active = selected == Some(picker.unwrap_or(self.tree.slot));
+                let cursor = focused && self.tree.cursor.as_deref() == Some(c.identifier());
+                has_cursor |= cursor;
                 let color = if c.running() {
                     colors.success
                 } else if c.state == "restarting" {
@@ -469,13 +601,23 @@ impl Workspace {
                     row()
                         .id(SharedString::from(format!("tree-{}", c.identifier())))
                         .role(gpui::Role::Button)
-                        .aria_label(format!("{} 로그 보기", c.name))
+                        .aria_label(format!(
+                            "{} 로그 보기{}",
+                            c.name,
+                            if cursor { ", 키보드 선택" } else { "" }
+                        ))
                         .tooltip(move |_, cx| cx.new(|_| ToolLabel(detail.clone())).into())
                         .h(px(31.))
                         .rounded(px(6.))
                         .px(px(7.))
                         .gap(px(8.))
                         .cursor_pointer()
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .when(cursor, |r| r.border_color(rgb(colors.accent)))
+                        .when(cursor && reveal, |r| {
+                            r.relative().child(reveal_cursor(self.tree.scroll.clone()))
+                        })
                         .when(active, |r| r.bg(rgb(colors.tint)))
                         .when(!active, |r| r.hover(move |s| s.bg(rgb(colors.hover))))
                         .child(
@@ -513,6 +655,25 @@ impl Workspace {
             }
             list = list.child(branch);
         }
+        let hint = if !focused && picker.is_none() {
+            if self.focus.is_focused(w) {
+                "목록 검색  ⌘F".to_owned()
+            } else {
+                "검색창에서 ↑↓ 이동".to_owned()
+            }
+        } else if let Some(id) = self.tree.cursor.as_deref().filter(|_| focused) {
+            if has_cursor {
+                format!("↑↓  Enter 열기   ·   {:.12}", id)
+            } else {
+                "↑↓ 다시 선택".to_owned()
+            }
+        } else if count == 1 && filter.single_visible(&self.items).is_some() {
+            "Enter로 열기".to_owned()
+        } else if count == 0 {
+            "검색 조건 변경".to_owned()
+        } else {
+            "↑↓ 컨테이너 선택".to_owned()
+        };
         col()
             .when(picker.is_none(), |v| v.w(px(242.)))
             .when(picker.is_some(), |v| {
@@ -617,6 +778,7 @@ impl Workspace {
                                 cx.listener(move |this, _, _, cx| {
                                     let tree = &mut this.tree;
                                     if tree.filter.change(&tree.search.read(cx).text, scope) {
+                                        tree.clear_cursor();
                                         tree.scroll.set_offset(Default::default());
                                         cx.notify();
                                     }
@@ -665,6 +827,7 @@ impl Workspace {
                             .map(|(i, title)| {
                                 action(colors, ("choose-log-slot", i), title, self.tree.slot == i)
                                     .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.tree.clear_cursor();
                                         this.tree.slot = i;
                                         w.focus(&this.focus, cx);
                                         cx.notify();
@@ -693,6 +856,17 @@ impl Workspace {
                 },
             )
             .child(list)
+            .when(picker.is_none(), |v| {
+                v.child(
+                    row()
+                        .h(px(28.))
+                        .flex_shrink_0()
+                        .border_t_1()
+                        .border_color(rgb(colors.rule))
+                        .px(px(12.))
+                        .child(label(hint.clone(), 11.5, colors.muted).truncate()),
+                )
+            })
             .when(picker.is_some(), |v| {
                 v.child(
                     row()
@@ -702,19 +876,7 @@ impl Workspace {
                         .border_color(rgb(colors.rule))
                         .px(px(10.))
                         .gap(px(6.))
-                        .child(
-                            label(
-                                if count == 1 && filter.single_visible(&self.items).is_some() {
-                                    "Enter로 열기"
-                                } else {
-                                    "컨테이너 선택"
-                                },
-                                12.,
-                                colors.muted,
-                            )
-                            .min_w_0()
-                            .truncate(),
-                        )
+                        .child(label(hint, 12., colors.muted).min_w_0().truncate())
                         .child(
                             action(colors, "cancel-log-pick", "취소  Esc", false)
                                 .ml_auto()
@@ -788,6 +950,59 @@ mod tests {
         assert!(!keep_log(&log, &replacement, true));
         assert!(!same_log(&Target::Shell(original.clone()), &original));
         assert!(!keep_log(&Target::Host, &original, true));
+    }
+
+    fn row_with_id(id: u32, name: &str, project: Option<&str>, state: &str) -> Container {
+        let snapshot = serde_json::from_value(serde_json::json!({
+            "id": format!("{id:064x}"), "name":name,"image":"redis","state":state
+        }))
+        .unwrap();
+        let mut c = Container::from_snapshot(&snapshot).unwrap();
+        c.project = project.map(str::to_owned);
+        c
+    }
+
+    #[test]
+    fn keyboard_follows_the_visible_group_order_and_stops_at_either_end() {
+        let mut filter = Filter::default();
+        let items = [
+            row_with_id(1, "db", None, "running"),
+            row_with_id(2, "jobs", Some("beta"), "running"),
+            row_with_id(3, "api", Some("alpha"), "running"),
+            row_with_id(4, "old", None, "exited"),
+        ];
+        let step = |f: &Filter, from: Option<usize>, up: bool| {
+            f.step(&items, from.map(|i| items[i].identifier()), up)
+                .map(|c| c.name.as_str())
+        };
+        assert_eq!(step(&filter, None, false), Some("api"));
+        assert_eq!(step(&filter, Some(2), true), Some("api"));
+        assert_eq!(step(&filter, Some(2), false), Some("jobs"));
+        assert_eq!(step(&filter, None, true), Some("old"));
+        assert_eq!(step(&filter, Some(3), false), Some("old"));
+        filter.folds().insert(Group::of(&items[1]));
+        assert_eq!(step(&filter, Some(2), false), Some("db"));
+        assert_eq!(step(&filter, Some(0), true), Some("api"));
+        assert!(filter.chosen(&items, Some(items[1].identifier())).is_none());
+        filter.change("not-found", Scope::All);
+        assert_eq!(step(&filter, None, false), None);
+        assert_eq!(step(&filter, None, true), None);
+    }
+
+    #[test]
+    fn explicit_choice_does_not_fall_back_to_a_sole_replacement_or_a_hidden_match() {
+        let mut filter = Filter::default();
+        filter.change("web", Scope::Running);
+        let before = row_with_id(1, "web", Some("shop"), "running");
+        let items = [row_with_id(2, "web", Some("shop"), "running")];
+        assert!(filter.chosen(&items, None).is_some());
+        assert!(filter.chosen(&items, Some(before.identifier())).is_none());
+        assert!(filter.chosen(&items, Some(items[0].identifier())).is_some());
+        filter.folds().insert(Group::of(&items[0]));
+        assert!(filter.chosen(&items, Some(items[0].identifier())).is_none());
+        assert!(filter.step(&items, None, true).is_none());
+        filter.change("web", Scope::Other);
+        assert!(filter.chosen(&items, Some(items[0].identifier())).is_none());
     }
 
     #[test]
