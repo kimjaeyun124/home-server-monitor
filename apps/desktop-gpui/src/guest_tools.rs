@@ -6,6 +6,9 @@ use crate::ssh::{
 };
 use std::time::{Duration, Instant};
 
+#[path = "guest_docker_groups.rs"]
+mod guest_docker_groups;
+use guest_docker_groups::View;
 #[path = "guest_docker_list.rs"]
 mod guest_docker_list;
 #[path = "guest_volumes.rs"]
@@ -20,6 +23,8 @@ enum Reading {
 pub(super) struct Tools {
     docker: Docker,
     list: List,
+    view: View,
+    group_offset: gpui::Point<gpui::Pixels>,
     search: Entity<Input>,
     expanded: Option<String>,
     pub scroll: gpui::ScrollHandle,
@@ -43,6 +48,8 @@ impl Tools {
         Self {
             docker: Docker::default(),
             list: List::default(),
+            view: View::default(),
+            group_offset: Default::default(),
             search,
             expanded: None,
             scroll: gpui::ScrollHandle::new(),
@@ -56,7 +63,22 @@ impl Tools {
         }
     }
 
+    fn change_view(&mut self, view: View) {
+        let enter = self.view == View::Groups && matches!(view, View::Members(_));
+        let back = matches!(self.view, View::Members(_)) && view == View::Groups;
+        let offset = self.scroll.offset();
+        let previous = self.group_offset;
+        self.view = view;
+        self.list_changed();
+        if enter {
+            self.group_offset = offset;
+        } else if back {
+            self.scroll.set_offset(previous);
+        }
+    }
+
     fn list_changed(&mut self) {
+        self.group_offset = Default::default();
         self.cancel();
         self.expanded = None;
         self.scroll.set_offset(Default::default());
@@ -94,6 +116,10 @@ impl Tools {
                 .update(cx, |input, cx| input.set(String::new(), cx));
         } else if self.expanded.is_some() {
             self.expanded = None;
+        } else if matches!(self.view, View::Members(_)) {
+            self.change_view(View::Groups);
+        } else if self.view == View::Groups {
+            self.change_view(View::Containers);
         } else {
             return false;
         }
@@ -255,7 +281,9 @@ impl Dashboard {
         let t = &self.guest_tools;
         let total = t.docker.items.len();
         let running = t.docker.items.iter().filter(|c| c.running()).count();
-        let filtering = t.list.scope != Scope::All || !t.search.read(cx).text.trim().is_empty();
+        let filtering = matches!(t.view, View::Members(_))
+            || t.list.scope != Scope::All
+            || !t.search.read(cx).text.trim().is_empty();
         let active = filtering || t.list.order != Order::Default;
         let search = row()
             .flex_1()
@@ -269,6 +297,7 @@ impl Dashboard {
             .child(
                 row()
                     .gap(px(12.))
+                    .child(self.docker_view_switch(cx))
                     .child(search)
                     .child(label(
                         if filtering {
@@ -292,6 +321,9 @@ impl Dashboard {
                                 |this, _, _, cx| {
                                     let t = &mut this.guest_tools;
                                     t.list = List::default();
+                                    if matches!(t.view, View::Members(_)) {
+                                        t.view = View::Groups;
+                                    }
                                     t.search.update(cx, |f, cx| f.set(String::new(), cx));
                                     t.list_changed();
                                     cx.notify();
@@ -459,18 +491,29 @@ impl Dashboard {
         if let Some(note) = &t.notice {
             panel = panel.child(label(note.clone(), 12., INK));
         }
-        let rows = t.list.select(&t.docker, &t.search.read(cx).text);
+        let mut rows = t.list.select(&t.docker, &t.search.read(cx).text);
+        if matches!(t.view, View::Members(_)) {
+            rows.retain(|entry| t.view.matches(entry.item));
+        }
         panel = panel.child(self.guest_docker_filters(rows.len(), cx));
+        if let View::Members(project) = &t.view {
+            panel = panel.child(self.member_bar(project.as_deref(), cx));
+        }
         if rows.is_empty() {
             if t.busy.is_some() || matches!(t.error, Some((Page::Docker, _))) {
                 return panel;
             }
-            let hint = if t.docker.items.is_empty() {
+            let hint = if matches!(t.view, View::Members(_)) {
+                "이 그룹에는 조건에 맞는 컨테이너가 없습니다. 그룹 목록에서 다른 대상을 선택하세요."
+            } else if t.docker.items.is_empty() {
                 "등록된 컨테이너가 없습니다."
             } else {
                 "일치하는 컨테이너가 없습니다. 검색어나 상태를 변경해 보세요."
             };
             return panel.child(label(hint, 13., MUTED).py(px(16.)).text_center());
+        }
+        if t.view == View::Groups {
+            return panel.child(self.docker_groups(&rows, cx));
         }
         let mut table = col();
         if !narrow {
@@ -532,18 +575,22 @@ impl Dashboard {
                     .border_color(rgb(LINE))
                     .role(gpui::Role::Button)
                     .aria_label(format!("{} {title}", c.name))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if let Some(route) = this.pve.route(this.monitor.read(cx))
-                            && session.ptr_eq(&route.session)
-                        {
-                            this.start_workspace(
-                                Destination::Guest(route),
-                                Some(target.clone()),
-                                w,
-                                cx,
-                            );
-                        }
-                    })),
+                    .on_click(cx.listener(
+                        move |this, event: &ClickEvent, w, cx| {
+                            // 그룹을 펼친 두 번째 클릭이 그 자리에 생긴 셸이나 로그를 열지 않게 한다.
+                            if event.click_count() == 1
+                                && let Some(route) = this.pve.route(this.monitor.read(cx))
+                                && session.ptr_eq(&route.session)
+                            {
+                                this.start_workspace(
+                                    Destination::Guest(route),
+                                    Some(target.clone()),
+                                    w,
+                                    cx,
+                                );
+                            }
+                        },
+                    )),
                 );
             }
             // 펼치기 전 행의 위치를 써야 첫 클릭에도 올바른 위치로 이동한다.
