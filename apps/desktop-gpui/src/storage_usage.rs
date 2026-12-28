@@ -246,3 +246,74 @@ impl Dashboard {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, kind: Kind, size: u64) -> Entry {
+        serde_json::from_value(
+            serde_json::json!({"name":name,"kind":kind,"size":size,"modified":0,"version":"demo"}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn aggregates_only_regular_files_with_last_extension() {
+        let items = [
+            entry("사진.tar.gz", Kind::File, 7),
+            entry("backup.GZ", Kind::File, 3),
+            entry("archive.gz", Kind::Folder, u64::MAX),
+            entry("latest.gz", Kind::Link, 50),
+            entry("pipe", Kind::Other, 8),
+            entry(".env", Kind::File, 10),
+            entry("test.", Kind::File, 0),
+            entry(".env.local", Kind::File, 1),
+        ];
+        let rows = groups(&items.iter().collect::<Vec<_>>());
+        assert_eq!(
+            rows.iter()
+                .map(|g| (g.key.as_str(), g.files, g.bytes))
+                .collect::<Vec<_>>(),
+            [("", 2, 10), ("gz", 2, 10), ("local", 1, 1)]
+        );
+    }
+
+    #[test]
+    fn selection_uses_exact_suffix_and_keeps_the_source_order() {
+        let files = [
+            entry("a.txt.md", Kind::File, 14),
+            entry("B.TXT", Kind::File, 7),
+            entry("c.txt", Kind::Link, 90),
+            entry("d.txt", Kind::File, 80),
+            entry("etxt", Kind::File, 60),
+        ];
+        let mut items: Vec<_> = files.iter().rev().collect();
+        Panel {
+            selected: Some("txt".into()),
+            page: 3,
+        }
+        .filter(&mut items);
+        assert_eq!(items.len(), 2);
+        assert!(std::ptr::eq(items[0], &files[3]) && std::ptr::eq(items[1], &files[1]));
+    }
+
+    #[test]
+    fn distributes_all_pages_and_agrees_with_total_beyond_one_file_limit() {
+        let huge = entry("archive.disk", Kind::File, u64::MAX);
+        let items = vec![&huge; 20_000];
+        let rows = groups(&items);
+        assert_eq!(rows[0].files, 20_000);
+        assert_eq!(rows[0].bytes, u128::from(u64::MAX) * 20_000);
+        assert_eq!(storage_sort::regular_bytes(&items), None);
+        assert_eq!(file_total(&items), display_size(rows[0].bytes));
+    }
+
+    #[test]
+    fn no_percent_when_total_is_zero_and_no_rounding_to_zero_or_full_for_a_partial_share() {
+        assert_eq!(share(0, 0), (0., "—".into()));
+        assert_eq!(share(1, 20000).1, "<0.1%");
+        assert_eq!(share(19999, 20000).1, ">99.9%");
+        assert_eq!(share(20000, 20000).1, "100.0%");
+    }
+}
