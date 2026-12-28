@@ -1,6 +1,11 @@
 //! 관리 게스트나 VM SSH 대상을 바꾸기 전에 창에서 사라질 작업을 확인한다.
 use super::*;
 
+// 확인창을 띄운 뒤 배포 응답이 끊기는 등 새 주의 사항이 생기면 먼저 갱신한다.
+pub(super) fn has_new_warnings(shown: &[SharedString], current: &[SharedString]) -> bool {
+    current.iter().any(|message| !shown.contains(message))
+}
+
 pub(super) struct VmChange {
     guest: Guest,
     session: std::sync::Weak<()>,
@@ -242,12 +247,18 @@ impl Dashboard {
     }
 
     fn finish_vm_change(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(change) = self.pve.vm_change.take() else {
+        let Some(mut change) = self.pve.vm_change.take() else {
             return;
         };
-        if change.matches(self.pve.route(self.monitor.read(cx)).as_ref())
-            && let Some(selected) = &mut self.pve.selected
-        {
+        if !change.matches(self.pve.route(self.monitor.read(cx)).as_ref()) {
+            cx.notify();
+            return;
+        }
+        let warnings = self.switch_warnings(cx);
+        if has_new_warnings(&change.warnings, &warnings) {
+            change.warnings = warnings;
+            self.pve.vm_change = Some(change);
+        } else if let Some(selected) = &mut self.pve.selected {
             selected.vm = None;
             selected.session = Arc::new(());
             self.reset_inside(cx);
@@ -308,13 +319,18 @@ impl Dashboard {
 
     fn confirm_guest_switch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.pve.check_switch(self.monitor.read(cx));
+        let warnings = self.switch_warnings(cx);
         if self.page == Page::Hosts
-            && let Some(review) = &self.pve.switch
+            && let Some(review) = &mut self.pve.switch
             && !review.invalid
         {
-            let target = review.target.clone();
-            self.pve.dismiss_switch();
-            self.open_guest_overview(&target, w, cx);
+            if has_new_warnings(&review.warnings, &warnings) {
+                review.warnings = warnings;
+            } else {
+                let target = review.target.clone();
+                self.pve.dismiss_switch();
+                self.open_guest_overview(&target, w, cx);
+            }
         }
         cx.notify();
     }
@@ -372,6 +388,22 @@ mod tests {
             warnings: vec![],
             invalid: false,
         }
+    }
+
+    #[test]
+    fn new_risks_require_review_even_when_the_number_of_warnings_stays_the_same() {
+        let shown = ["배포 진행 중".into(), "SSH 종료".into()];
+        assert!(has_new_warnings(
+            &shown,
+            &["결과 미확인".into(), "SSH 종료".into()]
+        ));
+        assert!(has_new_warnings(&[], &shown));
+        assert!(!has_new_warnings(
+            &shown,
+            &["SSH 종료".into(), "배포 진행 중".into()]
+        ));
+        assert!(!has_new_warnings(&shown, &["SSH 종료".into()]));
+        assert!(!has_new_warnings(&shown, &[]));
     }
 
     #[test]
