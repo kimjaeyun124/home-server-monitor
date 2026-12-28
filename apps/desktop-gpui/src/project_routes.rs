@@ -285,6 +285,55 @@ mod tests {
     }
 
     #[test]
+    fn separates_verified_urls_from_loopback_and_rejects_invalid_domains() {
+        let mut spec = Spec {
+            port: 65535,
+            domain: "api.example.test".into(),
+            https: true,
+            ..Default::default()
+        };
+        assert_eq!(url(&spec).as_deref(), Some("https://api.example.test"));
+        assert_eq!(local_port(&spec), "127.0.0.1:65535");
+        spec.https = false;
+        assert_eq!(url(&spec).as_deref(), Some("http://api.example.test"));
+        for invalid in [
+            "",
+            "invalid",
+            "bad_domain.test",
+            "http://app.test",
+            "app.test/path",
+            "user:pass@app.test",
+            "app.test?key=x",
+            "app.test\n",
+        ] {
+            spec.domain = invalid.into();
+            assert!(url(&spec).is_none());
+        }
+    }
+
+    #[test]
+    fn never_infers_compose_routing_from_single_container_fields() {
+        let mut spec = Spec {
+            port: 4096,
+            internal: 3000,
+            ..Default::default()
+        };
+        assert!(port_target(&spec).contains("3000"));
+        spec.port = 0;
+        assert!(port_target(&spec).contains("미지정"));
+        for kind in [Kind::Compose, Kind::Yaml] {
+            spec.kind = kind;
+            for port in [0, 4096] {
+                spec.port = port;
+                assert!(port_target(&spec).contains("Compose"));
+                assert!(!port_target(&spec).contains("3000"));
+            }
+        }
+        spec.port = 1023;
+        assert!(port_target(&spec).contains("확인 필요"));
+    }
+
+    #[test]
     fn expiry_uses_exact_utc_boundaries_and_displays_the_korean_date() {
         let spec = https();
         let end = OffsetDateTime::parse(

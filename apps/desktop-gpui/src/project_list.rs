@@ -640,6 +640,57 @@ mod tests {
     }
 
     #[test]
+    fn source_only_shows_metadata_applicable_to_the_configured_deployment_method() {
+        let mut spec = Spec {
+            source: "https://github.com/example/web".into(),
+            branch: "main".into(),
+            file: "docker/Dockerfile".into(),
+            commit: "b".repeat(40),
+            ..Default::default()
+        };
+        assert_eq!(
+            repository_info(&spec),
+            vec![
+                ("브랜치", "main".into()),
+                ("빌드 파일", "docker/Dockerfile".into()),
+                ("커밋", "bbbbbbbbbb".into())
+            ]
+        );
+        spec.kind = Kind::Compose;
+        spec.file = "deploy/production.yml".into();
+        spec.commit = "아".repeat(12) + "test";
+        assert_eq!(
+            repository_info(&spec),
+            vec![
+                ("브랜치", "main".into()),
+                ("Compose 파일", "deploy/production.yml".into())
+            ]
+        );
+        spec.kind = Kind::Image;
+        spec.source = format!("web@sha256:{}", "c".repeat(64));
+        assert!(repository_info(&spec).is_empty());
+        assert_eq!(display_source(&spec), spec.source);
+        spec.kind = Kind::Yaml;
+        spec.yaml = Some("private contents".into());
+        assert!(repository_info(&spec).is_empty());
+        assert!(display_source(&spec).is_empty());
+    }
+
+    #[test]
+    fn masks_credentials_in_the_summary_and_excludes_them_from_search() {
+        let mut app = item("shop", None, "", "성공");
+        let spec = app.config.as_mut().unwrap();
+        spec.source = "https://user:private@github.com/example/shop".into();
+        assert!(!display_source(spec).contains("private"));
+        let apps = [app];
+        assert!(
+            Filter::default()
+                .rows(&apps, "private", OffsetDateTime::UNIX_EPOCH)
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn search_combines_public_fields_with_scope_without_matching_secrets_or_history() {
         let mut p = item("store", None, "", "성공");
         let s = p.config.as_mut().unwrap();
