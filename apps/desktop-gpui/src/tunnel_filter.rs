@@ -183,3 +183,61 @@ impl Dashboard {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn multiple_terms_can_match_different_visible_fields() {
+        let tunnel = ["Studio-Stage", "일부 장애", "원격 관리"];
+        assert!(matches("studio   원격 장애", &tunnel));
+        assert!(!matches("stage 로컬", &tunnel));
+        assert!(matches(" ", &tunnel));
+        assert!(matches(
+            "files 8021 archive",
+            &["files.example.com/ARCHIVE", "http://192.0.2.3:8021"]
+        ));
+    }
+
+    #[test]
+    fn hidden_services_are_not_searchable_even_by_the_host_or_port() {
+        for raw in [
+            "http://user@hidden.test:9123",
+            "http://hidden.test:9123/?value=private",
+            "http://hidden.test:9123#opaque",
+        ] {
+            let visible = visible_origin(raw);
+            assert_eq!(visible, "주소 숨김");
+            assert!(!matches("hidden", &[visible]));
+            assert!(!matches("9123", &[visible]));
+        }
+    }
+
+    #[test]
+    fn access_uses_the_domain_boundary_before_showing_or_counting_results() {
+        for host in [
+            "example.com",
+            "shop.example.com",
+            "*.example.com",
+            "example.com/path",
+        ] {
+            let app =
+                json!({"domain":host,"name":"영업","policy":{"email":"internal@example.com"}});
+            let (address, name) = access_row("example.com", &app).unwrap();
+            assert_eq!(address, host);
+            assert!(matches("영업", &[address, name]));
+            assert!(!matches("internal", &[address, name]));
+        }
+        for host in [
+            "notexample.com",
+            "example.com.invalid",
+            "other.test/example.com",
+            "",
+        ] {
+            assert!(access_row("example.com", &json!({"domain":host})).is_none());
+        }
+        assert!(access_row("example.com", &json!({})).is_none());
+    }
+}
