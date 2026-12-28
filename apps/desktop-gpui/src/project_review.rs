@@ -588,6 +588,64 @@ mod tests {
     }
 
     #[test]
+    fn names_prioritize_removals_and_distinguish_case_and_empty_values() {
+        let mut old = Spec::default();
+        for k in ["B", "C", "a", "A", "KEEP"] {
+            old.env.insert(k.into(), None);
+        }
+        let mut next = Spec::default();
+        for k in ["B", "A", "NEW"] {
+            next.env.insert(k.into(), Some(String::new()));
+        }
+        next.env.insert("KEEP".into(), None);
+        assert_eq!(
+            changes(Some(&old), &next).collect::<Vec<_>>(),
+            [
+                (Change::Removed, "C"),
+                (Change::Removed, "a"),
+                (Change::Entered, "A"),
+                (Change::Entered, "B"),
+                (Change::Added, "NEW"),
+            ]
+        );
+        assert_eq!(changes(Some(&old), &old).count(), 0);
+        assert!(changes(None, &next).all(|(kind, _)| kind == Change::Added));
+    }
+
+    #[test]
+    fn broken_names_count_without_echoing_content_or_values() {
+        let mut old = Spec::default();
+        old.env.insert("KEY=private".into(), None);
+        let mut next = Spec::default();
+        let limit = "_".repeat(128);
+        for name in [
+            "",
+            "1BAD",
+            "KEY=private",
+            "A\nB",
+            "B C",
+            &"Y".repeat(129),
+            &limit,
+        ] {
+            next.env.insert(name.into(), Some("never-display".into()));
+        }
+        let names = changes(Some(&old), &next).collect::<Vec<_>>();
+        assert_eq!(names.len(), 7);
+        assert_eq!(
+            names
+                .iter()
+                .filter(|(_, key)| !key.is_empty())
+                .copied()
+                .collect::<Vec<_>>(),
+            [(Change::Added, limit.as_str())]
+        );
+        assert_eq!(
+            changes(Some(&old), &Spec::default()).next(),
+            Some((Change::Removed, ""))
+        );
+    }
+
+    #[test]
     fn review_keeps_image_digests_but_hides_credentials_in_unvalidated_sources() {
         let mut spec = Spec {
             kind: Kind::Image,
