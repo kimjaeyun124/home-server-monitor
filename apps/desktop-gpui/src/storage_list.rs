@@ -189,41 +189,29 @@ impl Dashboard {
         let location = folder.display();
         let moving = matches!(f.mode, Mode::Move { .. });
         if normal || moving {
-            let mut path = row()
+            let path = row()
                 .id("storage-path")
                 .anchor_scroll(Some(f.path_anchor.clone()))
-                .gap(px(7.));
-            if !folder.path.is_empty() && idle && ready {
-                path =
-                    path.child(control("root-folder", "처음", false).on_click(
-                        cx.listener(|this, _, _, cx| this.browse_folder(Vec::new(), cx)),
-                    ))
-                    .child(
-                        control("parent-folder", "상위 폴더", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                if let Some(folder) = this.files.folder() {
-                                    let mut path = folder.path.clone();
-                                    path.pop();
-                                    this.browse_folder(path, cx);
-                                }
-                            },
-                        )),
-                    );
-            }
-            path = path
-                .child(label(location.clone(), 12., INK).flex_1().min_w_0())
-                .child(div().w(px(162.)).child(f.search.clone()))
-                .child(label("⌘F", 11., MUTED))
-                .when(idle && ready, |r| {
-                    r.child(
-                        control("files-refresh", "새로고침", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.files.clear_messages();
-                                this.refresh_folder(cx);
-                            },
-                        )),
-                    )
-                });
+                .gap(px(7.))
+                .flex_wrap()
+                .items_start()
+                .child(self.folder_path(folder, idle && ready, cx))
+                .child(
+                    row()
+                        .gap(px(7.))
+                        .ml_auto()
+                        .flex_shrink_0()
+                        .child(div().w(px(162.)).child(f.search.clone()))
+                        .child(label("⌘F", 11., MUTED))
+                        .when(idle && ready, |r| {
+                            r.child(control("files-refresh", "새로고침", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.files.clear_messages();
+                                    this.refresh_folder(cx);
+                                }),
+                            ))
+                        }),
+                );
             panel = panel.child(path);
         } else {
             panel = panel.child(
@@ -255,28 +243,23 @@ impl Dashboard {
             Mode::Upload { files, done } => {
                 panel.child(self.upload_review(files, *done, ready, cx))
             }
-            Mode::Move { item, source } => panel
-                .child(
-                    row()
-                        .gap(px(8.))
-                        .p(px(10.))
-                        .rounded(px(7.))
-                        .bg(rgb(BLUE_BG))
-                        .child(
-                            label(
-                                format!("{}  ·  이동할 폴더를 선택하세요.", item.name),
-                                12.,
-                                INK,
-                            )
-                            .flex_1()
-                            .min_w_0(),
-                        )
-                        .when(idle, |r| r.child(cancel()))
-                        .when(idle && ready && source != folder, |r| {
-                            r.child(submit("여기로 이동"))
-                        }),
-                )
-                .child(self.folder_rows(list, ready && idle, cx)),
+            Mode::Move { item, source } => {
+                let conflict = source != folder && f.conflicts(&item.name);
+                let locations = storage_path::move_paths(item, source, folder, conflict);
+                panel
+                    .child(
+                        locations.child(
+                            row()
+                                .gap(px(6.))
+                                .justify_end()
+                                .when(idle, |r| r.child(cancel()))
+                                .when(idle && ready && source != folder && !conflict, |r| {
+                                    r.child(submit("여기로 이동"))
+                                }),
+                        ),
+                    )
+                    .child(self.folder_rows(list, ready && idle, cx))
+            }
             Mode::Browse => panel
                 .when(idle && ready, |v| {
                     v.drag_over::<ExternalPaths>(|s, _, _, _| {
