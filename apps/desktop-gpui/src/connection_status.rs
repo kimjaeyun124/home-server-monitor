@@ -180,3 +180,46 @@ impl Dashboard {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_paused_or_failed_measurement_shares_only_its_previous_time() {
+        for status in ["일시 정지", "측정 지연", "SSH 조회 실패", "재시도 중"] {
+            let check = Check::measurement(
+                "본체 SSH",
+                status,
+                Some("03:14:15"),
+                Some([Some(91.), None, Some(72.)]),
+            );
+            assert_eq!(check.detail, "이전 측정 03:14:15");
+        }
+    }
+
+    #[test]
+    fn a_missing_temperature_does_not_hide_cpu_or_appear_as_zero() {
+        let check = Check::measurement(
+            "본체 SSH",
+            "연결됨",
+            Some("12:00:25"),
+            Some([Some(0.), None, Some(31.5)]),
+        );
+        assert_eq!(check.detail, "12:00:25  ·  CPU 0.0%  ·  램 31.5%");
+    }
+
+    #[test]
+    fn a_failed_inventory_never_reports_cached_counts_or_error_contents() {
+        let mut m = Monitor::demo();
+        m.pve.active = true;
+        m.pve.updated = Some("02:22:03".into());
+        m.pve.error = Some("private.example:8006");
+        let report = summary(&checks(&m, &dns_page::State::default()));
+        assert!(report.contains("연결 실패  ·  이전 목록 02:22:03"));
+        assert!(report.contains("본체 SSH  ·  조회 보류"));
+        for private in ["private.example", "VM ", "LXC ", "앱 권한"] {
+            assert!(!report.contains(private));
+        }
+    }
+}

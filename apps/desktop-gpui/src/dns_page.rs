@@ -732,3 +732,42 @@ impl Dashboard {
         pages
     }
 }
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn loading_a_client_does_not_claim_a_successful_lookup() {
+        let mut state = State {
+            client: Some(Arc::new(Client::new("local-placeholder", true).unwrap())),
+            busy: Some("도메인 조회 중"),
+            ..Default::default()
+        };
+        assert_eq!(state.lookup_summary(), ("처리 중", None));
+        state.busy = None;
+        state.restore_failed = true;
+        assert_eq!(state.lookup_summary(), ("자동 연결 실패", None));
+    }
+
+    #[test]
+    fn a_successful_empty_list_and_an_outage_are_distinct() {
+        let mut state = State {
+            zones: Some(Listing {
+                items: vec![],
+                info: PageInfo {
+                    page: 1,
+                    total_pages: 1,
+                    total_count: 0,
+                },
+            }),
+            ..Default::default()
+        };
+        assert_eq!(state.lookup_summary(), ("조회 완료", Some(0)));
+        state.retry = Some((1, 5));
+        assert_eq!(state.lookup_summary(), ("재연결 대기", Some(0)));
+        state.retry = None;
+        state.error = Some("private.example");
+        assert_eq!(state.lookup_summary(), ("요청 실패", Some(0)));
+    }
+}
