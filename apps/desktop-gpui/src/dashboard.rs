@@ -1679,6 +1679,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn menu_prioritizes_processing_and_unknown_results_over_retained_inputs() {
+        use WorkStatus::*;
+        for idle in [Some(Draft), Some(Queued), None] {
+            assert_eq!(WorkStatus::current(true, false, idle), Some(Running));
+            assert_eq!(WorkStatus::current(true, true, idle), Some(Running));
+            assert_eq!(WorkStatus::current(false, true, idle), Some(Check));
+            assert_eq!(WorkStatus::current(false, false, idle), idle);
+        }
+    }
+
+    #[test]
     fn repeated_clicks_keep_the_review_until_a_separate_confirmation() {
         let click = |click_count| {
             ClickEvent::Mouse(gpui::MouseClickEvent {
