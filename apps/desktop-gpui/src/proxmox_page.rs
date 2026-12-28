@@ -1192,6 +1192,11 @@ impl Dashboard {
             .overflow_y_scroll()
             .when(dns, |v| v.track_scroll(&self.cloud.scroll))
             .when(node, |v| v.track_scroll(&self.node_scroll))
+            .when(self.page == Page::Overview, |v| {
+                v.when_some(self.pve.selected.as_ref(), |v, guest| {
+                    v.track_scroll(&guest.recovery.scroll)
+                })
+            })
             .when(self.page == Page::Hosts, |v| {
                 v.track_scroll(&self.pve.list_scroll)
             })

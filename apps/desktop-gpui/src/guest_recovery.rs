@@ -8,6 +8,8 @@ mod guest_devices;
 mod snapshot_browser;
 
 pub(super) struct Recovery {
+    pub(super) scroll: gpui::ScrollHandle,
+    reveal_form: std::cell::Cell<bool>,
     name: Entity<Input>,
     description: Entity<Input>,
     lifetime: Arc<()>,
@@ -25,6 +27,8 @@ pub(super) struct Recovery {
 impl Recovery {
     pub(super) fn new(cx: &mut Context<Dashboard>) -> Self {
         Self {
+            scroll: gpui::ScrollHandle::new(),
+            reveal_form: std::cell::Cell::new(false),
             name: Input::new(cx, "예) before-update", "", false),
             description: Input::new(cx, "선택 사항 · 최대 200자", "", false),
             lifetime: Arc::new(()),
@@ -166,6 +170,7 @@ impl Dashboard {
         }
         self.pve.pending = None;
         r.error = None;
+        r.reveal_form.set(true);
         match details.prepare(item, &r.name.read(cx).text, &r.description.read(cx).text) {
             Ok(req) => r.confirm = Some(req),
             Err(e) => r.error = Some(e),
@@ -179,6 +184,7 @@ impl Dashboard {
         };
         let r = &mut s.recovery;
         if r.editing && take_confirmed(&mut r.confirm, event).is_some() {
+            r.reveal_form.set(true);
             // 검토에 사용한 요청만 버리고 원래 입력란에서 다시 검토하도록 한다.
             w.focus(&r.name.read(cx).focus.clone(), cx);
             cx.notify();
@@ -315,10 +321,16 @@ impl Dashboard {
                             && details.config.is_ok(),
                         |v| {
                             v.child(button("new-snapshot", "＋ 스냅샷", true).on_click(
-                                cx.listener(|this, _, _, cx| {
+                                cx.listener(|this, event: &ClickEvent, w, cx| {
+                                    if event.click_count() != 1 {
+                                        return;
+                                    }
                                     this.pve.pending = None;
                                     if let Some(s) = &mut this.pve.selected {
                                         s.recovery.editing = true;
+                                        s.recovery.reveal_form.set(true);
+                                        s.recovery.error = None;
+                                        w.focus(&s.recovery.name.read(cx).focus.clone(), cx);
                                     }
                                     cx.notify();
                                 }),
@@ -327,9 +339,36 @@ impl Dashboard {
                     ),
             );
         if r.editing {
-            card = card.child(self.snapshot_form(item, r, m, cx));
+            let form = self.snapshot_form(item, r, m, cx);
+            card = card.child(form.when(r.reveal_form.take(), |form| {
+                form.relative().child(reveal_row(r.scroll.clone()))
+            }));
         }
         card.child(r.browser.render(snapshots, cx))
+    }
+
+    fn fill_snapshot_name(&mut self, event: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if event.click_count() != 1 || self.page != Page::Overview {
+            return;
+        }
+        let Some(s) = &self.pve.selected else { return };
+        let r = &s.recovery;
+        let Some(tree) = r.details.as_ref().and_then(|d| d.snapshots.as_ref().ok()) else {
+            return;
+        };
+        let name = r.name.read(cx);
+        if !r.editing
+            || r.confirm.is_some()
+            || !name.text.trim().is_empty()
+            || name.composing()
+            || r.description.read(cx).composing()
+        {
+            return;
+        }
+        let suggested = timestamp_name(time::OffsetDateTime::now_utc(), &tree.points);
+        r.name.update(cx, |i, c| i.set(suggested, c));
+        w.focus(&r.description.read(cx).focus.clone(), cx);
+        cx.notify();
     }
 
     fn snapshot_form(&self, item: &Item, r: &Recovery, m: &Monitor, cx: &Context<Self>) -> Div {
@@ -371,20 +410,130 @@ impl Dashboard {
                 .child(label(warning, 12., ORANGE))
                 .child(actions);
         }
+        let name = r.name.read(cx);
+        let desc = r.description.read(cx);
+        let empty = name.text.trim().is_empty();
+        let composing = name.composing() || desc.composing();
+        let length = desc.text.trim().chars().count();
+        // 검토 버튼과 같은 로컬 검사만 사용한다. 조합이 끝나기 전에는 오류를 표시하지 않는다.
+        let issue = r
+            .details
+            .as_ref()
+            .filter(|_| !composing && (!empty || r.error.is_some()))
+            .and_then(|details| details.prepare(item, &name.text, &desc.text).err());
+        let name_field = r.name.clone();
+        let description_field = r.description.clone();
         form.child(
             row()
+                .id("snapshot-fields")
                 .gap(px(8.))
                 .child(field("스냅샷 이름", &r.name))
-                .child(field("설명", &r.description)),
+                .child(field("설명", &r.description))
+                .on_key_down(move |event: &KeyDownEvent, w, cx| {
+                    let key = &event.keystroke;
+                    let mods = key.modifiers;
+                    if key.key == "escape"
+                        && (name_field.read(cx).composing()
+                            || description_field.read(cx).composing())
+                    {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if key.key != "tab"
+                        || event.is_held
+                        || mods.platform
+                        || mods.alt
+                        || mods.control
+                    {
+                        return;
+                    }
+                    let name = name_field.read(cx);
+                    let desc = description_field.read(cx);
+                    if name.composing() || desc.composing() {
+                        return;
+                    }
+                    let other = if name.focus.is_focused(w) {
+                        desc.focus.clone()
+                    } else {
+                        name.focus.clone()
+                    };
+                    w.focus(&other, cx);
+                    cx.stop_propagation();
+                }),
         )
-        .when_some(r.error, |v, e| v.child(label(e, 12., ORANGE)))
-        .child(row().justify_end().gap(px(6.)).child(cancel).child(
-            button("review-snapshot", "생성 검토", true).on_click(cx.listener(|this, _, w, cx| {
-                this.review_snapshot(cx);
-                w.focus(&this.focus, cx);
-            })),
-        ))
+        .child(
+            row()
+                .gap(px(8.))
+                .flex_wrap()
+                .min_h(px(30.))
+                .when(empty && !composing, |v| {
+                    v.child(
+                        button("snapshot-timestamp", "한국 시각으로 입력", false)
+                            .on_click(cx.listener(Self::fill_snapshot_name)),
+                    )
+                })
+                .child(if empty {
+                    label("영문으로 시작 · 2~40자", 12., MUTED)
+                } else {
+                    let count = name.text.trim().chars().count();
+                    label(
+                        format!("이름  {count} / 40자"),
+                        12.,
+                        if count > 40 { ORANGE } else { MUTED },
+                    )
+                })
+                .child(
+                    label(
+                        format!("설명  {length} / 200자"),
+                        12.,
+                        if length > 200 { ORANGE } else { MUTED },
+                    )
+                    .ml_auto(),
+                ),
+        )
+        .child(
+            row()
+                .min_h(px(36.))
+                .gap(px(8.))
+                .when_some(issue, |v, e| {
+                    v.child(label(e, 12., ORANGE).flex_1().min_w_0())
+                })
+                .child(cancel.ml_auto().flex_shrink_0())
+                .child(
+                    button("review-snapshot", "생성 검토", true)
+                        .flex_shrink_0()
+                        .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                            if event.click_count() == 1 && !composing {
+                                this.review_snapshot(cx);
+                                w.focus(&this.focus, cx);
+                            }
+                        })),
+                ),
+        )
     }
+}
+
+fn timestamp_name(now: time::OffsetDateTime, points: &[Point]) -> String {
+    let t = now.to_offset(time::UtcOffset::from_hms(9, 0, 0).unwrap());
+    let base = format!(
+        "snap-{:04}{:02}{:02}-{:02}{:02}",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute()
+    );
+    let used = points
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect::<std::collections::HashSet<_>>();
+    let mut name = base.clone();
+    let mut suffix = 2;
+    while used.contains(name.as_str()) {
+        name = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    name
 }
 
 fn detail_row(key: &str, value: &str) -> Div {
@@ -409,4 +558,43 @@ fn time_text(point: &Point) -> String {
         t.hour(),
         t.minute()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Point, timestamp_name};
+    use time::{Duration, OffsetDateTime};
+
+    #[test]
+    fn timestamp_uses_the_korean_calendar_day_at_midnight() {
+        let midnight = OffsetDateTime::from_unix_timestamp(1_798_470_000).unwrap();
+        assert_eq!(
+            timestamp_name(midnight - Duration::SECOND, &[]),
+            "snap-20261228-2359"
+        );
+        assert_eq!(timestamp_name(midnight, &[]), "snap-20261229-0000");
+    }
+
+    #[test]
+    fn suggested_name_skips_existing_suffixes_regardless_of_tree_order() {
+        let time = OffsetDateTime::from_unix_timestamp(1_798_470_000).unwrap();
+        let base = timestamp_name(time, &[]);
+        let existing = [format!("{base}-4"), format!("{base}-2"), base.clone()].map(|name| Point {
+            name,
+            time: None,
+            description: String::new(),
+            parent: None,
+            ram: false,
+            state: None,
+        });
+        assert_eq!(timestamp_name(time, &existing[..2]), base);
+        assert_eq!(
+            timestamp_name(time + Duration::seconds(59), &existing),
+            "snap-20261229-0000-3"
+        );
+        assert_eq!(
+            timestamp_name(time + Duration::MINUTE, &existing),
+            "snap-20261229-0001"
+        );
+    }
 }
