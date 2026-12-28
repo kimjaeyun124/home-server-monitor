@@ -1,7 +1,9 @@
 //! 게스트별 설정 상한의 합계를 본체와 비교한다. 실측 부하나 추가 생성 가능량을 추정하지 않는다.
 use super::*;
+use crate::proxmox_targets::{Guest, management::Client};
+use std::{collections::BTreeMap, sync::Weak};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Resource {
     total: u128,
     unknown: usize,
@@ -45,7 +47,7 @@ impl Resource {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Group {
     vms: usize,
     containers: usize,
@@ -108,7 +110,245 @@ fn groups(items: &[Item], node: &str) -> (Group, Group) {
     (running, total)
 }
 
-pub(super) fn view(items: &[Item], host: &Snapshot) -> Div {
+const PER_PAGE: usize = 4;
+
+pub(super) struct Preview {
+    client: Weak<Client>,
+    node: String,
+    chosen: BTreeMap<u32, Guest>,
+    page: usize,
+}
+
+fn stopped<'a>(items: &'a [Item], node: &'a str) -> impl Iterator<Item = &'a Item> {
+    items.iter().filter(move |item| {
+        item.guest.status == "stopped"
+            && item.guest.node == node
+            && matches!(item.guest.kind.as_str(), "qemu" | "lxc")
+    })
+}
+
+impl Preview {
+    pub(super) fn open(m: &Monitor) -> Option<Self> {
+        Some(Self {
+            client: Arc::downgrade(m.pve.client.as_ref()?),
+            node: m.pve.node.latest.as_ref()?.node.clone(),
+            chosen: BTreeMap::new(),
+            page: 0,
+        })
+    }
+
+    pub(super) fn refresh(&mut self, m: &Monitor) -> bool {
+        if !m.pve.active
+            || m.pve.error.is_some()
+            || !m
+                .pve
+                .client
+                .as_ref()
+                .is_some_and(|client| self.client.ptr_eq(&Arc::downgrade(client)))
+            || m.pve
+                .node
+                .latest
+                .as_ref()
+                .is_none_or(|host| host.node != self.node)
+        {
+            return false;
+        }
+        self.reconcile(&m.pve.items);
+        true
+    }
+
+    // 번호를 재사용하거나 실제로 시작한 게스트는 다음 정지 시 선택을 되살리지 않는다.
+    fn reconcile(&mut self, items: &[Item]) {
+        let candidates = stopped(items, &self.node);
+        let mut count = 0usize;
+        let mut previous = std::mem::take(&mut self.chosen);
+        for item in candidates {
+            count += 1;
+            let id = item.guest.vmid;
+            if let Some(guest) = previous.remove(&id)
+                && guest == item.guest
+            {
+                self.chosen.insert(id, guest);
+            }
+        }
+        self.page = self.page.min(count.saturating_sub(1) / PER_PAGE);
+    }
+
+    fn includes(&self, guest: &Guest) -> bool {
+        self.chosen.get(&guest.vmid) == Some(guest)
+    }
+
+    fn projected(&self, running: &Group, candidates: &[&Item]) -> (Group, Group) {
+        let mut extra = Group::default();
+        let mut result = running.clone();
+        for item in candidates {
+            if self.includes(&item.guest) {
+                result.add(item);
+                extra.add(item);
+            }
+        }
+        (result, extra)
+    }
+
+    fn toolbar(&self, available: usize, page: usize, pages: usize, cx: &Context<Dashboard>) -> Div {
+        let count = self.chosen.len();
+        let mut bar = row()
+            .gap(px(7.))
+            .child(bold("정지 게스트 더해 보기", 13.))
+            .child(label(
+                format!("{}대 중 {count}대 선택", available),
+                12.,
+                CPU,
+            ))
+            .child(div().flex_1());
+        if pages > 1 {
+            for (i, title, target) in [
+                (0usize, "이전", page.checked_sub(1)),
+                (1, "다음", (page + 1 < pages).then_some(page + 1)),
+            ] {
+                if i == 1 {
+                    bar = bar.child(label(format!("{} / {pages}", page + 1), 12., MUTED));
+                }
+                bar = bar.child(
+                    button(("allocation-page", i), title, false)
+                        .when(target.is_none(), |b| b.opacity(0.4).cursor_default())
+                        .when_some(target, |b, n| {
+                            b.on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(active) = &mut this.node_guests.allocation {
+                                    active.page = n;
+                                    cx.notify();
+                                }
+                            }))
+                        }),
+                );
+            }
+        }
+        bar.child(
+            button("allocation-reset", "선택 해제", false)
+                .when(count == 0, |b| b.opacity(0.4).cursor_default())
+                .when(count > 0, |b| {
+                    b.on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(active) = &mut this.node_guests.allocation {
+                            active.chosen.clear();
+                            cx.notify();
+                        }
+                    }))
+                }),
+        )
+    }
+
+    fn candidate(&self, item: &Item, cx: &Context<Dashboard>) -> Stateful<Div> {
+        let guest = &item.guest;
+        let selected = self.includes(guest);
+        let kind = if guest.kind == "qemu" { "VM" } else { "LXC" };
+        let title = if guest.name.is_empty() {
+            format!("{kind} {}", guest.vmid)
+        } else {
+            format!("{kind} {}  ·  {}", guest.vmid, guest.name)
+        };
+        let cpu = item
+            .maxcpu
+            .filter(|n| *n > 0)
+            .map_or_else(|| "미확인".into(), |n| format!("{n}개"));
+        let ram = item
+            .maxmem
+            .filter(|n| *n > 0)
+            .map_or_else(|| "미확인".into(), memory);
+        let target = guest.clone();
+        let full = guest.label();
+        row()
+            .id(("allocation-candidate", guest.vmid))
+            .aria_label(format!(
+                "{title} 가상 CPU {cpu} 메모리 {ram} {}",
+                if selected { "선택됨" } else { "미선택" }
+            ))
+            .w_full()
+            .h(px(32.))
+            .px(px(10.))
+            .gap(px(9.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .bg(rgb(if selected { BLUE_BG } else { 0xffffff }))
+            .hover(|s| s.bg(rgb(0xe2ebff)))
+            .tooltip(move |_, cx| cx.new(|_| console::ToolLabel(full.clone().into())).into())
+            .child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .size(px(15.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(rgb(if selected { CPU } else { MUTED }))
+                    .when(selected, |s| {
+                        s.bg(rgb(CPU)).child(label("✓", 11., 0xffffff))
+                    }),
+            )
+            .child(bold(title, 12.).flex_1().min_w_0().truncate())
+            .child(
+                label(format!("가상 CPU  {cpu}"), 12., MUTED)
+                    .w(px(128.))
+                    .text_right(),
+            )
+            .child(label(ram, 12., MUTED).w(px(100.)).text_right())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(active) = &mut this.node_guests.allocation
+                    && stopped(&this.monitor.read(cx).pve.items, &active.node)
+                        .any(|i| i.guest == target)
+                {
+                    if active.includes(&target) {
+                        active.chosen.remove(&target.vmid);
+                    } else {
+                        active.chosen.insert(target.vmid, target.clone());
+                    }
+                    cx.notify();
+                }
+            }))
+    }
+
+    fn controls(
+        &self,
+        running: &Group,
+        candidates: &[&Item],
+        host: &Snapshot,
+        cx: &Context<Dashboard>,
+    ) -> Div {
+        let pages = candidates.len().div_ceil(PER_PAGE);
+        let page = self.page.min(pages.saturating_sub(1));
+        let (projected, extra) = self.projected(running, candidates);
+        let note = if extra.vms + extra.containers == 0 {
+            "실행 중인 게스트에 선택한 설정 상한을 더합니다. 전원은 바뀌지 않습니다.".to_owned()
+        } else {
+            let (cpu, _) = extra.cpu.describe(host.cores.into(), |n| format!("{n}개"));
+            let (ram, _) = extra.ram.describe(host.ram, memory);
+            format!("추가분   가상 CPU {cpu}  ·  메모리 {ram}     전원은 바뀌지 않습니다.")
+        };
+        let mut panel = col()
+            .gap(px(5.))
+            .child(self.toolbar(candidates.len(), page, pages, cx));
+        for item in candidates.iter().skip(page * PER_PAGE).take(PER_PAGE) {
+            panel = panel.child(self.candidate(item, cx));
+        }
+        panel
+            .child(
+                div()
+                    .mt(px(5.))
+                    .pt(px(9.))
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .child(projected.row("예상 합계", host)),
+            )
+            .child(label(note, 12., MUTED))
+    }
+}
+
+pub(super) fn view(
+    items: &[Item],
+    host: &Snapshot,
+    preview: &Preview,
+    cx: &Context<Dashboard>,
+) -> Div {
+    let candidates = stopped(items, &host.node).collect::<Vec<_>>();
     let (running, total) = groups(items, &host.node);
     let panel = col()
         .bg(rgb(0xf5f8fd))
@@ -146,6 +386,10 @@ pub(super) fn view(items: &[Item], host: &Snapshot) -> Div {
             12.,
             MUTED,
         ))
+        .when(!candidates.is_empty(), |p| {
+            p.child(div().h(px(1.)).bg(rgb(LINE)))
+                .child(preview.controls(&running, &candidates, host, cx))
+        })
 }
 
 #[cfg(test)]

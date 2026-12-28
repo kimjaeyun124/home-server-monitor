@@ -319,21 +319,23 @@ impl Dashboard {
                 .child(
                     button(
                         "node-allocation",
-                        if ranking.allocation {
+                        if ranking.allocation.is_some() {
                             "할당 닫기"
                         } else {
                             "할당 비교"
                         },
-                        ranking.allocation,
+                        ranking.allocation.is_some(),
                     )
                     .ml_auto()
                     .on_click(cx.listener(
                         move |this, event: &ClickEvent, w, cx| {
-                            this.node_guests.allocation = !this.node_guests.allocation;
-                            // 두 행과 설명을 읽을 공간이 부족할 때에만 제목까지 이동한다.
-                            if this.node_guests.allocation
+                            if this.node_guests.allocation.take().is_none() {
+                                this.node_guests.allocation =
+                                    node_allocation::Preview::open(this.monitor.read(cx));
+                            }
+                            if this.node_guests.allocation.is_some()
                                 && this.node_scroll.bounds().bottom() - event.position().y
-                                    < px(246.)
+                                    < px(470.)
                             {
                                 anchor.scroll_to(w, cx);
                             }
@@ -346,8 +348,8 @@ impl Dashboard {
                         .on_click(cx.listener(|this, _, w, cx| this.find_node_guest(None, w, cx))),
                 ),
         );
-        if ranking.allocation {
-            panel = panel.child(node_allocation::view(items, node));
+        if let Some(preview) = &ranking.allocation {
+            panel = panel.child(node_allocation::view(items, node, preview, cx));
             if count == 0 {
                 return panel;
             }
@@ -512,10 +514,18 @@ impl Metric {
 pub(super) struct Ranking {
     metric: Metric,
     expanded: bool,
-    allocation: bool,
+    allocation: Option<node_allocation::Preview>,
 }
 
 impl Ranking {
+    pub(super) fn sync_allocation(&mut self, m: &Monitor) {
+        if let Some(preview) = &mut self.allocation
+            && !preview.refresh(m)
+        {
+            self.allocation = None;
+        }
+    }
+
     fn for_node<'a>(&self, items: &'a [Item], node: &str) -> Vec<&'a Item> {
         let mut rows: Vec<_> = items
             .iter()
