@@ -76,12 +76,8 @@ impl Dashboard {
                 }.into();
             }
             Action::CloudDetails(record) => {
-                d.title = "DNS 레코드 상세".into();
-                d.note = record.fields.summary();
-                if !record.editable() {
-                    d.note
-                        .push_str("\n\n이 레코드는 Cloudflare 관리 콘솔에서 편집하세요.");
-                }
+                d.title = format!("DNS 레코드 상세  ·  {}", record.fields.kind);
+                d.note.clear();
             }
             Action::CloudEdit(zone, old) => {
                 if !self.cloud.can_edit(&zone, old.as_deref()) {

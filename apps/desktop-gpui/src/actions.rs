@@ -4,6 +4,8 @@ use crate::lab::{Operation, Result, SYSTEMS};
 use gpui::App;
 #[path = "deployment_form.rs"]
 mod deployment_form;
+#[path = "dns_details.rs"]
+mod dns_details;
 #[path = "dns_form.rs"]
 mod dns_form;
 #[path = "dns_review.rs"]
@@ -953,13 +955,14 @@ impl Dashboard {
                 .on_click(cx.listener(|this, _, w, cx| this.cancel_dialog(w, cx)))
         };
         let comparison = d.dns_comparison();
+        let details = matches!(d.action, Action::CloudDetails(_));
         let pane = card()
             .w(px(if inline || comparison.is_some() {
                 580.
             } else {
                 490.
             }))
-            .when(comparison.is_some(), |v| v.max_w(relative(0.95)))
+            .when(details || comparison.is_some(), |v| v.max_w(relative(0.95)))
             .max_h(relative(0.92))
             .overflow_hidden()
             .child(
@@ -969,7 +972,10 @@ impl Dashboard {
                     .p(px(if deploying { 16. } else { 22. }))
                     .gap(px(if deploying { 8. } else { 14. }))
                     .child(bold(d.title.clone(), 17.))
-                    .child(label(d.note.clone(), 13., MUTED))
+                    .map(|v| match &d.action {
+                        Action::CloudDetails(record) => v.child(dns_details::view(record, cx)),
+                        _ => v.child(label(d.note.clone(), 13., MUTED)),
+                    })
                     .when_some(comparison, |v, (before, after)| {
                         v.child(dns_review::comparison(before, after))
                     })
@@ -1064,6 +1070,9 @@ impl Dashboard {
                             .gap(px(9.))
                             .pt(px(3.))
                             .flex_shrink_0()
+                            .when(details && !d.note.is_empty(), |r| {
+                                r.child(label(d.note.clone(), 12., GREEN).mr_auto())
+                            })
                             .when(d.editor.is_some(), |r| {
                                 r.child(
                                     button("edit-cloud-change", "입력 수정", false)
