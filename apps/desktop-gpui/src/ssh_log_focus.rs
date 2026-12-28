@@ -187,3 +187,41 @@ impl Workspace {
             .child(div().flex_1().min_h_0().child(pane.clone()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(k: &'static str, on_output: bool) -> Option<LogKey> {
+        LogKey::for_key(&gpui::Keystroke::parse(k).unwrap(), on_output)
+    }
+
+    #[test]
+    fn find_field_keeps_enter_and_escape_before_the_expanded_log() {
+        for k in ["escape", "cmd-enter"] {
+            assert_eq!(key(k, false), None);
+            assert_eq!(key(k, true), Some(LogKey::Restore));
+        }
+        for k in [
+            "enter",
+            "shift-enter",
+            "cmd-shift-enter",
+            "alt-enter",
+            "cmd-f",
+            "cmd-d",
+        ] {
+            assert_eq!(key(k, true), None);
+        }
+    }
+
+    #[test]
+    fn only_control_tab_cycles_the_two_logs() {
+        for k in ["ctrl-tab", "ctrl-shift-tab"] {
+            assert_eq!(key(k, false), Some(LogKey::Switch));
+            assert_eq!(key(k, true), Some(LogKey::Switch));
+        }
+        for k in ["tab", "shift-tab", "cmd-tab", "ctrl-alt-tab"] {
+            assert_eq!(key(k, true), None);
+        }
+    }
+}
