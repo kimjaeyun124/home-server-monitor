@@ -417,6 +417,41 @@ impl Dashboard {
 mod tests {
     use super::*;
 
+    #[test]
+    fn selection_follows_the_id_after_reordering_or_narrowing_results() {
+        let initial = [(1, "api"), (7, "worker"), (10, "mail")];
+        let id = step(&initial, None, false);
+        let next = step(&initial, id.as_deref(), false);
+        assert_eq!(next.as_deref(), Some("worker"));
+        let changed = [(2, "worker"), (7, "api")];
+        assert_eq!(position(&changed, next.as_deref()), Some(0));
+        assert_eq!(position(&[(7, "api")], next.as_deref()), None);
+        assert_eq!(position(&changed, None), None);
+    }
+
+    #[test]
+    fn dns_navigation_skips_ambiguous_ids_and_stops_at_edges() {
+        let rows = [
+            (0, ""),
+            (1, "a"),
+            (2, "dup"),
+            (3, "dup"),
+            (4, "b"),
+            (5, " "),
+        ];
+        assert_eq!(step(&[], None, true), None);
+        assert_eq!(position(&rows, Some("dup")), None);
+        assert_eq!(position(&rows, Some("")), None);
+        for from in [None, Some("missing"), Some("dup")] {
+            assert_eq!(step(&rows, from, false).as_deref(), Some("a"));
+            assert_eq!(step(&rows, from, true).as_deref(), Some("b"));
+        }
+        for current in [Some("a"), Some("b")] {
+            assert_eq!(step(&rows, current, false).as_deref(), Some("b"));
+            assert_eq!(step(&rows, current, true).as_deref(), Some("a"));
+        }
+    }
+
     fn zone() -> Zone {
         serde_json::from_value(serde_json::json!({
             "id":"zone", "name":"lab.test","status":"active",
