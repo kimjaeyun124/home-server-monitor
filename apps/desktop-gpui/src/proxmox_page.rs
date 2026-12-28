@@ -17,6 +17,8 @@ mod guest_recovery;
 use guest_page::inside_allowed;
 #[path = "guest_compare.rs"]
 mod guest_compare;
+#[path = "guest_facets.rs"]
+mod guest_facets;
 #[path = "guest_list.rs"]
 mod guest_list;
 #[path = "guest_switch.rs"]
@@ -40,6 +42,7 @@ pub(super) struct Panel {
     search: Entity<Input>,
     vm_input: Entity<Input>,
     list: GuestList,
+    facets: Option<guest_facets::Picker>,
     list_scroll: gpui::ScrollHandle,
     current_row: gpui::ScrollAnchor,
     reveal_cursor: std::cell::Cell<bool>,
@@ -79,6 +82,7 @@ impl Panel {
             search,
             vm_input,
             list: GuestList::default(),
+            facets: None,
             reveal_cursor: Default::default(),
             current_row: gpui::ScrollAnchor::for_handle(list_scroll.clone()),
             list_scroll,
@@ -492,6 +496,7 @@ impl Dashboard {
         // 순위가 바뀌어도 클릭한 번호만 찾는다. 실제 대상 전환은 서버 행을 명시적으로 선택할 때 한다.
         let query = target.map_or_else(String::new, |g| format!("#{}", g.vmid));
         self.pve.list = GuestList::default();
+        self.pve.facets = None;
         self.pve.search.update(cx, |f, cx| f.set(query, cx));
         self.guest_navigate(Page::Hosts, w, cx);
     }
@@ -757,6 +762,7 @@ impl Dashboard {
                             this.guest_usage_filter(next, cx);
                         })),
                     )
+                    .child(self.facet_toggle(cx))
                     .when(filtered || list.order != Order::Id, |r| {
                         r.child(button("pve-reset", "초기화", false).on_click(cx.listener(
                             |this, _, _, cx| {
@@ -770,7 +776,7 @@ impl Dashboard {
                         )))
                     })
                     .child(
-                        div().id("pve-search-help").ml_auto().w(px(210.)).child(self.pve.search.clone())
+                        div().id("pve-search-help").ml_auto().w(px(210.)).min_w(px(118.)).child(self.pve.search.clone())
                             .tooltip(|_,cx|{
                                 let tip="공백으로 조건을 조합하세요.  예시  node:lab tag:prod web  ·  #110";
                                 cx.new(|_| ToolLabel(tip.into())).into()
@@ -805,7 +811,8 @@ impl Dashboard {
                         ))
                     }))),
             )
-            .when_some(list.usage, |b, filter| b.child(self.usage_picker(filter, cx)));
+            .when_some(list.usage, |b, filter| b.child(self.usage_picker(filter, cx)))
+            .when_some(self.pve.facets.as_ref(), |b, picker| b.child(picker.view(&p.items,query,cx)));
         if items.is_empty() {
             let message = if p.updated.is_none() {
                 "아직 목록을 받지 못했습니다."
