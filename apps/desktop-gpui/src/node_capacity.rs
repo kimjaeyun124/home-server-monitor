@@ -38,7 +38,7 @@ fn requested(text: &str) -> Result<Option<u64>, &'static str> {
     Ok(Some(total))
 }
 
-fn size_text(n: u64) -> String {
+pub(super) fn size_text(n: u64) -> String {
     if n < 1024 {
         format!("{n} B")
     } else if n < 1 << 20 {
@@ -50,7 +50,7 @@ fn size_text(n: u64) -> String {
     }
 }
 
-fn percent(used: u64, total: u64) -> String {
+pub(super) fn percent(used: u64, total: u64) -> String {
     let ratio = used as f64 / total as f64;
     if used < total && ratio >= 0.9995 {
         ">99.9%".into()
@@ -84,6 +84,56 @@ fn estimate(space: &Space, extra: u64) -> (String, String, u32) {
     }
 }
 
+// 목표까지 남은 양은 내리고 줄여야 할 양은 올려 표시한다. 실제 공간을 예약하지 않는다.
+fn target_amount(bytes: u64, round_up: bool) -> String {
+    let Some((unit, name)) = [
+        (1u64 << 40, "TiB"),
+        (GIB, "GiB"),
+        (1 << 20, "MiB"),
+        (1024, "KiB"),
+    ]
+    .into_iter()
+    .find(|(n, _)| bytes >= *n) else {
+        return format!("{bytes} B");
+    };
+    let scaled = u128::from(bytes) * 100;
+    let value = if round_up {
+        scaled.div_ceil(u128::from(unit))
+    } else {
+        scaled / u128::from(unit)
+    };
+    format!("{}.{:02} {name}", value / 100, value % 100)
+}
+
+fn target_balance(space: &Space, extra: u64, goal: u8) -> (String, u32) {
+    let allowed = (u128::from(space.total) * u128::from(goal) / 100) as u64;
+    // 추가할 용량만으로 목표를 넘으면 기존 데이터를 전부 비워도 맞출 수 없다.
+    if extra > allowed {
+        return (
+            format!(
+                "추가량만으로 목표보다 {} 초과",
+                target_amount(extra - allowed, true)
+            ),
+            ORANGE,
+        );
+    }
+    let limit = allowed - extra;
+    match space.used.cmp(&limit) {
+        Ordering::Less => (
+            format!("목표까지 {} 여유", target_amount(limit - space.used, false)),
+            GREEN,
+        ),
+        Ordering::Equal => ("목표선 도달".into(), CPU),
+        Ordering::Greater => (
+            format!(
+                "목표까지 {} 감축 필요",
+                target_amount(space.used - limit, true)
+            ),
+            ORANGE,
+        ),
+    }
+}
+
 impl Dashboard {
     pub(super) fn toggle_capacity(
         &mut self,
@@ -98,6 +148,7 @@ impl Dashboard {
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
             w.focus(&input.read(cx).focus.clone(), cx);
             self.node_capacity = Some(input);
+            self.node_usage_goal = 85;
             anchor.scroll_to(w, cx);
         }
         cx.notify();
@@ -123,7 +174,11 @@ impl Dashboard {
     }
 }
 
-pub(super) fn controls(input: &Entity<Input>, cx: &Context<Dashboard>) -> (Div, Option<u64>) {
+pub(super) fn controls(
+    input: &Entity<Input>,
+    goal: u8,
+    cx: &Context<Dashboard>,
+) -> (Div, Option<u64>) {
     let result = requested(&input.read(cx).text);
     let mut choices = row()
         .gap(px(6.))
@@ -154,27 +209,54 @@ pub(super) fn controls(input: &Entity<Input>, cx: &Context<Dashboard>) -> (Div, 
                 })),
         );
     }
+    let mut targets = row()
+        .gap(px(6.))
+        .flex_wrap()
+        .child(bold("목표 사용률", 13.));
+    for (n, caption) in [
+        (70u8, "70%"),
+        (75, "75%"),
+        (80, "80%"),
+        (85, "85%"),
+        (90, "90%"),
+    ] {
+        targets = targets.child(
+            button(("storage-goal", usize::from(n)), caption, n == goal)
+                .h(px(27.))
+                .border_1()
+                .border_color(rgb(if goal == n { CPU } else { LINE }))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if let Some(field) = &this.node_capacity {
+                        this.node_usage_goal = n;
+                        w.focus(&field.read(cx).focus.clone(), cx);
+                        cx.notify();
+                    }
+                })),
+        );
+    }
+    let targets = targets.child(label("막대의 세로선", 11., MUTED));
     let details = match result {
         Err(e) => label(e, 12., ORANGE),
         Ok(None) => label(
-            "예상 크기를 입력하면 현재 사용량에 더해 각 항목의 여유 공간을 계산합니다.",
+            "현재 사용량을 기준으로 계산합니다. 추가 용량을 입력하면 예상 사용량과 비교합니다.",
             12.,
             MUTED,
         ),
         Ok(Some(_)) => row()
             .gap(px(7.))
+            .flex_wrap()
             .child(dot(CPU))
             .child(label("현재 사용량", 12., MUTED))
             .child(dot(MEMORY).ml(px(8.)))
             .child(label("추가 예상량", 12., MUTED))
             .child(label("예상 사용률 85% 이상은 주황색으로 표시합니다.", 12., MUTED).ml_auto()),
     };
-    let form = col().gap(px(8.)).child(choices).child(details)
+    let form = col().gap(px(8.)).child(choices).child(targets).child(details)
         .child(label("항목별로 따로 계산합니다. 예약 공간이나 할당 한도에 따라 실제로 쓸 수 있는 양은 다를 수 있습니다.", 12., MUTED));
-    (form, result.ok().flatten())
+    (form, result.ok().map(|extra| extra.unwrap_or(0)))
 }
 
-pub(super) fn estimates(caption: &'static str, list: &[Space], extra: u64) -> Div {
+pub(super) fn estimates(caption: &'static str, list: &[Space], extra: u64, goal: u8) -> Div {
     let mut rows = col()
         .gap(px(11.))
         .border_t_1()
@@ -188,7 +270,9 @@ pub(super) fn estimates(caption: &'static str, list: &[Space], extra: u64) -> Di
         let free = space.total - space.used;
         let (usage, balance, color) = estimate(space, extra);
         let full = space.name.clone();
+        let (target, target_color) = target_balance(space, extra, goal);
         let bar = row()
+            .relative()
             .rounded_full()
             .overflow_hidden()
             .bg(rgb(LINE))
@@ -204,6 +288,14 @@ pub(super) fn estimates(caption: &'static str, list: &[Space], extra: u64) -> Di
                     .h_full()
                     .w(relative(extra.min(free) as f32 / space.total as f32))
                     .bg(rgb(MEMORY)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(relative(f32::from(goal) / 100.))
+                    .w(px(2.))
+                    .h_full()
+                    .bg(rgb(INK)),
             );
         rows = rows.child(
             col()
@@ -222,7 +314,11 @@ pub(super) fn estimates(caption: &'static str, list: &[Space], extra: u64) -> Di
                         )
                         .child(
                             label(
-                                format!("{} → {usage}", percent(space.used, space.total)),
+                                if extra == 0 {
+                                    usage
+                                } else {
+                                    format!("{} → {usage}", percent(space.used, space.total))
+                                },
                                 12.,
                                 MUTED,
                             )
@@ -238,16 +334,25 @@ pub(super) fn estimates(caption: &'static str, list: &[Space], extra: u64) -> Di
                         ),
                 )
                 .child(bar)
-                .child(label(
-                    format!(
-                        "현재 {} / {} 사용   ·   남은 공간 {}",
-                        size_text(space.used),
-                        size_text(space.total),
-                        size_text(free)
-                    ),
-                    12.,
-                    MUTED,
-                )),
+                .child(
+                    row()
+                        .gap(px(5.))
+                        .flex_wrap()
+                        .child(label(
+                            format!(
+                                "현재 {} / {}",
+                                size_text(space.used),
+                                size_text(space.total)
+                            ),
+                            12.,
+                            MUTED,
+                        ))
+                        .child(
+                            label(target, 12., target_color)
+                                .ml_auto()
+                                .font_weight(FontWeight::MEDIUM),
+                        ),
+                ),
         );
     }
     rows
@@ -316,5 +421,58 @@ mod tests {
         assert_eq!(estimate(&v, 100).2, ORANGE);
         assert_eq!(percent(1, u64::MAX), "<0.1%");
         assert_eq!(percent(0, u64::MAX), "0.0%");
+    }
+
+    #[test]
+    fn target_reserves_whole_bytes_and_cannot_borrow_a_byte_from_another_store() {
+        let current = volume(101, 80);
+        assert_eq!(
+            target_balance(&current, 4, 85),
+            ("목표까지 1 B 여유".into(), GREEN)
+        );
+        assert_eq!(target_balance(&current, 5, 85), ("목표선 도달".into(), CPU));
+        assert_eq!(
+            target_balance(&current, 6, 85),
+            ("목표까지 1 B 감축 필요".into(), ORANGE)
+        );
+        assert_eq!(
+            target_balance(&volume(1, 0), 1, 90),
+            ("추가량만으로 목표보다 1 B 초과".into(), ORANGE)
+        );
+        assert_eq!(target_balance(&volume(101, 81), 5, 85).1, ORANGE);
+    }
+
+    #[test]
+    fn margin_and_excess_round_in_opposite_directions() {
+        assert_eq!(target_amount(GIB + 1, false), "1.00 GiB");
+        assert_eq!(target_amount(GIB + 1, true), "1.01 GiB");
+        let space = volume(110 * GIB, 95 * GIB);
+        assert_eq!(
+            target_balance(&space, 0, 85).0,
+            "목표까지 1.50 GiB 감축 필요"
+        );
+        assert_eq!(
+            target_balance(&space, 10 * GIB, 80).0,
+            "목표까지 17.00 GiB 감축 필요"
+        );
+        assert_eq!(target_balance(&space, 0, 90).0, "목표까지 4.00 GiB 여유");
+    }
+
+    #[test]
+    fn both_overflowing_sums_and_nearly_full_stores_have_meaningful_estimates() {
+        let full = volume(u64::MAX, u64::MAX);
+        let allowed = (u128::from(full.total) * 90 / 100) as u64;
+        assert_eq!(
+            target_balance(&full, allowed, 90).0,
+            "목표까지 16777216.00 TiB 감축 필요"
+        );
+        assert_eq!(
+            target_balance(&full, allowed + 1, 90).0,
+            "추가량만으로 목표보다 1 B 초과"
+        );
+        assert_eq!(
+            target_balance(&volume(u64::MAX, allowed - 1), 0, 90).0,
+            "목표까지 1 B 여유"
+        );
     }
 }
