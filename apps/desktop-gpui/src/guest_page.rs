@@ -584,6 +584,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vm_disk_and_inactive_guests_never_report_root_usage() {
+        let mut item: Item = serde_json::from_value(serde_json::json!({
+            "vmid": 101, "node":"lab", "name":"web",
+            "type":"qemu", "status":"running", "disk":0, "maxdisk":1048576
+        }))
+        .unwrap();
+        assert_eq!(disk_usage(&item), None);
+        item.disk = Some(100);
+        assert_eq!(disk_usage(&item), None);
+        item.guest.kind = "lxc".into();
+        assert_eq!(disk_usage(&item), Some(100));
+        item.disk = Some(0);
+        assert_eq!(disk_usage(&item), Some(0));
+        item.guest.status = "stopped".into();
+        assert_eq!(disk_usage(&item), None);
+        item.guest.status = "running".into();
+        item.disk = None;
+        assert_eq!(disk_usage(&item), None);
+    }
+
+    #[test]
+    fn small_transfers_and_remaining_capacity_keep_their_significance() {
+        assert_eq!(quantity(0), "0 B");
+        assert_eq!(quantity(123), "123 B");
+        assert_eq!(quantity(1536), "1.5 KiB");
+        assert_eq!(quantity(1 << 20), "1 MiB");
+        assert_eq!(quantity(1 << 40), "1.00 TiB");
+        assert_eq!(quantity(u64::MAX), "16.00 EiB");
+        let max = 8 << 30;
+        assert_eq!(headroom(max - 5, max), "5 B 남음");
+        assert_eq!(headroom(max, max), "여유 없음");
+        assert_eq!(headroom(max + 2048, max), "2.0 KiB 초과");
+    }
+
+    #[test]
+    fn guest_meter_keeps_low_nonzero_and_excess_usage_visible() {
+        assert_eq!(percentage(0.), "0.0%");
+        assert_eq!(percentage(0.00001), "<0.1%");
+        assert_eq!(percentage(0.8496), "85.0%");
+        assert_eq!(percentage(1.02), "102.0%");
+    }
+
+    #[test]
     fn preview_shows_only_the_address_of_an_applicable_vm() {
         assert_eq!(vm_address_preview(" ", false), Ok(None));
         assert_eq!(vm_address_preview("dev@192.0.2.23", true), Ok(None));
