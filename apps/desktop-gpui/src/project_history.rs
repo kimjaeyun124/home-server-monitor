@@ -615,6 +615,74 @@ mod tests {
         }
     }
     #[test]
+    fn crosses_partial_pages_in_both_directions_and_clamps_to_the_ends() {
+        let all = [project(
+            "app",
+            (0..PER_PAGE + 2)
+                .map(|i| record(&i.to_string(), "배포", "성공", "26 12:00"))
+                .collect(),
+        )];
+        let rows = Entry::select(&all, "", Scope::All);
+        let mut c = HistoryCursor::default();
+        c.step(&rows, true);
+        assert_eq!(c.position(&rows), Some(PER_PAGE - 1));
+        c.step(&rows, false);
+        assert_eq!(c.page, 1);
+        c.step(&rows, false);
+        c.step(&rows, false);
+        assert_eq!(c.position(&rows), Some(PER_PAGE + 1));
+        for _ in 0..PER_PAGE + 3 {
+            c.step(&rows, true);
+        }
+        assert_eq!(c.page, 0);
+        assert_eq!(c.position(&rows), Some(0));
+        c.step(&[], false);
+        assert!(c.position(&rows).is_none());
+    }
+
+    #[test]
+    fn tracks_the_same_project_and_event_across_insertions_and_rejects_ambiguity() {
+        let event = || record("same", "자동 배포", "실패", "26 12:00");
+        let mut all = vec![project("a", vec![event()]), project("b", vec![event()])];
+        let mut c = HistoryCursor::default();
+        c.step(&Entry::select(&all, "", Scope::All), false);
+        all[0]
+            .history
+            .insert(0, record("new", "시작", "성공", "26 12:01"));
+        assert_eq!(c.position(&Entry::select(&all, "", Scope::All)), Some(1));
+        all[0].history.push(event());
+        assert_eq!(c.position(&Entry::select(&all, "", Scope::All)), None);
+        all.remove(0);
+        assert_eq!(c.position(&Entry::select(&all, "", Scope::All)), None);
+    }
+
+    #[test]
+    fn selects_only_a_unique_nonempty_query_and_never_substitutes_a_later_refresh() {
+        let mut all = [project(
+            "frontend",
+            vec![
+                record("current", "배포", "실패", "26 12:00"),
+                record("old", "배포", "성공", "25 12:00"),
+            ],
+        )];
+        let mut c = HistoryCursor::default();
+        c.search(&all, "frontend", Scope::All);
+        assert!(c.selected.is_none());
+        c.search(&all, "  ", Scope::Failed);
+        assert!(c.selected.is_none());
+        c.search(&all, "frontend", Scope::Failed);
+        assert_eq!(
+            c.position(&Entry::select(&all, "frontend", Scope::Failed)),
+            Some(0)
+        );
+        all[0].history[0].id = "replacement".into();
+        assert!(
+            c.position(&Entry::select(&all, "frontend", Scope::Failed))
+                .is_none()
+        );
+    }
+
+    #[test]
     fn interleaves_by_utc_minute_without_using_random_event_suffixes() {
         let all = [
             project("web", vec![record("web", "배포", "실패", "21 00:00")]),
