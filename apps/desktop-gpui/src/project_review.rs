@@ -548,6 +548,47 @@ mod tests {
     }
 
     #[test]
+    fn port_conflicts_suggest_nearest_unlisted_number_even_when_neighbors_are_stopped() {
+        let mut list = vec![listed("other", 8080, "")];
+        let mut next = Spec {
+            port: 8080,
+            ..Default::default()
+        };
+        assert_eq!(port_candidate(&list, "other", &next), None);
+        assert_eq!(port_candidate(&list, "app", &next), Some(8081));
+        list.push(listed("other-1", 8081, ""));
+        assert_eq!(port_candidate(&list, "app", &next), Some(8079));
+        list.push(listed("other-2", 8079, ""));
+        next.kind = Kind::Image;
+        assert_eq!(port_candidate(&list, "app", &next), Some(8082));
+        for kind in [Kind::Compose, Kind::Yaml] {
+            next.kind = kind;
+            assert_eq!(port_candidate(&list, "app", &next), None);
+        }
+    }
+
+    #[test]
+    fn port_candidates_stay_inside_the_publish_range() {
+        let list = [
+            listed("small", 1024, ""),
+            listed("large", 65535, ""),
+            listed("private", 0, ""),
+        ];
+        for (port, want) in [
+            (0, None),
+            (8080, None),
+            (1024, Some(1025)),
+            (65535, Some(65534)),
+        ] {
+            let next = Spec {
+                port,
+                ..Default::default()
+            };
+            assert_eq!(port_candidate(&list, "service", &next), want);
+        }
+    }
+
+    #[test]
     fn overlaps_match_only_other_published_ports_and_exact_domains_ignoring_case() {
         let projects = [
             listed("app", 8080, "api.example.org"),
