@@ -74,6 +74,10 @@ impl Recovery {
 }
 
 impl Panel {
+    pub(super) fn editing_snapshot(&self) -> bool {
+        self.selected.as_ref().is_some_and(|s| s.recovery.editing)
+    }
+
     pub(super) fn cancel_snapshot(&mut self) {
         if let Some(selected) = &mut self.selected {
             selected.recovery.confirm = None;
