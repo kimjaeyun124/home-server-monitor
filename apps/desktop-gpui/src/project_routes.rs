@@ -91,6 +91,128 @@ fn url(spec: &Spec) -> Option<String> {
     host(spec).map(|domain| format!("{scheme}://{domain}"))
 }
 
+fn port_target(spec: &Spec) -> String {
+    if (1..1024).contains(&spec.port) {
+        return "서버 로컬 포트 확인 필요 (1024~65535)".into();
+    }
+    if spec.kind.compose() {
+        "서비스별 포트는 Compose에서 설정".into()
+    } else if spec.internal > 0 && spec.port > 0 {
+        format!("→  컨테이너 {}", spec.internal)
+    } else if spec.internal > 0 {
+        format!("컨테이너 {}  ·  서버 포트 미지정", spec.internal)
+    } else {
+        "컨테이너 포트 미확인".into()
+    }
+}
+
+// 클립보드에는 화면에서 확인한 URL 또는 숫자 포트가 있는 서버 주소 한 개만 전달한다.
+fn copy_address(
+    id: &'static str,
+    title: &'static str,
+    address: String,
+    copied: Option<&'static str>,
+    cx: &Context<Dashboard>,
+) -> Stateful<Div> {
+    let done = copied == Some(id);
+    control(id, if done { "복사 완료" } else { title }, done)
+        .h(px(26.))
+        .min_w(px(79.))
+        .justify_center()
+        .flex_shrink_0()
+        .aria_label(title)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(address.clone()));
+            this.projects.copied_endpoint = Some(id);
+            cx.notify();
+        }))
+}
+
+pub(super) fn connections(
+    spec: &Spec,
+    copied: Option<&'static str>,
+    cx: &Context<Dashboard>,
+) -> Div {
+    let mut body = col()
+        .gap(px(6.))
+        .border_t_1()
+        .border_color(rgb(LINE))
+        .pt(px(9.));
+    if !spec.domain.is_empty() {
+        let domain = row()
+            .gap(px(10.))
+            .child(label("도메인", 12., MUTED).w(px(63.)).flex_shrink_0());
+        body = body.child(if let Some(address) = url(spec) {
+            let tip = tooltip("도메인", spec);
+            domain
+                .child(
+                    col()
+                        .gap(px(3.))
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            label(address.clone(), 13., INK)
+                                .truncate()
+                                .id("project-domain-label")
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| ToolLabel(tip.clone().into())).into()
+                                }),
+                        )
+                        .when_some(
+                            Certificate::read(spec, OffsetDateTime::now_utc()),
+                            |c, cert| {
+                                c.child(label(
+                                    cert.caption(),
+                                    11.,
+                                    if cert.needs_review() { 0xa5480c } else { MUTED },
+                                ))
+                            },
+                        ),
+                )
+                .child(copy_address(
+                    "copy-project-url",
+                    "URL 복사",
+                    address,
+                    copied,
+                    cx,
+                ))
+        } else {
+            domain.child(label("도메인 형식 확인", 12., ORANGE))
+        });
+    }
+    let target = port_target(spec);
+    if spec.port < 1024 {
+        return body.child(
+            row()
+                .gap(px(10.))
+                .child(label("포트", 12., MUTED).w(px(63.)).flex_shrink_0())
+                .child(label(target, 12., MUTED)),
+        );
+    }
+    let local = local_port(spec);
+    body.child(
+        row()
+            .gap(px(10.))
+            .child(label("서버 로컬", 12., MUTED).w(px(63.)).flex_shrink_0())
+            .child(
+                row()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .flex_1()
+                    .min_w_0()
+                    .child(label(local.clone(), 13., INK))
+                    .child(label(target, 12., MUTED)),
+            )
+            .child(copy_address(
+                "copy-project-local",
+                "주소 복사",
+                local,
+                copied,
+                cx,
+            )),
+    )
+}
+
 pub(super) fn destination(spec: &Spec, now: OffsetDateTime) -> Div {
     let address = match url(spec) {
         Some(address) => label(address, 12., CPU).truncate(),

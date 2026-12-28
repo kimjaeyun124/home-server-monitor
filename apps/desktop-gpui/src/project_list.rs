@@ -63,9 +63,10 @@ impl Filter {
                 }
                 let mut terms = p.name.to_lowercase();
                 if let Some(s) = &p.config {
+                    let source = display_source(s);
                     for v in [
-                        s.source.as_str(),
-                        s.branch.as_str(),
+                        source.as_str(),
+                        if s.kind.repository() { &s.branch } else { "" },
                         routes::host(s).unwrap_or_default(),
                     ] {
                         terms.push(' ');
@@ -114,7 +115,106 @@ impl State {
     }
 }
 
+fn display_source(spec: &Spec) -> String {
+    if spec.kind == Kind::Yaml {
+        return String::new();
+    }
+    project_review::source(spec)
+}
+
+fn repository_info(spec: &Spec) -> Vec<(&'static str, String)> {
+    if !spec.kind.repository() {
+        return Vec::new();
+    }
+    let mut info = Vec::new();
+    if !spec.branch.is_empty() {
+        info.push(("브랜치", spec.branch.clone()));
+    }
+    if !spec.file.is_empty() {
+        info.push((
+            if spec.kind.compose() {
+                "Compose 파일"
+            } else {
+                "빌드 파일"
+            },
+            spec.file.clone(),
+        ));
+    }
+    if matches!(spec.commit.len(), 40 | 64) && spec.commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        info.push(("커밋", spec.commit[..10].to_owned()));
+    }
+    info
+}
+
 impl Dashboard {
+    pub(super) fn project_summary(&self, spec: &Spec, cx: &Context<Self>) -> Div {
+        let source = display_source(spec);
+        let info = repository_info(spec);
+        let auto = if spec.auto {
+            "자동 배포 켜짐"
+        } else {
+            "자동 배포 꺼짐"
+        };
+        col()
+            .gap(px(10.))
+            .p(px(13.))
+            .rounded(px(10.))
+            .bg(rgb(0xf6f8fc))
+            .child(
+                row()
+                    .gap(px(9.))
+                    .flex_wrap()
+                    .child(icon(
+                        if spec.kind.compose() || spec.kind == Kind::Image {
+                            BOX
+                        } else {
+                            deployment_page::CLOUD
+                        },
+                        CPU,
+                        16.,
+                    ))
+                    .child(bold(spec.kind.title(), 13.))
+                    .when(spec.kind.repository(), |r| {
+                        r.child(
+                            label(auto, 11., if spec.auto { CPU } else { MUTED })
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(5.))
+                                .bg(rgb(if spec.auto { BLUE_BG } else { 0xe8edf5 })),
+                        )
+                    })
+                    .child(label(format!("환경 변수 {}개", spec.env.len()), 12., MUTED).ml_auto()),
+            )
+            .when(!source.is_empty(), |c| {
+                c.child(
+                    label(source.clone(), 13., INK)
+                        .truncate()
+                        .id("project-source-summary")
+                        .tooltip(move |_, cx| cx.new(|_| ToolLabel(source.clone().into())).into()),
+                )
+            })
+            .when(!info.is_empty(), |c| {
+                c.child(
+                    row()
+                        .flex_wrap()
+                        .gap(px(12.))
+                        .children(info.into_iter().enumerate().map(|(i, (title, value))| {
+                            row()
+                                .id(("project-source-info", i))
+                                .min_w_0()
+                                .max_w_full()
+                                .gap(px(6.))
+                                .child(label(title, 12., MUTED).flex_shrink_0())
+                                .child(label(value.clone(), 12., INK).min_w_0().truncate())
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| ToolLabel(value.clone().into())).into()
+                                })
+                        })),
+                )
+            })
+            .child(routes::connections(spec, self.projects.copied_endpoint, cx))
+    }
+
     pub(in crate::dashboard) fn project_key(
         &mut self,
         e: &KeyDownEvent,
@@ -356,11 +456,16 @@ impl Dashboard {
                 project.config.as_ref().map_or_else(
                     || "활성 버전 없음".to_owned(),
                     |s| {
-                        [s.kind.title(), &s.source, &s.branch]
-                            .into_iter()
-                            .filter(|s| !s.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("  ·  ")
+                        let source = display_source(s);
+                        [
+                            s.kind.title(),
+                            source.as_str(),
+                            if s.kind.repository() { &s.branch } else { "" },
+                        ]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("  ·  ")
                     },
                 )
             };
