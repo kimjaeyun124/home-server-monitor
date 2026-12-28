@@ -181,6 +181,77 @@ impl Dashboard {
     }
 }
 
+/// 설정의 요약을 첫 창의 기존 측정 알림에서만 출력한다. 별도 조회는 만들지 않는다.
+pub(super) struct Startup {
+    start: std::time::Instant,
+    measured: Vec<String>,
+    failure_shown: bool,
+}
+
+impl Startup {
+    pub(super) fn new() -> Self {
+        Self {
+            start: std::time::Instant::now(),
+            measured: Vec::new(),
+            failure_shown: false,
+        }
+    }
+
+    pub(super) fn finished_after_update(
+        &mut self,
+        m: &Monitor,
+        cloud: &dns_page::State,
+        mut output: impl std::io::Write,
+    ) -> bool {
+        if self.start.elapsed().as_secs() >= 60 || self.measured.len() >= 3 {
+            return true;
+        }
+        if m.paused || cloud.busy.is_some() {
+            return false;
+        }
+        let p = &m.pve;
+        let stamp = if p.active {
+            if p.error.is_some() || p.node.error.is_some() {
+                None
+            } else if p.updated.is_none() || p.node.latest.is_none() || p.node.expired() {
+                return false;
+            } else {
+                p.node.updated.clone()
+            }
+        } else if let Some(live) = &m.live {
+            if p.busy.is_some() {
+                return false;
+            }
+            if live.error.is_some() {
+                None
+            } else if let Some(sample) = &live.latest {
+                Some(clock(sample.collected_at))
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        };
+
+        // 목록과 본체가 차례로 도착해도 같은 본체 측정값은 한 번만 센다.
+        let title = if let Some(at) = stamp {
+            if self.measured.contains(&at) {
+                return false;
+            }
+            self.measured.push(at);
+            format!("측정 {}/3", self.measured.len())
+        } else if !self.failure_shown {
+            self.failure_shown = true;
+            "서버 조회 확인 필요".into()
+        } else {
+            return false;
+        };
+        let body = summary(&checks(m, cloud));
+        // 호출자가 파이프를 먼저 닫아도 대시보드와 측정은 계속 유지한다.
+        writeln!(output, "[연결 상태 · {title} · KST]\n{body}").is_err() || self.measured.len() >= 3
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,5 +292,79 @@ mod tests {
         for private in ["private.example", "VM ", "LXC ", "앱 권한"] {
             assert!(!report.contains(private));
         }
+    }
+
+    fn reading(second: u8) -> Monitor {
+        let mut m = Monitor::demo();
+        let mut live = crate::ubuntu::Live::default();
+        live.latest = Some(
+            serde_json::from_value(serde_json::json!({
+                "collectedAt":format!("2026-01-01T15:00:{second:02}Z"),
+                "system":{"hostname":"private.example","operatingSystem":"Ubuntu",
+                          "cpu":{"usagePercent":14},"memory":{"usagePercent":31}}
+            }))
+            .unwrap(),
+        );
+        m.live = Some(live);
+        m
+    }
+
+    #[test]
+    fn report_counts_three_different_measurements_even_if_all_values_repeat() {
+        let cloud = dns_page::State::default();
+        let mut status = Startup::new();
+        let mut out = Vec::new();
+        for second in [1, 1, 2, 1, 3, 4] {
+            let done = status.finished_after_update(&reading(second), &cloud, &mut out);
+            assert_eq!(done, second >= 3);
+        }
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(out.matches("Ubuntu 측정").count(), 3);
+        assert!(out.contains("00:00:03"));
+        assert!(!out.contains("00:00:04") && !out.contains("private.example"));
+    }
+
+    #[test]
+    fn startup_ignores_demo_pause_and_loading_then_expires() {
+        let mut cloud = dns_page::State::default();
+        let mut status = Startup::new();
+        let mut out = Vec::new();
+        assert!(!status.finished_after_update(&Monitor::demo(), &cloud, &mut out));
+        let mut m = reading(1);
+        m.paused = true;
+        assert!(!status.finished_after_update(&m, &cloud, &mut out));
+        m.paused = false;
+        cloud.busy = Some("자동 연결 중");
+        assert!(!status.finished_after_update(&m, &cloud, &mut out));
+        cloud.busy = None;
+        status.start -= std::time::Duration::from_secs(61);
+        assert!(status.finished_after_update(&m, &cloud, &mut out));
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn one_warning_does_not_consume_a_sample_after_recovery() {
+        let mut m = reading(1);
+        let cloud = dns_page::State::default();
+        let mut status = Startup::new();
+        let mut out = Vec::new();
+        m.live.as_mut().unwrap().error = Some(crate::ubuntu::Failure::Interrupted);
+        for _ in 0..3 {
+            assert!(!status.finished_after_update(&m, &cloud, &mut out));
+        }
+        assert!(!status.finished_after_update(&reading(2), &cloud, &mut out));
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(out.matches("서버 조회 확인 필요").count(), 1);
+        assert!(out.contains("측정 1/3"));
+    }
+
+    #[test]
+    fn a_closed_output_stops_only_the_report() {
+        let mut out = [0u8; 0];
+        assert!(Startup::new().finished_after_update(
+            &reading(1),
+            &dns_page::State::default(),
+            &mut out[..]
+        ));
     }
 }
