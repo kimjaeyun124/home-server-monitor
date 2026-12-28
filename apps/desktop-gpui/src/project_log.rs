@@ -117,6 +117,26 @@ impl Line {
     }
 }
 
+#[derive(Default)]
+struct Repeated {
+    groups: Vec<Vec<usize>>,
+    cursor: usize,
+}
+
+// 각 묶음은 표시 중인 줄 번호만 참조한다. 숫자·대소문자·내부 공백까지 같을 때만 합친다.
+fn repeated_diagnostics(lines: &[Line], hits: &[usize]) -> Vec<Vec<usize>> {
+    let mut by_message = std::collections::HashMap::<&str, Vec<usize>>::new();
+    for &n in hits {
+        let line = &lines[n];
+        if matches!(line.kind, Marker::Error | Marker::Warning) {
+            by_message.entry(line.text.trim()).or_default().push(n);
+        }
+    }
+    let mut groups: Vec<_> = by_message.into_values().filter(|v| v.len() > 1).collect();
+    groups.sort_unstable_by_key(|v| (std::cmp::Reverse(v.len()), v[0]));
+    groups
+}
+
 // 한 단계는 해당 제목부터 다음 제목 직전까지다. 잘린 첫 부분을 다음 단계에 포함하지 않는다.
 fn stage_range(lines: &[Line], start: usize) -> Option<std::ops::Range<usize>> {
     if lines.get(start)?.kind != Marker::Step {
@@ -150,6 +170,7 @@ pub(super) struct Viewer {
     scope: Option<Marker>,
     stage: Option<StageView>,
     results: Vec<usize>,
+    repeats: Option<Repeated>,
     context: Option<(usize, ListOffset)>,
     list: ListState,
 }
@@ -170,6 +191,7 @@ impl Viewer {
             lines,
             scope: None,
             stage: None,
+            repeats: None,
             context: None,
         }
     }
@@ -222,6 +244,7 @@ impl Viewer {
         };
         self.search = stage.previous_search;
         self.scope = Some(Marker::Step);
+        self.repeats = None;
         let query = self.search.read(cx).text.clone();
         self.apply(&query);
         self.list.scroll_to(stage.previous_offset);
@@ -234,11 +257,28 @@ impl Viewer {
         } else {
             Line::select(&self.lines, self.scope, query)
         };
-        self.list.reset(self.results.len());
+        if let Some(repeated) = &mut self.repeats {
+            repeated.groups = repeated_diagnostics(&self.lines, &self.results);
+            repeated.cursor = 0;
+        }
+        self.list.reset(self.visible_count());
+    }
+
+    fn visible_count(&self) -> usize {
+        self.repeats
+            .as_ref()
+            .map_or(self.results.len(), |r| r.groups.len())
+    }
+
+    fn occurrences(&self) -> &[usize] {
+        match &self.repeats {
+            None => &self.results,
+            Some(r) => r.groups.get(r.cursor).map_or(&[], Vec::as_slice),
+        }
     }
 
     fn reveal(&mut self, line: usize) {
-        if self.results.binary_search(&line).is_err() {
+        if self.occurrences().binary_search(&line).is_err() {
             return;
         }
         let position = self
@@ -263,25 +303,113 @@ impl Viewer {
         let Some((line, _)) = self.context else {
             return;
         };
-        let Ok(i) = self.results.binary_search(&line) else {
+        let hits = self.occurrences();
+        let Ok(i) = hits.binary_search(&line) else {
             return;
         };
-        let n = self.results.len();
+        let n = hits.len();
         let next = if forward { i + 1 } else { i + n - 1 };
-        self.reveal(self.results[next % n]);
+        self.reveal(hits[next % n]);
     }
 
     fn back(&mut self) {
         if let Some((_, position)) = self.context.take() {
-            self.list.reset(self.results.len());
+            self.list.reset(self.visible_count());
             self.list.scroll_to(position);
         }
+    }
+
+    fn repeated_row(&self, index: usize, repeated: &Repeated, cx: &Context<Dashboard>) -> Div {
+        let group = &repeated.groups[index];
+        let active = index == repeated.cursor;
+        let first = group[0];
+        let last = group[group.len() - 1];
+        let line = &self.lines[first];
+        let (tag, ink, tint) = if line.kind == Marker::Error {
+            ("오류 후보", 0xac382e, 0xfff0ee)
+        } else {
+            ("경고", 0x835411, 0xfff8e8)
+        };
+        let open = |n: usize| {
+            cx.listener(move |this, _: &gpui::ClickEvent, w, cx| {
+                if let Some(v) = &mut this.projects.log
+                    && let Some(repeated) = &mut v.repeats
+                    && repeated
+                        .groups
+                        .get(index)
+                        .is_some_and(|g| g.binary_search(&n).is_ok())
+                {
+                    repeated.cursor = index;
+                    v.reveal(n);
+                    w.focus(&this.focus, cx);
+                    cx.notify();
+                }
+            })
+        };
+        div().w_full().pb(px(4.)).child(
+            row()
+                .px(px(12.))
+                .py(px(8.))
+                .gap(px(8.))
+                .rounded(px(7.))
+                .bg(rgb(if active { BLUE_BG } else { 0xffffff }))
+                .child(
+                    col()
+                        .id(("build-repeat-title", first))
+                        .role(gpui::Role::Button)
+                        .aria_label(format!(
+                            "{tag} {}회, {}번째 줄에서 처음 발생 보기",
+                            group.len(),
+                            first + 1
+                        ))
+                        .cursor_pointer()
+                        .on_click(open(first))
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(4.))
+                        .child(
+                            row()
+                                .gap(px(8.))
+                                .child(
+                                    label(tag, 11., ink)
+                                        .px(px(5.))
+                                        .rounded(px(4.))
+                                        .bg(rgb(tint)),
+                                )
+                                .child(bold(format!("{}회", group.len()), 12.))
+                                .when(active, |r| r.child(label("선택", 11., CPU)))
+                                .child(label(format!("{}~{}줄", first + 1, last + 1), 11., MUTED)),
+                        )
+                        .child(
+                            label(line.text.trim().to_owned(), 12., INK)
+                                .font_family("Menlo")
+                                .truncate(),
+                        ),
+                )
+                .children(
+                    [("처음", first), ("마지막", last)]
+                        .into_iter()
+                        .map(|(title, n)| {
+                            button(("build-repeat", n), title, false)
+                                .flex_shrink_0()
+                                .aria_label(format!("{}번째 줄에서 {} 발생 보기", n + 1, title))
+                                .on_click(open(n))
+                        }),
+                ),
+        )
     }
 
     fn render_line(&self, index: usize, cx: &Context<Dashboard>) -> Div {
         let number = if self.context.is_some() {
             index
         } else {
+            if let Some(r) = &self.repeats {
+                return if index < r.groups.len() {
+                    self.repeated_row(index, r, cx)
+                } else {
+                    div()
+                };
+            }
             let Some(&n) = self.results.get(index) else {
                 return div();
             };
@@ -433,16 +561,39 @@ impl Viewer {
                 .filter(|l| scope.is_none_or(|s| s == l.kind))
                 .count();
             bar = bar.child(
-                button(("build-scope", i), title, self.scope == scope)
-                    .child(label(count.to_string(), 11., MUTED))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(v) = &mut this.projects.log {
-                            v.scope = scope;
-                            v.apply(&v.search.read(cx).text);
-                            cx.notify();
-                        }
-                    })),
+                button(
+                    ("build-scope", i),
+                    title,
+                    self.scope == scope && self.repeats.is_none(),
+                )
+                .child(label(count.to_string(), 11., MUTED))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(v) = &mut this.projects.log {
+                        v.scope = scope;
+                        v.repeats = None;
+                        v.apply(&v.search.read(cx).text);
+                        cx.notify();
+                    }
+                })),
             );
+        }
+        bar = bar.child(
+            button("build-repeats", "반복 진단", self.repeats.is_some()).on_click(cx.listener(
+                |this, _, _, cx| {
+                    if let Some(v) = &mut this.projects.log {
+                        v.scope = None;
+                        v.repeats = Some(Repeated::default());
+                        v.apply(&v.search.read(cx).text);
+                        cx.notify();
+                    }
+                },
+            )),
+        );
+        if let Some(repeated) = &self.repeats {
+            let groups = &repeated.groups;
+            let n = groups.iter().map(Vec::len).sum::<usize>();
+            return bar
+                .child(label(format!("{}종  ·  총 {n}회", groups.len()), 12., MUTED).ml_auto());
         }
         if self.scope == Some(Marker::Step) {
             if !self.search.read(cx).text.trim().is_empty() {
@@ -527,25 +678,32 @@ impl Viewer {
             );
         }
         if let Some((n, _)) = self.context {
+            let hits = self.occurrences();
             panel = panel.child(
                 row()
                     .gap(px(10.))
                     .child(
-                        button("back-to-hits", "‹ 검색 결과", true).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                if let Some(v) = &mut this.projects.log {
-                                    v.back();
-                                    cx.notify();
-                                }
+                        button(
+                            "back-to-hits",
+                            if self.repeats.is_some() {
+                                "‹ 반복 진단"
+                            } else {
+                                "‹ 검색 결과"
                             },
-                        )),
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(v) = &mut this.projects.log {
+                                v.back();
+                                cx.notify();
+                            }
+                        })),
                     )
                     .child(label(format!("전체 로그  ·  {}번째 줄", n + 1), 12., INK))
-                    .when(self.results.len() > 1, |r| {
-                        let position = self.results.partition_point(|i| *i <= n);
+                    .when(hits.len() > 1, |r| {
+                        let position = hits.partition_point(|i| *i <= n);
                         r.child(
-                            label(format!("{} / {}", position, self.results.len()), 12., MUTED)
-                                .ml_auto(),
+                            label(format!("{} / {}", position, hits.len()), 12., MUTED).ml_auto(),
                         )
                         .children(
                             [(false, "‹ 이전"), (true, "다음 ›")].into_iter().map(
@@ -576,7 +734,9 @@ impl Viewer {
                         )
                         .child(label("⌘F", 11., MUTED))
                         .when(
-                            self.scope.is_some() || !self.search.read(cx).text.is_empty(),
+                            self.scope.is_some()
+                                || self.repeats.is_some()
+                                || !self.search.read(cx).text.is_empty(),
                             |r| {
                                 r.child(button("reset-log", "초기화", false).on_click(cx.listener(
                                     |this, _, _, cx| {
@@ -585,13 +745,20 @@ impl Viewer {
                                 )))
                             },
                         )
-                        .when(self.results.len() > 1, |r| {
+                        .when(self.visible_count() > 1, |r| {
                             r.child(row().ml_auto().gap(px(4.)).children(
                                 [(false, "맨 위"), (true, "맨 아래")].into_iter().map(
                                     |(end, title)| {
                                         button(("log-edge", end as usize), title, false).on_click(
                                             cx.listener(move |this, _, _, cx| {
-                                                if let Some(v) = &this.projects.log {
+                                                if let Some(v) = &mut this.projects.log {
+                                                    if let Some(r) = &mut v.repeats {
+                                                        r.cursor = if end {
+                                                            r.groups.len().saturating_sub(1)
+                                                        } else {
+                                                            0
+                                                        };
+                                                    }
                                                     if end {
                                                         v.list.scroll_to_end()
                                                     } else {
@@ -608,10 +775,12 @@ impl Viewer {
                 )
                 .child(self.filters(cx));
         }
-        if self.results.is_empty() {
+        if self.visible_count() == 0 {
             return panel.child(
                 label(
-                    if self.scope == Some(Marker::Step)
+                    if self.repeats.is_some() {
+                        "지금 범위에 두 번 이상 나온 동일한 오류 후보나 경고가 없습니다."
+                    } else if self.scope == Some(Marker::Step)
                         && self.search.read(cx).text.trim().is_empty()
                     {
                         "이 로그에는 단계 표시가 없습니다. 전체 또는 오류 후보를 확인하세요."
@@ -676,6 +845,7 @@ impl Dashboard {
     fn clear_log_query(&mut self, cx: &mut Context<Self>) {
         if let Some(v) = &mut self.projects.log {
             v.scope = None;
+            v.repeats = None;
             v.search.update(cx, |f, cx| f.set(String::new(), cx));
         }
     }
@@ -699,12 +869,37 @@ impl Dashboard {
                 self.projects.scroll.set_offset(Default::default());
                 w.focus(&v.search.read(cx).focus.clone(), cx);
             }
+            (false, "up" | "down") if v.context.is_none() && v.repeats.is_some() => {
+                let field = v.search.read(cx);
+                if field.composing() || !(field.focus.is_focused(w) || self.focus.is_focused(w)) {
+                    return false;
+                }
+                if let Some(r) = &mut v.repeats
+                    && !r.groups.is_empty()
+                {
+                    r.cursor = if k.key == "up" {
+                        r.cursor.saturating_sub(1)
+                    } else {
+                        (r.cursor + 1).min(r.groups.len() - 1)
+                    };
+                    v.list.scroll_to_reveal_item(r.cursor);
+                }
+            }
             (false, "enter") if !e.is_held => {
                 if v.search.read(cx).composing() {
                     return true;
                 }
                 if v.context.is_some() {
                     v.step(!k.modifiers.shift);
+                } else if let Some(r) = &v.repeats {
+                    if let Some(group) = r.groups.get(r.cursor) {
+                        v.reveal(if k.modifiers.shift {
+                            group[group.len() - 1]
+                        } else {
+                            group[0]
+                        });
+                        w.focus(&self.focus, cx);
+                    }
                 } else if v.scope == Some(Marker::Step) && !v.results.is_empty() {
                     let index = if k.modifiers.shift {
                         v.results.len() - 1
@@ -731,7 +926,7 @@ impl Dashboard {
                 }
                 if v.context.is_some() {
                     v.back();
-                } else if !field.text.is_empty() || v.scope.is_some() {
+                } else if !field.text.is_empty() || v.scope.is_some() || v.repeats.is_some() {
                     self.clear_log_query(cx);
                 } else if v.stage.is_some() {
                     v.leave_stage(cx);
