@@ -126,11 +126,11 @@ impl Dashboard {
                     "Cloudflare  ·  {}\n실제 서비스의 연결에 영향을 줄 수 있습니다.",
                     change.zone.name
                 );
-                if let Some(old) = &change.before {
+                if let (Some(old), None) = (&change.before, &change.after) {
                     d.note
                         .push_str(&format!("\n\n현재 레코드\n{}", old.fields.summary()));
                 }
-                if let Some(next) = &change.after {
+                if let (None, Some(next)) = (&change.before, &change.after) {
                     d.note
                         .push_str(&format!("\n\n적용할 레코드\n{}", next.summary()));
                 }

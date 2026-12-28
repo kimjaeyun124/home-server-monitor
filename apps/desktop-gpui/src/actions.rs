@@ -6,6 +6,8 @@ use gpui::App;
 mod deployment_form;
 #[path = "dns_form.rs"]
 mod dns_form;
+#[path = "dns_review.rs"]
+mod dns_review;
 #[path = "tunnel_form.rs"]
 mod tunnel_form;
 pub(super) use deployment_form::Request;
@@ -950,8 +952,14 @@ impl Dashboard {
                 .size_full()
                 .on_click(cx.listener(|this, _, w, cx| this.cancel_dialog(w, cx)))
         };
+        let comparison = d.dns_comparison();
         let pane = card()
-            .w(px(if inline { 580. } else { 490. }))
+            .w(px(if inline || comparison.is_some() {
+                580.
+            } else {
+                490.
+            }))
+            .when(comparison.is_some(), |v| v.max_w(relative(0.95)))
             .max_h(relative(0.92))
             .overflow_hidden()
             .child(
@@ -962,6 +970,9 @@ impl Dashboard {
                     .gap(px(if deploying { 8. } else { 14. }))
                     .child(bold(d.title.clone(), 17.))
                     .child(label(d.note.clone(), 13., MUTED))
+                    .when_some(comparison, |v, (before, after)| {
+                        v.child(dns_review::comparison(before, after))
+                    })
                     .when(matches!(d.action, Action::CloudConnect), |v| {
                         v.child(
                             button("cf-token", "Cloudflare에서 API 토큰 만들기 ↗", true).on_click(
