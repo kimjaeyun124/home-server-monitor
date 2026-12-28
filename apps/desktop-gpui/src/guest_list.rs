@@ -367,6 +367,81 @@ mod tests {
     }
 
     #[test]
+    fn applies_the_visible_percentage_even_at_rounding_boundaries() {
+        let mut item = inventory().remove(0);
+        for percent in [50, 70, 80, 90, 95] {
+            let filter = UsageFilter {
+                resource: Resource::Cpu,
+                percent,
+            };
+            let ratio = f64::from(percent) / 100.;
+            for (offset, visible) in [
+                (-0.00051, false),
+                (-0.00049, true),
+                (0., true),
+                (0.00051, true),
+            ] {
+                item.cpu = Some(ratio + offset);
+                assert_eq!(filter.matches(&item), visible, "{percent}% {offset}");
+            }
+        }
+    }
+
+    #[test]
+    fn distinguishes_unknown_measurements_and_intersects_list_filters() {
+        let mut items = inventory();
+        items[0].cpu = Some(0.8);
+        items[0].maxmem = Some(0);
+        items[1].cpu = Some(f64::NAN);
+        items[1].maxmem = Some(400);
+        items[2].cpu = Some(0.9);
+        items[2].mem = Some(8);
+        items[2].maxmem = Some(10);
+        items[3].maxmem = Some(200);
+        items[4].cpu = Some(f64::INFINITY);
+        let mut list = GuestList::default();
+        for (resource, expected) in [
+            (Resource::Either, vec![2, 3, 4]),
+            (Resource::Cpu, vec![3, 4]),
+            (Resource::Memory, vec![2, 3]),
+            (Resource::Both, vec![3]),
+        ] {
+            list.usage = Some(UsageFilter {
+                resource,
+                ..UsageFilter::INITIAL
+            });
+            assert_eq!(ids(&list, &items, ""), expected);
+        }
+        list.usage = Some(UsageFilter::INITIAL);
+        list.order = Order::Cpu;
+        assert_eq!(ids(&list, &items, ""), [3, 4, 2]);
+        list.state = StatusFilter::Locked;
+        list.kind = "lxc";
+        assert_eq!(ids(&list, &items, "tag:prod node:first"), [4]);
+        assert!(ids(&list, &items, "tag:dev").is_empty());
+        list.state = StatusFilter::Stopped;
+        assert!(ids(&list, &items, "").is_empty());
+        list.usage = None;
+        assert_eq!(ids(&list, &items, ""), [1]);
+    }
+
+    #[test]
+    fn dropping_below_threshold_does_not_target_the_next_guest() {
+        let mut items = inventory();
+        items[1].cpu = Some(0.95);
+        items[0].cpu = Some(0.88);
+        let mut list = GuestList {
+            usage: Some(UsageFilter::INITIAL),
+            ..Default::default()
+        };
+        list.step(&list.select(&items, ""), false);
+        assert_eq!(list.pointed(&list.select(&items, "")), Some(0));
+        items[1].cpu = Some(0.1);
+        assert_eq!(ids(&list, &items, ""), [4]);
+        assert!(list.pointed(&list.select(&items, "")).is_none());
+    }
+
+    #[test]
     fn compares_only_current_measurements_and_keeps_guest_identity() {
         let mut list = GuestList {
             order: Order::Cpu,
