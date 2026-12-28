@@ -273,7 +273,7 @@ pub(super) fn memory(bytes: u64) -> String {
     }
 }
 // 새 페이지의 행은 레이아웃 후에 위치가 정해진다. 방향키 입력 때만 잘린 만큼 이동한다.
-fn reveal_row(scroll: gpui::ScrollHandle) -> impl IntoElement {
+pub(super) fn reveal_row(scroll: gpui::ScrollHandle) -> impl IntoElement {
     gpui::canvas(
         move |item, w, _| {
             let view = scroll.bounds();

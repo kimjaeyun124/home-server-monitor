@@ -6,6 +6,8 @@ use crate::{
     ssh::inventory::{self, Catalog, Container, Task},
 };
 
+#[path = "runtime_details.rs"]
+mod runtime_details;
 #[path = "runtime_filter.rs"]
 mod runtime_filter;
 #[path = "runtime_tasks.rs"]
@@ -23,6 +25,7 @@ pub(super) struct Panel {
     tab: Tab,
     search: Entity<Input>,
     filter: Filter,
+    selection: runtime_details::Selection,
     pub(super) scroll: gpui::ScrollHandle,
     catalog: Option<Catalog>,
     details: Option<(String, Vec<Task>)>,
@@ -44,6 +47,7 @@ impl Panel {
             tab: Tab::Projects,
             search,
             filter: Filter::default(),
+            selection: Default::default(),
             scroll: gpui::ScrollHandle::new(),
             catalog: None,
             details: None,
@@ -58,6 +62,7 @@ impl Panel {
     }
 
     fn go_to(&mut self, page: usize, cx: &mut Context<Dashboard>) {
+        self.selection.close();
         self.filter.page = page;
         self.scroll.set_offset(Default::default());
         cx.notify();
@@ -75,21 +80,50 @@ impl Panel {
         w: &mut Window,
         cx: &mut Context<Dashboard>,
     ) -> bool {
-        if !self.runtime() || self.catalog.is_none() {
+        if !self.runtime() {
             return false;
         }
+        let Some(catalog) = &self.catalog else {
+            return false;
+        };
         let k = &e.keystroke;
         let m = k.modifiers;
         let input = self.search.read(cx);
         if m.platform && !m.alt && !m.shift && !m.control && k.key == "f" {
             let focus = input.focus.clone();
+            self.selection.close();
             self.scroll.set_offset(Default::default());
             w.focus(&focus, cx);
             cx.notify();
             return true;
         }
-        if k.key == "escape" && input.focus.is_focused(w) {
-            if input.composing() {
+        if !input.focus.is_focused(w) {
+            return false;
+        }
+        if input.composing() {
+            // 바깥 화면의 Esc 처리가 조합 중인 검색창의 포커스를 옮기지 않게 한다.
+            return k.key == "escape";
+        }
+        if m.platform || m.alt || m.shift || m.control {
+            return false;
+        }
+        if matches!(k.key.as_str(), "up" | "down" | "enter") {
+            if k.key == "enter" && (e.is_held || self.selection.close()) {
+                cx.notify();
+                return true;
+            }
+            let page = self.filter.page;
+            self.selection
+                .step(&mut self.filter, catalog, &input.text, k.key == "up");
+            if self.filter.page > page {
+                self.scroll.set_offset(Default::default());
+            }
+            cx.notify();
+            return true;
+        }
+        if k.key == "escape" {
+            if e.is_held || self.selection.close() {
+                cx.notify();
                 return true;
             }
             if !input.text.is_empty() {
@@ -123,6 +157,7 @@ enum Reading {
 }
 
 fn container_line(
+    p: &Panel,
     c: &Container,
     project: Option<&str>,
     session: Option<&std::sync::Weak<()>>,
@@ -148,7 +183,7 @@ fn container_line(
                 .flex_1()
                 .min_w_0()
                 .gap(px(3.))
-                .child(bold(c.name.clone(), 13.).truncate())
+                .child(p.selection.name(&c.id, &c.name, 13., cx))
                 .child(label(c.image.clone(), 12., MUTED).truncate())
                 .child(
                     label(
@@ -161,8 +196,9 @@ fn container_line(
         )
         .child(dot(color))
         .child(label(status.to_owned(), 12., color));
+    let content = |line| p.inspected(line, &c.id, &c.name, &c.image, cx);
     let Some(session) = session.cloned() else {
-        return line;
+        return content(line);
     };
     let id = c.id.clone();
     let project = project.map(str::to_owned);
@@ -171,27 +207,29 @@ fn container_line(
     } else {
         "최근 로그"
     };
-    line.child(
-        button(
-            SharedString::from(format!("runtime-log-{id}")),
-            title,
-            false,
-        )
-        .border_1()
-        .border_color(rgb(LINE))
-        .role(gpui::Role::Button)
-        .aria_label(format!("{} {title}", c.name))
-        .on_click(cx.listener(move |this, _, w, cx| {
-            if this.page == Page::Deployments
-                && this.delivery.runtime()
-                && let Some(route) = this.pve.route(this.monitor.read(cx))
-                && session.ptr_eq(&route.session)
-                && let Some(catalog) = &this.delivery.catalog
-                && let Some(target) = catalog.log_target(project.as_deref(), &id)
-            {
-                this.start_workspace(Destination::Guest(route), Some(target), w, cx);
-            }
-        })),
+    content(
+        line.child(
+            button(
+                SharedString::from(format!("runtime-log-{id}")),
+                title,
+                false,
+            )
+            .border_1()
+            .border_color(rgb(LINE))
+            .role(gpui::Role::Button)
+            .aria_label(format!("{} {title}", c.name))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if this.page == Page::Deployments
+                    && this.delivery.runtime()
+                    && let Some(route) = this.pve.route(this.monitor.read(cx))
+                    && session.ptr_eq(&route.session)
+                    && let Some(catalog) = &this.delivery.catalog
+                    && let Some(target) = catalog.log_target(project.as_deref(), &id)
+                {
+                    this.start_workspace(Destination::Guest(route), Some(target), w, cx);
+                }
+            })),
+        ),
     )
 }
 
@@ -337,6 +375,7 @@ impl Dashboard {
                             if this.delivery.filter.group.is_some() {
                                 this.delivery.reset(cx);
                             }
+                            this.delivery.selection.close();
                             this.delivery.tab = tab;
                             this.open_guest_deployments(cx);
                             w.focus(&this.focus, cx);
@@ -448,7 +487,7 @@ impl Dashboard {
                     .gap(px(9.))
                     .flex_wrap()
                     .child(div().min_w(px(170.)).flex_1().child(p.search.clone()))
-                    .child(label("⌘F", 11., MUTED))
+                    .child(label("⌘F  ↑↓ 상세", 11., MUTED))
                     .child(self.runtime_pages(results.count, cx)),
             )
     }
@@ -531,21 +570,20 @@ impl Dashboard {
                     .children(
                         items
                             .into_iter()
-                            .map(|i| container_line(i, Some(name), session.as_ref(), cx)),
+                            .map(|i| container_line(p, i, Some(name), session.as_ref(), cx)),
                     ),
             );
         }
         for (index, svc) in results.services {
             let id = svc.id.clone();
             let tasks = p.details.as_ref().filter(|d| d.0 == id);
-            let mut service = card()
-                .p(px(15.))
+            let summary = col()
                 .gap(px(9.))
                 .child(
                     row()
                         .gap(px(8.))
                         .child(label("Swarm", 12., CPU))
-                        .child(bold(svc.name.clone(), 15.).min_w_0().truncate().flex_1())
+                        .child(p.selection.name(&svc.id, &svc.name, 15., cx).flex_1())
                         .child(
                             label(
                                 format!("복제본 {}", svc.replicas),
@@ -575,6 +613,10 @@ impl Dashboard {
                         ),
                 )
                 .child(label(svc.image.clone(), 12., MUTED).truncate());
+            let mut service = card()
+                .p(px(15.))
+                .gap(px(9.))
+                .child(p.inspected(summary, &svc.id, &svc.name, &svc.image, cx));
             if let Some((_, tasks)) = tasks {
                 service = service.child(p.history.view(tasks, cx));
             }
@@ -590,7 +632,7 @@ impl Dashboard {
                         results
                             .local
                             .into_iter()
-                            .map(|i| container_line(i, None, session.as_ref(), cx)),
+                            .map(|i| container_line(p, i, None, session.as_ref(), cx)),
                     ),
             );
         }
