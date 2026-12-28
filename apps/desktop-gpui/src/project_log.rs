@@ -1032,4 +1032,40 @@ mod tests {
         assert_eq!(Line::select(&lines, Some(Marker::Error), ""), vec![15000]);
         assert_eq!(Line::select(&lines, None, "a").first(), Some(&0));
     }
+
+    #[test]
+    fn groups_only_repeated_diagnostics_by_frequency_then_first_line() {
+        let lines = Line::read(
+            " warning: retry 1\n[보호된 로그]\n  error: 없음 A\n\
+             warning: retry 1  \nwarning: retry  1\nwarning: retry 2\n\
+             Warning: retry 1\n[보호된 로그]\n실패: 대기\n› 오류\n\
+             error: 없음 A\n실패: 대기\n› 오류\n실패: 대기\n0 errors\n0 errors",
+        );
+        let hits = Line::select(&lines, None, "");
+        assert_eq!(
+            repeated_diagnostics(&lines, &hits),
+            vec![vec![8, 11, 13], vec![0, 3], vec![2, 10]]
+        );
+        assert_eq!(lines[0].text.as_ref(), " warning: retry 1");
+        assert_eq!(lines[3].text.as_ref(), "warning: retry 1  ");
+        assert!(repeated_diagnostics(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn recurrence_counts_only_matches_in_the_active_stage() {
+        let lines = Line::read(
+            "› A\nerror: one\nerror: two\nwarning\nerror: one\nwarning\n› B\nerror: two\nerror: one",
+        );
+        let first = stage_range(&lines, 0).unwrap();
+        let hits = Line::select_range(&lines, first, None, "ERROR");
+        assert_eq!(repeated_diagnostics(&lines, &hits), vec![vec![1, 4]]);
+        let second = stage_range(&lines, 6).unwrap();
+        let hits = Line::select_range(&lines, second, None, "");
+        assert!(repeated_diagnostics(&lines, &hits).is_empty());
+        let hits = Line::select(&lines, None, "");
+        assert_eq!(
+            repeated_diagnostics(&lines, &hits),
+            vec![vec![1, 4, 8], vec![2, 7], vec![3, 5]]
+        );
+    }
 }
