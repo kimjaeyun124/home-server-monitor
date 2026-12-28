@@ -62,8 +62,8 @@ impl Metric {
 }
 
 #[derive(Default)]
-struct Group<'a> {
-    name: Option<&'a str>,
+pub(super) struct Group<'a> {
+    pub(super) name: Option<&'a str>,
     running: usize,
     count: usize,
     cpu: Metric,
@@ -80,7 +80,7 @@ impl Group<'_> {
     }
 }
 
-fn summarize<'a>(rows: &[Row<'a>], order: Order) -> Vec<Group<'a>> {
+pub(super) fn summarize<'a>(rows: &[Row<'a>], order: Order) -> Vec<Group<'a>> {
     let mut groups = BTreeMap::new();
     for entry in rows {
         let name = entry.item.project.as_deref();
@@ -203,6 +203,8 @@ impl Dashboard {
             );
         for group in groups {
             let project = group.name.map(str::to_owned);
+            let cursor = &self.guest_tools.cursor;
+            let highlighted = cursor.group(group.name);
             let title = group.name.unwrap_or(UNASSIGNED).to_owned();
             let state = if group.running == group.count {
                 GREEN
@@ -216,6 +218,12 @@ impl Dashboard {
                     .id(SharedString::from(format!("docker-group-{title}")))
                     .role(gpui::Role::Button)
                     .aria_label(format!("{title} 컨테이너 보기"))
+                    .relative()
+                    .when(highlighted, |r| {
+                        r.bg(rgb(BLUE_BG)).when(cursor.reveal(), |r| {
+                            r.child(guest_docker_keys::reveal(self.guest_tools.scroll.clone()))
+                        })
+                    })
                     .cursor_pointer()
                     .hover(|r| r.bg(rgb(0xf5f8fd)))
                     .gap(px(10.))

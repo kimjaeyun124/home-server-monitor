@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 #[path = "guest_docker_groups.rs"]
 mod guest_docker_groups;
 use guest_docker_groups::View;
+#[path = "guest_docker_keys.rs"]
+mod guest_docker_keys;
 #[path = "guest_docker_list.rs"]
 mod guest_docker_list;
 #[path = "guest_volumes.rs"]
@@ -24,6 +26,7 @@ pub(super) struct Tools {
     docker: Docker,
     list: List,
     view: View,
+    cursor: guest_docker_keys::Cursor,
     group_offset: gpui::Point<gpui::Pixels>,
     search: Entity<Input>,
     expanded: Option<String>,
@@ -41,7 +44,7 @@ impl Tools {
     pub fn new(cx: &mut Context<Dashboard>) -> Self {
         let search = Input::new(cx, "이름, 이미지, 프로젝트, ID 검색", "", false);
         cx.observe(&search, |this, _, cx| {
-            this.guest_tools.list_changed();
+            this.guest_tools.search_changed(cx);
             cx.notify();
         })
         .detach();
@@ -49,6 +52,7 @@ impl Tools {
             docker: Docker::default(),
             list: List::default(),
             view: View::default(),
+            cursor: Default::default(),
             group_offset: Default::default(),
             search,
             expanded: None,
@@ -68,16 +72,20 @@ impl Tools {
         let back = matches!(self.view, View::Members(_)) && view == View::Groups;
         let offset = self.scroll.offset();
         let previous = self.group_offset;
-        self.view = view;
+        let old = std::mem::replace(&mut self.view, view);
         self.list_changed();
         if enter {
             self.group_offset = offset;
         } else if back {
+            if let View::Members(project) = old {
+                self.cursor.back_to(project);
+            }
             self.scroll.set_offset(previous);
         }
     }
 
     fn list_changed(&mut self) {
+        self.cursor = Default::default();
         self.group_offset = Default::default();
         self.cancel();
         self.expanded = None;
@@ -100,27 +108,42 @@ impl Tools {
         {
             self.scroll.set_offset(Default::default());
             w.focus(&search.focus.clone(), cx);
+            if self.pending.is_none() {
+                self.mark_only_result(cx);
+            }
             cx.notify();
+            return true;
+        }
+        if matches!(k.key.as_str(), "up" | "down" | "enter")
+            && !k.modifiers.alt
+            && !k.modifiers.platform
+            && !k.modifiers.control
+            && !k.modifiers.shift
+            && search.focus.is_focused(w)
+            && !search.composing()
+        {
+            self.navigate_results(e, cx);
             return true;
         }
         if k.key != "escape" {
             return false;
         }
-        if search.composing() {
+        if search.composing() || e.is_held {
             return true;
         }
         if self.pending.is_some() {
             self.cancel();
+        } else if self.expanded.is_some() {
+            self.expanded = None;
         } else if search.focus.is_focused(w) && !search.text.is_empty() {
             self.search
                 .update(cx, |input, cx| input.set(String::new(), cx));
-        } else if self.expanded.is_some() {
-            self.expanded = None;
         } else if matches!(self.view, View::Members(_)) {
             self.change_view(View::Groups);
         } else if self.view == View::Groups {
             self.change_view(View::Containers);
         } else {
+            self.cursor = Default::default();
             return false;
         }
         cx.notify();
@@ -291,7 +314,7 @@ impl Dashboard {
             .gap(px(7.))
             .h(px(34.))
             .child(div().flex_1().min_w_0().child(t.search.clone()))
-            .child(label("⌘F", 11., MUTED));
+            .child(label("⌘F   ↑↓   ↵", 11., MUTED).flex_shrink_0());
         col()
             .gap(px(9.))
             .child(
@@ -535,6 +558,7 @@ impl Dashboard {
             let c = entry.item;
             let id = c.identifier();
             let expanded = t.expanded.as_deref() == Some(id);
+            let pointed = t.cursor.container(id);
             let color = match c.state.as_str() {
                 "running" => GREEN,
                 "restarting" | "dead" => ORANGE,
@@ -603,6 +627,7 @@ impl Dashboard {
                                cx: &mut Context<Self>| {
                 let tools = &mut this.guest_tools;
                 tools.cancel();
+                tools.cursor = Default::default();
                 tools.expanded = (tools.expanded.as_deref() != Some(&key)).then(|| key.clone());
                 if tools.expanded.is_some()
                     && tools.scroll.bounds().bottom() - event.position().y < px(225.)
@@ -640,6 +665,7 @@ impl Dashboard {
                 .when(i > 0, |r| r.border_t_1().border_color(rgb(LINE)))
                 .anchor_scroll(Some(anchor))
                 .when(expanded, |r| r.bg(rgb(0xf6f8fc)))
+                .when(pointed, |r| r.bg(rgb(BLUE_BG)))
                 .hover(|r| r.bg(rgb(0xf5f8fd)))
                 .child(row_name)
                 .child(
@@ -665,9 +691,21 @@ impl Dashboard {
                     )
                 })
                 .child(actions);
-            table = table.child(line).when(expanded, |r| {
-                r.child(self.guest_docker_detail(c, &route, cx))
-            });
+            let reveal = pointed && t.cursor.reveal();
+            if expanded || reveal {
+                let entry = col()
+                    .relative()
+                    .flex_shrink_0()
+                    .child(line)
+                    .when(expanded, |r| {
+                        r.child(self.guest_docker_detail(c, &route, cx))
+                    });
+                table = table.child(entry.when(reveal, |r| {
+                    r.child(guest_docker_keys::reveal(t.scroll.clone()))
+                }));
+            } else {
+                table = table.child(line);
+            }
         }
         panel.child(table)
     }
