@@ -5,8 +5,11 @@ use super::ssh_pane::Pane;
 use super::*;
 use crate::ssh::{self, Container, Target};
 use gpui::{EventEmitter, ScrollHandle};
+#[path = "ssh_log_layout.rs"]
+mod log_layout;
 #[path = "log_tree.rs"]
 mod log_tree;
+use log_layout::{Divider, LogLayout};
 
 const TERM: &str = "M3 4h18v16H3z M7 9l3 3-3 3 M13 15h4";
 
@@ -97,6 +100,7 @@ pub(super) struct Workspace {
     scroll: ScrollHandle,
     logs: [Option<Entity<Pane>>; 2],
     collapsed: bool,
+    log_layout: LogLayout,
     tree: log_tree::Tree,
     docker: DockerList,
 }
@@ -207,6 +211,7 @@ impl Dashboard {
                 scroll: ScrollHandle::new(),
                 logs: [None, None],
                 collapsed: false,
+                log_layout: LogLayout::default(),
                 tree: log_tree::Tree::new(cx),
                 docker: DockerList::new(cx),
             };
@@ -302,6 +307,7 @@ impl Workspace {
         cx.notify();
     }
     fn select(&mut self, tab: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
+        self.log_layout.cancel();
         self.dismiss_exit();
         self.tree.incoming = None;
         self.tree.picking = None;
@@ -418,6 +424,7 @@ impl Workspace {
             cx.emit(Exit);
             return;
         };
+        self.log_layout.cancel();
         self.exit_review = Some(ExitReview {
             return_to: w
                 .focused(cx)
@@ -956,12 +963,9 @@ impl Workspace {
     }
 
     fn logs(&self, colors: &'static Palette, cx: &Context<Self>) -> Div {
-        let mut area = col()
-            .h_full()
-            .when(self.tree.open, |r| r.flex_1().min_w_0())
-            .when(!self.tree.open, |r| r.w(relative(0.42)).flex_shrink_0())
-            .border_l_1()
-            .border_color(rgb(colors.rule));
+        let mut area = col().h_full().min_w_0().when(self.tree.open, |r| {
+            r.flex_1().border_l_1().border_color(rgb(colors.rule))
+        });
         let count = self.logs.iter().flatten().count();
         if count == 0 {
             return area
@@ -1030,15 +1034,10 @@ impl Workspace {
                     )),
             );
         }
+        let mut top = None;
         for (slot, pane) in self.logs.iter().enumerate() {
             let Some(p) = pane else { continue };
-            let panel = col()
-                .flex_1()
-                .min_h_0()
-                .overflow_hidden()
-                .when(count == 2 && slot == 1, |r| {
-                    r.border_t_1().border_color(rgb(colors.rule))
-                });
+            let panel = col().min_h_0().overflow_hidden();
             let target = &p.read(cx).target;
             let Target::Logs(c) = target else {
                 unreachable!()
@@ -1154,9 +1153,15 @@ impl Workspace {
                         ),
                 )
                 .child(div().flex_1().min_h_0().child(p.clone()));
-            area = area.child(panel);
+            if let Some(first) = top {
+                return area.child(
+                    self.log_layout
+                        .pair(Divider::Stack, first, panel, colors, cx),
+                );
+            }
+            top = Some(panel);
         }
-        area
+        area.children(top.map(|p| p.flex_1()))
     }
 }
 
@@ -1166,7 +1171,7 @@ impl Render for Workspace {
         let logs = self.logs.iter().any(Option::is_some);
         let picking = self.tree.picking.is_some();
         let split = logs && !self.collapsed && !self.tree.open && !picking;
-        let compact = (split || picking) && w.viewport_size().width < px(1190.);
+        let compact = split || (picking && w.viewport_size().width < px(1190.));
         let mut tabs = row()
             .id("remote-tabs")
             .track_scroll(&self.scroll)
@@ -1319,6 +1324,13 @@ impl Render for Workspace {
                     this.request_exit(w, cx);
                 }
             }))
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                if e.keystroke.key == "escape" && this.log_layout.cancel() {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .on_key_down(cx.listener(Self::shortcuts))
             .child(header)
             .child(
@@ -1387,20 +1399,25 @@ impl Render for Workspace {
                             .child(self.logs(colors, cx))
                     })
                     .when(!self.tree.open, |r| {
-                        r.child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .h_full()
-                                .map(|r| match self.active {
-                                    Some(i) => r.child(self.shells(i, colors, cx)),
-                                    None => r.child(self.table(compact, colors, cx)),
-                                }),
-                        )
-                        .when(picking, |r| r.child(self.log_tree(colors, cx)))
-                        .when(split, |r| r.child(self.logs(colors, cx)))
+                        let main = div().min_w_0().h_full().child(match self.active {
+                            Some(i) => self.shells(i, colors, cx),
+                            None => self.table(compact, colors, cx),
+                        });
+                        if split {
+                            r.child(self.log_layout.pair(
+                                Divider::Side,
+                                main,
+                                self.logs(colors, cx),
+                                colors,
+                                cx,
+                            ))
+                        } else {
+                            r.child(main.flex_1())
+                                .when(picking, |r| r.child(self.log_tree(colors, cx)))
+                        }
                     }),
             )
+            .children(self.log_layout.drag_layer(cx))
             .when_some(self.exit_review.as_ref(), |view, review| {
                 view.child(self.exit_panel(review, colors, cx))
             })
