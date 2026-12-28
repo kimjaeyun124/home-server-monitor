@@ -193,3 +193,77 @@ impl Viewer {
         Some((area, box_height))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_and_its_exact_termination_share_a_source_position() {
+        for (stage, expected) in [
+            ("GitHub 소스 다운로드", "GitHub 소스"),
+            ("Compose 구성 확인", "Compose 구성"),
+            ("이미지 가져오기 · api-1", "이미지 가져오기"),
+            ("Docker 이미지 빌드", "Docker 빌드"),
+            ("컨테이너 교체 및 상태 확인", "컨테이너 상태"),
+            ("컨테이너 시작", "컨테이너 상태"),
+            ("컨테이너 중지", "컨테이너 상태"),
+            ("첫 배포 정리", "컨테이너 정리"),
+            ("이전 정지 상태 복구", "컨테이너 정리"),
+            ("도메인 및 인증서 설정 반영", "프록시·도메인"),
+            ("브랜치 자동 배포 시작", "자동 배포"),
+        ] {
+            for reason in ["실패", "시간 초과"] {
+                let lines = Line::read(&format!(
+                    "› {stage}\r\n[보호된 로그]\nerror: 503\n{stage} {reason}"
+                ));
+                let hint = scan(&lines).check.unwrap();
+                assert_eq!(
+                    (hint.title, hint.line, hint.timeout),
+                    (expected, 3, reason == "시간 초과")
+                );
+                assert!(!hint.detail.contains("api-1"));
+            }
+        }
+    }
+
+    #[test]
+    fn missing_or_different_stage_does_not_infer_which_task_failed() {
+        for log in [
+            "Docker 이미지 빌드 실패",
+            "› Docker 이미지 빌드\n› 다른 단계\nDocker 이미지 빌드 실패",
+            "› Docker 이미지 빌드\nFailed to build\nDocker 이미지 빌드 실패 후 성공",
+            "› 이미지 가져오기 · api\n이미지 가져오기 · api-v2 실패",
+            "› 이미지 가져오기 · \n이미지 가져오기 ·  실패",
+            "› 배포\n배포 실패",
+            "› Compose 구성 확인\n[보호된 로그]",
+            "프록시 복구 실패 · Caddy를 확인하세요. 예시",
+        ] {
+            let result = scan(&Line::read(log));
+            assert!(result.check.is_none(), "{log}");
+            assert_eq!(result.recovery, [None; 3]);
+        }
+    }
+
+    #[test]
+    fn recovery_markers_do_not_overwrite_the_first_matching_failure() {
+        let log = [
+            "› 컨테이너 교체 및 상태 확인",
+            "컨테이너 교체 및 상태 확인 실패",
+            "› 첫 배포 정리",
+            "첫 배포 정리 시간 초과",
+            RECOVERY[0].0,
+            RECOVERY[1].0,
+            RECOVERY[2].0,
+            RECOVERY[1].0,
+        ];
+        let findings = scan(&Line::read(&log.join("\n")));
+        let hint = findings.check.unwrap();
+        assert_eq!(hint.line, 1);
+        assert!(!hint.timeout);
+        assert_eq!(findings.recovery, [Some(4), Some(7), Some(6)]);
+        let tail = scan(&Line::read(RECOVERY[2].0));
+        assert!(tail.check.is_none());
+        assert_eq!(tail.recovery, [None, None, Some(0)]);
+    }
+}
