@@ -759,7 +759,7 @@ mod tests {
 
     #[test]
     fn rollback_displays_the_original_success_not_later_operations_with_the_same_release() {
-        let p:Project=serde_json::from_value(serde_json::json!({
+        let mut p:Project=serde_json::from_value(serde_json::json!({
             "name":"web",
             "history":[
               {"id":"new","release":"old","time":"today","version":"later","status":"성공","action":"롤백"},
@@ -767,8 +767,13 @@ mod tests {
               {"id":"failed","release":"failed","time":"past","version":"invalid","status":"실패","action":"배포"}
             ]
         })).unwrap();
-        assert_eq!(version(&p, "old"), "first  ·  yesterday  ·  old");
-        assert_eq!(version(&p, "failed"), "failed");
-        assert_eq!(version(&p, "archived"), "archived");
+        assert_eq!(version(&p, "old", Zone::Utc), "first  ·  yesterday  ·  old");
+        assert_eq!(version(&p, "failed", Zone::Utc), "failed");
+        assert_eq!(version(&p, "archived", Zone::Utc), "archived");
+        p.history[1].time = "2026-12-30 19:20 UTC".into();
+        assert_eq!(
+            version(&p, "old", Zone::Kst),
+            "first  ·  2026-12-31 04:20 KST  ·  old"
+        );
     }
 }

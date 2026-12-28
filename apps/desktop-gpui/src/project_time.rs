@@ -80,3 +80,35 @@ impl Dashboard {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Zone;
+    #[test]
+    fn shifts_leap_days_months_and_years() {
+        for (raw, local) in [
+            ("2024-02-28 15:00 UTC", "2024-02-29 00:00 KST"),
+            ("2024-02-29 23:59 UTC", "2024-03-01 08:59 KST"),
+            ("2026-12-31 14:59 UTC", "2026-12-31 23:59 KST"),
+            ("2026-12-31 15:00 UTC", "2027-01-01 00:00 KST"),
+        ] {
+            assert_eq!(Zone::default().display(raw), raw);
+            assert_eq!(Zone::Kst.display(raw), local);
+        }
+    }
+
+    #[test]
+    fn leaves_unrecognized_or_out_of_range_minutes_unchanged() {
+        for raw in [
+            "",
+            "01:00 UTC",
+            "2026-02-29 00:00 UTC",
+            "2026-01-01 25:00 UTC",
+            "2026-12-30 11:12 KST",
+            "2026-12-30 11:12 UTC+1",
+            "9999-12-31 23:59 UTC",
+        ] {
+            assert_eq!(Zone::Kst.display(raw), raw);
+        }
+    }
+}

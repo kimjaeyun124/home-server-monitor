@@ -740,7 +740,7 @@ mod tests {
                 .map(|i| record(&i.to_string(), "배포", "성공", "26 12:00"))
                 .collect(),
         )];
-        let rows = Entry::select(&all, "", Scope::All);
+        let rows = Entry::select(Zone::Utc, &all, "", Scope::All);
         let mut c = HistoryCursor::default();
         c.step(&rows, true);
         assert_eq!(c.position(&rows), Some(PER_PAGE - 1));
@@ -763,15 +763,24 @@ mod tests {
         let event = || record("same", "자동 배포", "실패", "26 12:00");
         let mut all = vec![project("a", vec![event()]), project("b", vec![event()])];
         let mut c = HistoryCursor::default();
-        c.step(&Entry::select(&all, "", Scope::All), false);
+        c.step(&Entry::select(Zone::Utc, &all, "", Scope::All), false);
         all[0]
             .history
             .insert(0, record("new", "시작", "성공", "26 12:01"));
-        assert_eq!(c.position(&Entry::select(&all, "", Scope::All)), Some(1));
+        assert_eq!(
+            c.position(&Entry::select(Zone::Utc, &all, "", Scope::All)),
+            Some(1)
+        );
         all[0].history.push(event());
-        assert_eq!(c.position(&Entry::select(&all, "", Scope::All)), None);
+        assert_eq!(
+            c.position(&Entry::select(Zone::Utc, &all, "", Scope::All)),
+            None
+        );
         all.remove(0);
-        assert_eq!(c.position(&Entry::select(&all, "", Scope::All)), None);
+        assert_eq!(
+            c.position(&Entry::select(Zone::Utc, &all, "", Scope::All)),
+            None
+        );
     }
 
     #[test]
@@ -784,18 +793,18 @@ mod tests {
             ],
         )];
         let mut c = HistoryCursor::default();
-        c.search(&all, "frontend", Scope::All);
+        c.search(Zone::Utc, &all, "frontend", Scope::All);
         assert!(c.selected.is_none());
-        c.search(&all, "  ", Scope::Failed);
+        c.search(Zone::Utc, &all, "  ", Scope::Failed);
         assert!(c.selected.is_none());
-        c.search(&all, "frontend", Scope::Failed);
+        c.search(Zone::Utc, &all, "frontend", Scope::Failed);
         assert_eq!(
-            c.position(&Entry::select(&all, "frontend", Scope::Failed)),
+            c.position(&Entry::select(Zone::Utc, &all, "frontend", Scope::Failed)),
             Some(0)
         );
         all[0].history[0].id = "replacement".into();
         assert!(
-            c.position(&Entry::select(&all, "frontend", Scope::Failed))
+            c.position(&Entry::select(Zone::Utc, &all, "frontend", Scope::Failed))
                 .is_none()
         );
     }
@@ -815,16 +824,18 @@ mod tests {
             project("old", vec![]),
             project("db", vec![record("db", "배포", "진행 중", "21 00:10")]),
         ];
-        let ids = Entry::select(&all, "", Scope::All)
+        let ids = Entry::select(Zone::Utc, &all, "", Scope::All)
             .into_iter()
             .map(|v| v.event.id.as_str())
             .collect::<Vec<_>>();
         assert_eq!(ids, ["db", "first", "z-last", "web", "base"]);
         assert_eq!(
-            Entry::select(&all, "", Scope::Running)[0].project.name,
+            Entry::select(Zone::Utc, &all, "", Scope::Running)[0]
+                .project
+                .name,
             "db"
         );
-        assert_eq!(Entry::select(&all, "", Scope::Failed).len(), 2);
+        assert_eq!(Entry::select(Zone::Utc, &all, "", Scope::Failed).len(), 2);
     }
 
     #[test]
@@ -838,13 +849,13 @@ mod tests {
         );
         p.config.as_mut().unwrap().yaml = Some("private-value".into());
         let all = [p];
-        let hits = Entry::select(&all, "  API 21  A19b 실패 ", Scope::Auto);
+        let hits = Entry::select(Zone::Utc, &all, "  API 21  A19b 실패 ", Scope::Auto);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].event.id, "internal-ref");
         for query in ["internal-ref", "private-value", "성공", "20 13:32"] {
-            assert!(Entry::select(&all, query, Scope::Auto).is_empty());
+            assert!(Entry::select(Zone::Utc, &all, query, Scope::Auto).is_empty());
         }
-        assert!(Entry::select(&[], "", Scope::All).is_empty());
+        assert!(Entry::select(Zone::Utc, &[], "", Scope::All).is_empty());
     }
 
     #[test]
@@ -862,14 +873,14 @@ mod tests {
                 record("old", "배포", "실패", "19 01:59"),
             ],
         )];
-        let rows = Entry::select(&all, "API 실패", Scope::LatestFailed);
+        let rows = Entry::select(Zone::Utc, &all, "API 실패", Scope::LatestFailed);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].event.id, "latest");
         let failure = rows[0].failure.unwrap();
         assert_eq!(failure.count, 2);
         assert_eq!(failure.previous_success.unwrap().id, "rolled-back");
-        assert_eq!(Entry::select(&all, "", Scope::Failed).len(), 4);
-        assert!(Entry::select(&all, "업데이트", Scope::LatestFailed).is_empty());
+        assert_eq!(Entry::select(Zone::Utc, &all, "", Scope::Failed).len(), 4);
+        assert!(Entry::select(Zone::Utc, &all, "업데이트", Scope::LatestFailed).is_empty());
     }
 
     #[test]
@@ -883,8 +894,11 @@ mod tests {
                     record("old", "자동 배포", "실패", "21 02:00"),
                 ],
             )];
-            assert!(Entry::select(&all, "02:00 실패", Scope::LatestFailed).is_empty());
-            assert_eq!(Entry::select(&all, "02:00 실패", Scope::Failed).len(), 1);
+            assert!(Entry::select(Zone::Utc, &all, "02:00 실패", Scope::LatestFailed).is_empty());
+            assert_eq!(
+                Entry::select(Zone::Utc, &all, "02:00 실패", Scope::Failed).len(),
+                1
+            );
         }
     }
 
@@ -920,7 +934,7 @@ mod tests {
             vec![rollback, record("base", "배포", "성공", "21 12:40")],
         );
         let labels = |p: &Project| {
-            Entry::select(std::slice::from_ref(p), "", Scope::All)
+            Entry::select(Zone::Utc, std::slice::from_ref(p), "", Scope::All)
                 .iter()
                 .map(Entry::current)
                 .collect::<Vec<_>>()
@@ -930,5 +944,32 @@ mod tests {
         assert_eq!(labels(&p), [false, false]);
         p.config = None;
         assert_eq!(labels(&p), [false, false]);
+    }
+
+    #[test]
+    fn local_date_search_preserves_the_original_minute_order_and_execution_keys() {
+        let all = [
+            project("web", vec![record("web-1", "배포", "성공", "31 15:00")]),
+            project(
+                "api",
+                vec![
+                    record("api-2", "재배포", "성공", "31 15:00"),
+                    record("api-1", "배포", "실패", "31 15:00"),
+                    record("base", "배포", "성공", "31 14:59"),
+                ],
+            ),
+        ];
+        let ids = |zone, query| {
+            Entry::select(zone, &all, query, Scope::All)
+                .into_iter()
+                .map(|row| row.event.id.as_str())
+                .collect::<Vec<_>>()
+        };
+        let local = ids(Zone::Kst, "2027-01-01 00:00");
+        assert_eq!(local, ["api-2", "api-1", "web-1"]);
+        assert_eq!(local, ids(Zone::Utc, "2026-12-31 15:00"));
+        assert!(ids(Zone::Utc, "2027-01-01").is_empty());
+        assert_eq!(ids(Zone::Kst, "2026-12-31 KST"), ["base"]);
+        assert_eq!(all[0].history[0].time, "2026-12-31 15:00 UTC");
     }
 }

@@ -249,18 +249,28 @@ mod tests {
     #[test]
     fn rolled_back_version_uses_its_origin_and_keeps_failed_actions_separate() {
         let p = project();
-        assert_eq!(version_caption(&p), "v1   ·   01:00 UTC");
+        assert_eq!(version_caption(&p, Zone::Utc), "v1   ·   01:00 UTC");
         assert_eq!(ids(&p, Scope::Current), ["e5", "e4", "e1"]);
         assert_eq!(ids(&p, Scope::Previous), ["e2"]);
         assert_eq!(ids(&p, Scope::Failed), ["e6", "e5"]);
     }
 
     #[test]
+    fn local_caption_uses_the_original_release_time_after_rollback() {
+        let mut p = project();
+        p.history.last_mut().unwrap().time = "2026-12-31 15:01 UTC".into();
+        assert_eq!(
+            version_caption(&p, Zone::Kst),
+            "v1   ·   2027-01-01 00:01 KST"
+        );
+    }
+
+    #[test]
     fn unknown_origins_never_infer_success_from_the_latest_attempt() {
         let mut p = project();
         p.history.pop();
-        assert!(version_caption(&p).contains("e1"));
-        assert!(version_caption(&p).contains("원본 없음"));
+        assert!(version_caption(&p, Zone::Utc).contains("e1"));
+        assert!(version_caption(&p, Zone::Utc).contains("원본 없음"));
         p.config.as_mut().unwrap().release.clear();
         assert!(ids(&p, Scope::Previous).is_empty());
         p.config = None;
