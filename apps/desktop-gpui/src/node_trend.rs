@@ -5,6 +5,10 @@ use gpui::{
 };
 use std::{cell::Cell, collections::VecDeque, rc::Rc};
 
+#[path = "node_intervals.rs"]
+mod node_intervals;
+use node_intervals::{Analysis, Bands};
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Signal {
     Cpu,
@@ -41,6 +45,7 @@ pub(in crate::dashboard) struct Trend {
     limit: usize,
     hover: Option<f32>,
     together: bool,
+    analysis: Analysis,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
@@ -51,6 +56,7 @@ impl Default for Trend {
             limit: 60,
             hover: None,
             together: false,
+            analysis: Analysis::default(),
             bounds: Default::default(),
         }
     }
@@ -131,7 +137,18 @@ impl Data {
         }
     }
 
-    fn paint(&self, b: Bounds<Pixels>, count: usize, selected: usize, color: u32, w: &mut Window) {
+    fn paint(
+        &self,
+        b: Bounds<Pixels>,
+        count: usize,
+        selected: usize,
+        color: u32,
+        bands: Option<&Bands>,
+        w: &mut Window,
+    ) {
+        if let Some(regions) = bands {
+            regions.paint(b, count, w);
+        }
         let start = count - self.values.len();
         let x = |i| b.left() + b.size.width * (i as f32 / (count - 1).max(1) as f32);
         let y = |v| b.bottom() - b.size.height * ((v - self.floor) / (self.ceiling - self.floor));
@@ -277,6 +294,8 @@ impl Trend {
         let gaps = lines
             .iter()
             .any(|d| d.as_ref().is_none_or(|v| v.values.len() < n));
+        let bands = self.analysis.bands(focus, main);
+        let analysis = self.analysis.panel(focus, bands.as_ref(), Some(&lines), cx);
         let mut plots = self.plot(n, cx).flex().flex_col().gap(px(12.));
         for (signal, series) in [Signal::Cpu, Signal::Temperature, Signal::Memory]
             .into_iter()
@@ -303,6 +322,7 @@ impl Trend {
                     ),
             );
             if let Some(data) = series {
+                let bands = bands.clone();
                 let bounds = self.bounds.clone();
                 let scale = col()
                     .w(px(48.))
@@ -315,7 +335,9 @@ impl Trend {
                         div().flex_1().min_w_0().h(px(50.)).child(
                             canvas(
                                 move |b, _, _| bounds.set(b),
-                                move |b, _, w, _| data.paint(b, n, selected, color, w),
+                                move |b, _, w, _| {
+                                    data.paint(b, n, selected, color, bands.as_ref(), w)
+                                },
                             )
                             .size_full(),
                         ),
@@ -350,12 +372,14 @@ impl Trend {
                     .pr(px(58.))
                     .justify_between()
                     .child(label(format!("{}회 전", n - 1), 11., MUTED))
+                    .child(self.analysis.toggle(cx))
                     .child(label(
                         format!("마지막 측정  {}", summary.updated.as_deref().unwrap_or("—")),
                         11.,
                         MUTED,
                     )),
             )
+            .children(analysis)
     }
 
     pub(super) fn view(&self, signal: Signal, summary: &Overview, cx: &Context<Dashboard>) -> Div {
@@ -475,10 +499,12 @@ impl Trend {
             [data.ceiling, (data.floor + data.ceiling) * 0.5, data.floor]
                 .map(|v| label(format!("{v:.0}{unit}"), 11., MUTED).text_right()),
         );
+        let bands = self.analysis.bands(signal, Some(&data));
+        let analysis = self.analysis.panel(signal, bands.as_ref(), None, cx);
         let graph = self.plot(n, cx).h(px(110.)).flex_1().min_w_0().child(
             canvas(
                 move |b, _, _| bounds.set(b),
-                move |b, _, w, _| data.paint(b, n, selected, color, w),
+                move |b, _, w, _| data.paint(b, n, selected, color, bands.as_ref(), w),
             )
             .size_full(),
         );
@@ -501,9 +527,10 @@ impl Trend {
                     .pl(px(66.))
                     .justify_between()
                     .child(label(format!("{}회 전", n - 1), 11., MUTED))
-                    .child(label("그래프 위에 마우스를 올려 측정값 확인", 11., MUTED))
+                    .child(self.analysis.toggle(cx))
                     .child(label(caption, 11., MUTED)),
             )
+            .children(analysis)
     }
 }
 
