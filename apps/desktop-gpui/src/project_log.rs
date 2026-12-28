@@ -2,6 +2,9 @@
 use super::*;
 use gpui::{ListAlignment, ListOffset, ListState, Pixels, Point};
 
+#[path = "project_diagnosis.rs"]
+mod diagnosis;
+
 pub(super) struct HistoryLink {
     title: String,
     failed: bool,
@@ -620,26 +623,18 @@ impl Viewer {
             .or_else(|| (!state.message.is_empty()).then_some(state.message.as_str()))
             .or(state.selected.as_deref())
             .unwrap_or("");
+        let failed = self
+            .history
+            .as_ref()
+            .map_or_else(|| state.message.ends_with("실패"), |h| h.failed);
         let header = row()
             .gap(px(10.))
             .child(bold("빌드 및 실행 로그", 15.))
             .child(
-                label(
-                    title.to_owned(),
-                    12.,
-                    if self
-                        .history
-                        .as_ref()
-                        .map_or_else(|| title.ends_with("실패"), |h| h.failed)
-                    {
-                        ORANGE
-                    } else {
-                        MUTED
-                    },
-                )
-                .min_w_0()
-                .flex_1()
-                .truncate(),
+                label(title.to_owned(), 12., if failed { ORANGE } else { MUTED })
+                    .min_w_0()
+                    .flex_1()
+                    .truncate(),
             )
             .child(control("dismiss-log", "닫기", false).on_click(cx.listener(
                 |this, _, w, cx| {
@@ -775,6 +770,11 @@ impl Viewer {
                 )
                 .child(self.filters(cx));
         }
+        let mut note_height = px(0.);
+        if failed && let Some((note, height)) = self.diagnosis(cx) {
+            panel = panel.child(note);
+            note_height = height;
+        }
         if self.visible_count() == 0 {
             return panel.child(
                 label(
@@ -794,6 +794,7 @@ impl Viewer {
             );
         }
         let height = (w.viewport_size().height
+            - note_height
             - px(if w.viewport_size().width < px(970.) {
                 360.
             } else {
