@@ -53,6 +53,19 @@ pub(super) enum Action {
     DisconnectBot,
 }
 
+impl Action {
+    // 내용 검토와 실제 적용 버튼이 같은 위치에 나타나도 한 번의 연속 클릭으로 두 단계를 넘기지 않는다.
+    fn accepts_submit_click(&self, count: usize) -> bool {
+        match self {
+            Self::CloudConfirm(_) | Self::CloudDisconnect => count == 1,
+            Self::Tunnel(prompt) if matches!(prompt.as_ref(), tunnel_page::Prompt::Confirm(_)) => {
+                count == 1
+            }
+            _ => true,
+        }
+    }
+}
+
 pub(super) struct Dialog {
     target: u32,
     action: Action,
@@ -1034,7 +1047,16 @@ impl Dashboard {
                                             },
                                             true,
                                         )
-                                        .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
+                                        .on_click(
+                                            cx.listener(|this, event: &ClickEvent, w, cx| {
+                                                if this.form.as_ref().is_some_and(|form| {
+                                                    form.action
+                                                        .accepts_submit_click(event.click_count())
+                                                }) {
+                                                    this.submit(w, cx)
+                                                }
+                                            }),
+                                        ),
                                     )
                                 },
                             ),
@@ -1050,5 +1072,52 @@ impl Dashboard {
             .justify_center()
             .child(dismiss("form-shade").absolute().inset_0())
             .child(pane.occlude())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requires_a_separate_click_only_for_final_cloud_changes() {
+        let zone = Arc::new(cf::Zone {
+            id: "a".repeat(32),
+            name: "example.com".into(),
+            status: "active".into(),
+            account: None,
+        });
+        let change = cf::Change {
+            zone: zone.as_ref().clone(),
+            before: None,
+            after: Some(cf::Fields {
+                kind: "A".into(),
+                name: "web.example.com".into(),
+                content: "192.0.2.1".into(),
+                ttl: 1,
+                proxied: Some(false),
+                priority: None,
+            }),
+        };
+        let tunnel = |p| Action::Tunnel(Box::new(p));
+        for action in [
+            Action::CloudConfirm(Box::new(change)),
+            Action::CloudDisconnect,
+            tunnel(tunnel_page::Prompt::Confirm(tunnel_page::Change::Create(
+                "lab".into(),
+            ))),
+        ] {
+            assert!(action.accepts_submit_click(1));
+            for count in [0, 2, 3] {
+                assert!(!action.accepts_submit_click(count));
+            }
+        }
+        for action in [
+            Action::CloudEdit(zone, None),
+            tunnel(tunnel_page::Prompt::New),
+            Action::Zone,
+        ] {
+            assert!(action.accepts_submit_click(2));
+        }
     }
 }
