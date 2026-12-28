@@ -5,6 +5,8 @@ mod branches;
 #[path = "project_discard.rs"]
 mod discard;
 use discard::Leave;
+#[path = "project_compose_variables.rs"]
+mod compose_variables;
 #[path = "project_validation.rs"]
 mod validation;
 #[path = "project_variable_find.rs"]
@@ -57,6 +59,7 @@ pub(super) struct Editor {
     finder: Option<variable_find::Finder>,
     paste: Option<variable_paste::Preview>,
     yaml: Option<String>,
+    references: Option<compose_variables::Inspector>,
     yaml_focus: gpui::FocusHandle,
     stored_yaml: bool,
     discard: Option<discard::Review>,
@@ -138,6 +141,7 @@ impl Editor {
             paste: None,
             variables: spec.env.keys().map(|k| Variable::new(k, cx)).collect(),
             yaml: None,
+            references: None,
             yaml_focus: cx.focus_handle(),
             stored_yaml: spec.kind == Kind::Yaml,
             discard: None,
@@ -445,6 +449,7 @@ impl Dashboard {
                 editor.checked_repository = false;
                 editor.reviewed = false;
                 editor.kind = kind;
+                editor.references = None;
                 editor.file = Input::new(cx, "저장소의 상대 경로", default_file(kind), false);
                 editor.auto = false;
             }),
@@ -653,7 +658,10 @@ impl Dashboard {
                                                 && !text.contains('\0')
                                         })
                                     {
-                                        this.edit_project(cx, |edit, _| edit.yaml = Some(yaml));
+                                        this.edit_project(cx, |edit, _| {
+                                            edit.references = None;
+                                            edit.yaml = Some(yaml);
+                                        });
                                     } else {
                                         this.projects.error =
                                             "클립보드에서 Compose YAML을 찾지 못했습니다.".into();
@@ -661,9 +669,41 @@ impl Dashboard {
                                     }
                                 })),
                         )
-                        .child(label(info, 12., MUTED)),
+                        .child(label(info, 12., MUTED))
+                        .when(e.yaml.is_some(), |bar| {
+                            bar.child(
+                                control(
+                                    "compose-inspect",
+                                    if e.references.is_some() {
+                                        "점검 닫기"
+                                    } else {
+                                        "변수 점검"
+                                    },
+                                    e.references.is_some(),
+                                )
+                                .ml_auto()
+                                .on_click(cx.listener(
+                                    |this, event: &ClickEvent, _, cx| {
+                                        if event.click_count() == 1
+                                            && let Some(edit) = &mut this.projects.edit
+                                            && edit.kind == Kind::Yaml
+                                        {
+                                            edit.references = if edit.references.is_some() {
+                                                None
+                                            } else {
+                                                edit.yaml
+                                                    .as_deref()
+                                                    .map(compose_variables::Inspector::open)
+                                            };
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            )
+                        }),
                 )
-                .when_some(hints.source, validation::hint);
+                .when_some(hints.source, validation::hint)
+                .when_some(e.references.as_ref(), |form, r| form.child(r.view(e, cx)));
         }
         form=form.child(bold("포트 및 도메인",14.))
             .child(row().id("domain-check").anchor_scroll(e.binding_anchor.clone()).gap(px(9.)).items_end()
