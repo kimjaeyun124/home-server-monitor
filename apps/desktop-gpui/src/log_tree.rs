@@ -196,7 +196,7 @@ impl Workspace {
             })
         });
         if let Some(slot) = external_slot(ids, target.identifier()) {
-            self.watch(target, slot, cx);
+            self.watch(target, slot, w, cx);
             self.show_tree(slot, w, cx);
         } else {
             self.show_tree(self.tree.slot, w, cx);
@@ -302,7 +302,7 @@ impl Workspace {
                                 .is_some_and(|c| c.identifier() == next)
                             && let Some(c) = this.tree.incoming.take()
                         {
-                            this.watch(c, slot, cx);
+                            this.watch(c, slot, w, cx);
                             this.show_tree(slot, w, cx);
                         }
                     })),
@@ -320,6 +320,7 @@ impl Workspace {
         if self.active.is_none() {
             return self.show_tree(slot, w, cx);
         }
+        self.pair_query = None;
         self.tree.picking = Some(slot);
         w.focus(&self.tree.search.read(cx).focus.clone(), cx);
         cx.notify();
@@ -346,7 +347,7 @@ impl Workspace {
     fn choose_log(&mut self, c: Container, w: &mut Window, cx: &mut Context<Self>) {
         let picker = self.tree.picking.take();
         let slot = self.log_slot(&c, cx).or(picker).unwrap_or(self.tree.slot);
-        self.watch(c, slot, cx);
+        self.watch(c, slot, w, cx);
         if picker.is_some() {
             // 두 셸을 보던 경우에도 탭은 보존하고 현재 셸 옆에 로그를 표시한다.
             self.split = None;
@@ -632,6 +633,9 @@ impl Workspace {
                     }),
             )
             .when(picker.is_none(), |v| {
+                if let Some(field) = &self.pair_query {
+                    return v.child(self.pair_bar(field, colors, cx));
+                }
                 v.child(
                     row()
                         .gap(px(6.))
@@ -666,7 +670,10 @@ impl Workspace {
                                         cx.notify();
                                     }))
                             }),
-                        ),
+                        )
+                        .when(self.can_search_pair(), |r| {
+                            r.child(self.pair_button(colors, cx).ml_auto())
+                        }),
                 )
             })
             .when(picker.is_some(), |v| {

@@ -11,6 +11,8 @@ mod log_focus;
 mod log_layout;
 #[path = "log_tree.rs"]
 mod log_tree;
+#[path = "ssh_pair_search.rs"]
+mod pair_search;
 use log_layout::{Divider, LogLayout};
 
 const TERM: &str = "M3 4h18v16H3z M7 9l3 3-3 3 M13 15h4";
@@ -115,6 +117,7 @@ pub(super) struct Workspace {
     collapsed: bool,
     log_layout: LogLayout,
     expanded: bool,
+    pair_query: Option<Entity<Input>>,
     tree: log_tree::Tree,
     docker: DockerList,
 }
@@ -227,6 +230,7 @@ impl Dashboard {
                 collapsed: false,
                 log_layout: LogLayout::default(),
                 expanded: false,
+                pair_query: None,
                 tree: log_tree::Tree::new(cx),
                 docker: DockerList::new(cx),
             };
@@ -324,6 +328,7 @@ impl Workspace {
     fn select(&mut self, tab: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
         self.log_layout.cancel();
         self.expanded = false;
+        self.pair_query = None;
         self.dismiss_exit();
         self.tree.incoming = None;
         self.tree.picking = None;
@@ -442,6 +447,7 @@ impl Workspace {
         };
         self.log_layout.cancel();
         self.expanded = false;
+        self.dismiss_pair_query(w, cx);
         self.exit_review = Some(ExitReview {
             return_to: w
                 .focused(cx)
@@ -664,7 +670,8 @@ impl Workspace {
                     .child(div().min_h_0().flex_1().child(pane.clone()))
             }))
     }
-    fn watch(&mut self, c: Container, slot: usize, cx: &mut Context<Self>) {
+    fn watch(&mut self, c: Container, slot: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_pair_query(w, cx);
         self.tree.incoming = None;
         self.tree.slot = slot;
         let other = 1 - slot;
@@ -884,9 +891,9 @@ impl Workspace {
                     },
                     watching,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, w, cx| {
                     if this.items.contains(&c) {
-                        this.watch(c.clone(), slot, cx)
+                        this.watch(c.clone(), slot, w, cx)
                     }
                 })),
             );
@@ -1003,7 +1010,11 @@ impl Workspace {
                     colors.muted,
                 ));
         }
-        if !self.tree.open {
+        if !self.tree.open
+            && let Some(field) = &self.pair_query
+        {
+            area = area.child(self.pair_bar(field, colors, cx));
+        } else if !self.tree.open {
             let compare = self.logs.iter().position(Option::is_none);
             area = area.child(
                 row()
@@ -1018,6 +1029,10 @@ impl Workspace {
                         label(format!("로그  {count}개"), 12., colors.text)
                             .font_weight(FontWeight::SEMIBOLD),
                     )
+                    .child(div().flex_1().min_w_0())
+                    .when(self.can_search_pair(), |r| {
+                        r.child(self.pair_button(colors, cx))
+                    })
                     .child(
                         action(
                             colors,
@@ -1029,7 +1044,6 @@ impl Workspace {
                             },
                             compare.is_some(),
                         )
-                        .ml_auto()
                         .on_click(cx.listener(move |this, _, w, cx| {
                             if let Some(slot) = compare {
                                 this.pick_log(slot, w, cx);
@@ -1178,8 +1192,8 @@ impl Workspace {
                         .when(!p.read(cx).active(), |r| {
                             r.child(
                                 action(colors, ("logs-retry", slot), "다시", false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.watch(retry.clone(), slot, cx)
+                                    cx.listener(move |this, _, w, cx| {
+                                        this.watch(retry.clone(), slot, w, cx)
                                     }),
                                 ),
                             )
@@ -1352,6 +1366,10 @@ impl Render for Workspace {
                     this.keep_open(w, cx);
                     return;
                 }
+                if this.pair_query.is_some() {
+                    this.cancel_pair_search(w, cx);
+                    return;
+                }
                 if this.tree.incoming.is_some() || this.tree.picking.is_some() {
                     this.select(this.active, w, cx);
                     return;
@@ -1373,7 +1391,9 @@ impl Render for Workspace {
                 }
             }))
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
-                if e.keystroke.key == "escape" && this.log_layout.cancel() {
+                if e.keystroke.key == "escape" && this.log_layout.cancel()
+                    || this.pair_search_keys(e, w, cx)
+                {
                     w.prevent_default();
                     cx.stop_propagation();
                     cx.notify();

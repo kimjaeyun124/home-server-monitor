@@ -55,6 +55,7 @@ impl Workspace {
             return;
         }
         self.log_layout.cancel();
+        self.pair_query = None;
         self.tree.slot = slot;
         self.expanded = true;
         w.focus(&pane.read(cx).input_focus(cx), cx);

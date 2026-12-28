@@ -95,6 +95,26 @@ impl Pane {
         cx.notify();
     }
 
+    pub(in super::super) fn search_log_text(
+        &mut self,
+        query: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.target.read_only() {
+            return;
+        }
+        self.open_find(w, cx);
+        if let Some(find) = &mut self.find {
+            // 한쪽에만 켜져 있던 정규식이나 대소문자 구분이 비교 결과에 영향을 주지 않게 한다.
+            find.options = Options::default();
+            find.reset_results();
+            find.field
+                .update(cx, |field, cx| field.set(query.to_owned(), cx));
+            self.find_match(false, cx);
+        }
+    }
+
     pub(super) fn close_find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.find = None;
         self.clear_selection();
@@ -337,6 +357,20 @@ mod tests {
         options.case_sensitive = false;
         assert_eq!(count(options, "ERROR|WARN"), 4);
         assert_eq!(count(options, r"error.50\d"), 3);
+    }
+
+    #[test]
+    fn identical_literal_queries_respect_each_log_buffers_own_matches() {
+        let mut api = new_engine(true);
+        let mut worker = new_engine(true);
+        api.process_output("GET [주문.42] 접수\r\nGET [주문X42] 접수\r\n".as_bytes());
+        worker.process_output("[주문.42] 처리\r\n[주문.42] 완료\r\n".as_bytes());
+        let hits = |query: &str| {
+            [&api, &worker].map(|log| Options::default().search(log, query).unwrap().matches.len())
+        };
+        assert_eq!(hits("[주문.42]"), [1, 2]);
+        assert_eq!(hits("get"), [2, 0]);
+        assert_eq!(hits("예외"), [0, 0]);
     }
 
     #[test]
