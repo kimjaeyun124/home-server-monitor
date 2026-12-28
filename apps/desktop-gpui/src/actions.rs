@@ -54,6 +54,23 @@ pub(super) enum Action {
 }
 
 impl Action {
+    fn is_cloud_editor(&self) -> bool {
+        use tunnel_page::Prompt;
+        match self {
+            Self::CloudEdit(..) => true,
+            Self::Tunnel(p) => matches!(
+                p.as_ref(),
+                Prompt::New
+                    | Prompt::Add(_)
+                    | Prompt::Edit(..)
+                    | Prompt::Repair(..)
+                    | Prompt::Protect
+                    | Prompt::Emails(_)
+            ),
+            _ => false,
+        }
+    }
+
     // 내용 검토와 실제 적용 버튼이 같은 위치에 나타나도 한 번의 연속 클릭으로 두 단계를 넘기지 않는다.
     fn accepts_submit_click(&self, count: usize) -> bool {
         match self {
@@ -74,6 +91,7 @@ pub(super) struct Dialog {
     pub(super) fields: Vec<(&'static str, Entity<Input>)>,
     choices: Vec<(&'static str, Vec<&'static str>, usize)>,
     error: &'static str,
+    editor: Option<Box<Dialog>>,
 }
 
 impl Dialog {
@@ -157,6 +175,7 @@ impl Dashboard {
             fields: vec![],
             choices: vec![],
             error: "",
+            editor: None,
         };
         let h = model.read(cx).lab.current();
         d.note = format!("{} · 데모에만 반영됩니다.", h.name);
@@ -701,6 +720,31 @@ impl Dashboard {
         Ok(())
     }
 
+    fn review_cloud_change(
+        &mut self,
+        mut editor: Dialog,
+        next: Action,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt(next, w, cx);
+        // 입력으로 돌아갈 때까지 원본을 한 단계만 둔다. 연결용 인증 입력은 대상에서 제외한다.
+        if editor.action.is_cloud_editor()
+            && let Some(review) = &mut self.form
+        {
+            editor.error = "";
+            review.editor = Some(Box::new(editor));
+        }
+    }
+
+    fn edit_cloud_change(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.form.as_mut().and_then(|review| review.editor.take()) {
+            editor.next_field(w, cx);
+            self.form = Some(*editor);
+            cx.notify();
+        }
+    }
+
     pub(super) fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(mut d) = self.form.take() else {
             return;
@@ -711,7 +755,9 @@ impl Dashboard {
         }
         if let Action::Tunnel(prompt) = &d.action {
             match self.submit_tunnel(&d, prompt, cx) {
-                Ok(Some(next)) => self.prompt(Action::Tunnel(Box::new(next)), w, cx),
+                Ok(Some(next)) => {
+                    self.review_cloud_change(d, Action::Tunnel(Box::new(next)), w, cx)
+                }
                 Ok(None) => w.focus(&self.focus, cx),
                 Err(msg) => {
                     d.error = msg;
@@ -729,7 +775,9 @@ impl Dashboard {
                 | Action::CloudConfirm(_)
         ) {
             match self.submit_cloud_form(&d, cx) {
-                Ok(Some(change)) => self.prompt(Action::CloudConfirm(Box::new(change)), w, cx),
+                Ok(Some(change)) => {
+                    self.review_cloud_change(d, Action::CloudConfirm(Box::new(change)), w, cx)
+                }
                 Ok(None) => w.focus(&self.focus, cx),
                 Err(message) => {
                     d.error = message;
@@ -1005,6 +1053,19 @@ impl Dashboard {
                             .gap(px(9.))
                             .pt(px(3.))
                             .flex_shrink_0()
+                            .when(d.editor.is_some(), |r| {
+                                r.child(
+                                    button("edit-cloud-change", "입력 수정", false)
+                                        .mr_auto()
+                                        .on_click(cx.listener(
+                                            |this, event: &ClickEvent, w, cx| {
+                                                if event.click_count() == 1 {
+                                                    this.edit_cloud_change(w, cx);
+                                                }
+                                            },
+                                        )),
+                                )
+                            })
                             .child(
                                 button(
                                     "cancel",
