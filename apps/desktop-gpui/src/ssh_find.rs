@@ -95,6 +95,26 @@ impl Pane {
         cx.notify();
     }
 
+    pub(in super::super) fn search_log_text(
+        &mut self,
+        query: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.target.read_only() {
+            return;
+        }
+        self.open_find(w, cx);
+        if let Some(find) = &mut self.find {
+            // 한쪽에만 켜져 있던 정규식이나 대소문자 구분이 비교 결과에 영향을 주지 않게 한다.
+            find.options = Options::default();
+            find.reset_results();
+            find.field
+                .update(cx, |field, cx| field.set(query.to_owned(), cx));
+            self.find_match(false, cx);
+        }
+    }
+
     pub(super) fn close_find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.find = None;
         self.clear_selection();
