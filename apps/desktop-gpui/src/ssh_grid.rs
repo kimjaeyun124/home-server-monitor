@@ -406,6 +406,21 @@ mod tests {
     use super::{Rail, log_position};
 
     #[test]
+    fn track_includes_history_at_the_top_and_visible_rows_at_the_bottom() {
+        let rail = Rail {
+            start: 30.,
+            height: 200.,
+            top: 20.,
+            thumb: 30.,
+            history: 90,
+        };
+        assert_eq!(rail.line(15., 11), -90);
+        assert_eq!(rail.line(130., 11), -40);
+        assert_eq!(rail.line(230., 11), 10);
+        assert_eq!(rail.line(300., 11), 10);
+    }
+
+    #[test]
     fn clicking_the_track_centers_the_grip_and_clamps_both_ends() {
         let rail = Rail {
             start: 55.,

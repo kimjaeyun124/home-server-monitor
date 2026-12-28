@@ -805,3 +805,73 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod map_tests {
+    use super::*;
+
+    fn map(engine: &mut TerminalEngine, query: &str) -> LogMap {
+        let frame = engine.render_snapshot(Default::default());
+        let matches = Options::default().search(engine, query).unwrap();
+        LogMap {
+            epoch: frame.grid_epoch,
+            origin: frame.scroll_origin,
+            hits: matches.matches,
+        }
+    }
+
+    #[test]
+    fn a_tie_uses_the_earlier_row_then_the_first_match_in_that_row() {
+        let mut engine = new_engine(true);
+        engine.process_output("검색 검색\r\n다른 줄\r\n검색".as_bytes());
+        let hits = Options::default().search(&engine, "검색").unwrap();
+        assert_eq!(nearest_match(&hits, 1), Some(0));
+        assert_eq!(nearest_match(&hits, 2), Some(2));
+        assert_eq!(nearest_match(&hits, -1), Some(0));
+        let empty = Options::default().search(&engine, "없음").unwrap();
+        assert_eq!(nearest_match(&empty, 0), None);
+    }
+
+    #[test]
+    fn only_stable_lines_shift_as_output_arrives_and_the_history_rolls() {
+        let mut engine = new_engine(true);
+        engine.process_output(b"old hit\r\n");
+        engine.process_output(&b"next\r\n".repeat(40));
+        engine.process_output(b"new hit");
+        let matches = map(&mut engine, "hit");
+        let mut frame = engine.render_snapshot(Default::default());
+        let initial = matches.positions(&frame, false).collect::<Vec<_>>();
+        assert_eq!(initial.len(), 2);
+        engine.scroll_to_offset(10);
+        frame = engine.render_snapshot(Default::default());
+        assert_eq!(
+            matches.positions(&frame, false).collect::<Vec<_>>(),
+            initial
+        );
+        engine.process_output(b"\r\nmore\r\n");
+        frame = engine.render_snapshot(Default::default());
+        let later = matches.positions(&frame, true).collect::<Vec<_>>();
+        assert_eq!(later.len(), 1);
+        assert_eq!(later[0].1.start.line, initial[0].1.start.line - 2);
+        engine.process_output(&b"next\r\n".repeat(640));
+        frame = engine.render_snapshot(Default::default());
+        assert_eq!(matches.positions(&frame, true).count(), 0);
+    }
+
+    #[test]
+    fn reflow_or_history_reset_discard_old_columns() {
+        let mut engine = new_engine(true);
+        engine.process_output("abc 한글 한글".as_bytes());
+        let matches = map(&mut engine, "한글");
+        let frame = engine.render_snapshot(Default::default());
+        let mut hits = matches.positions(&frame, false);
+        let first = hits.next().unwrap().1;
+        assert_eq!((first.start.column, first.end.column), (4, 8));
+        assert_eq!(hits.next().unwrap().1.start.column, 9);
+        engine
+            .resize(TerminalSize::new(10, 12, 0, 0).unwrap())
+            .unwrap();
+        let next = engine.render_snapshot(Default::default());
+        assert!(matches.positions(&next, false).next().is_none());
+    }
+}
