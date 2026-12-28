@@ -308,3 +308,72 @@ impl Dashboard {
         cx.notify();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_only_the_name_and_combines_uses_including_nested_expressions() {
+        let yaml = "이미지: ${TAG:-default-private}\n\
+                    value: ${TAG}\n\
+                    endpoint: ${URL:?private-warning}\n\
+                    retries: ${COUNT-${FALLBACK:-3}}\n\
+                    label: ${PROFILE+hidden}\n\
+                    use: ${COUNT?message}\n";
+        let rows = candidates(yaml);
+        let keys = rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.first, r.count, r.expression))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            [
+                ("URL", 3, 1, Expression::Required),
+                ("COUNT", 4, 2, Expression::Required),
+                ("TAG", 1, 2, Expression::Direct),
+                ("PROFILE", 5, 1, Expression::Alternate),
+                ("FALLBACK", 4, 1, Expression::Nested),
+            ]
+        );
+    }
+
+    #[test]
+    fn ignores_comments_doubled_dollars_bare_text_and_malformed_names() {
+        let yaml = "# ${IGNORE}\n  # ${KEY:-défaut}\n$${SKIP} $UNBRACED ${A/unsupported} ${A:} ${3BAD} ${한글}\n${UNCLOSED\n$$${_YES1} ${case} ${CASE}";
+        let rows = candidates(yaml);
+        assert_eq!(
+            rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["CASE", "_YES1", "case"]
+        );
+        assert!(rows.iter().all(|r| r.first == 5));
+    }
+
+    #[test]
+    fn supports_explicit_operator_variants_and_form_name_boundaries() {
+        for (syntax, kind) in [
+            ("KEY", Expression::Direct),
+            ("KEY?why", Expression::Required),
+            ("KEY:?why", Expression::Required),
+            ("KEY-default", Expression::Default),
+            ("KEY:-fallback", Expression::Default),
+            ("KEY+replace", Expression::Alternate),
+            ("KEY:+", Expression::Alternate),
+        ] {
+            assert_eq!(reference(syntax), Some(("KEY", kind)));
+        }
+        assert!(reference(&"X".repeat(128)).is_some());
+        assert!(reference(&"X".repeat(129)).is_none());
+        assert!(reference("SECRET=value").is_none());
+        assert!(reference("").is_none());
+    }
+
+    #[test]
+    fn handles_deeply_nested_defaults_without_recursive_expansion() {
+        let yaml = "${A:-".repeat(18000) + &"}".repeat(18000);
+        let rows = candidates(&yaml);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].count, 18000);
+        assert_eq!(rows[0].expression, Expression::Default);
+    }
+}
