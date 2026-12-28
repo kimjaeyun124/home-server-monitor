@@ -559,3 +559,42 @@ fn time_text(point: &Point) -> String {
         t.minute()
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Point, timestamp_name};
+    use time::{Duration, OffsetDateTime};
+
+    #[test]
+    fn timestamp_uses_the_korean_calendar_day_at_midnight() {
+        let midnight = OffsetDateTime::from_unix_timestamp(1_798_470_000).unwrap();
+        assert_eq!(
+            timestamp_name(midnight - Duration::SECOND, &[]),
+            "snap-20261228-2359"
+        );
+        assert_eq!(timestamp_name(midnight, &[]), "snap-20261229-0000");
+    }
+
+    #[test]
+    fn suggested_name_skips_existing_suffixes_regardless_of_tree_order() {
+        let time = OffsetDateTime::from_unix_timestamp(1_798_470_000).unwrap();
+        let base = timestamp_name(time, &[]);
+        let existing = [format!("{base}-4"), format!("{base}-2"), base.clone()].map(|name| Point {
+            name,
+            time: None,
+            description: String::new(),
+            parent: None,
+            ram: false,
+            state: None,
+        });
+        assert_eq!(timestamp_name(time, &existing[..2]), base);
+        assert_eq!(
+            timestamp_name(time + Duration::seconds(59), &existing),
+            "snap-20261229-0000-3"
+        );
+        assert_eq!(
+            timestamp_name(time + Duration::MINUTE, &existing),
+            "snap-20261229-0001"
+        );
+    }
+}
