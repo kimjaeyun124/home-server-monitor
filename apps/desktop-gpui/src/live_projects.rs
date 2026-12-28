@@ -18,6 +18,7 @@ mod project_versions;
 use project_log::{HistoryLink, Viewer};
 
 struct ReviewOrigin {
+    variable_page: Option<usize>,
     offset: gpui::Point<gpui::Pixels>,
     focus: Option<FocusHandle>,
 }
@@ -308,6 +309,7 @@ impl Dashboard {
             return;
         }
         let origin = ReviewOrigin {
+            variable_page: None,
             offset: p.scroll.offset(),
             focus: p.edit.as_ref().and_then(|_| w.focused(cx)),
         };
@@ -766,7 +768,15 @@ impl Dashboard {
                     {
                         view = view.child(warning);
                     }
-                    view = view.child(project_review::publish(previous, spec));
+                    view = view.child(project_review::publish(
+                        previous,
+                        spec,
+                        self.projects
+                            .review_origin
+                            .as_ref()
+                            .and_then(|o| o.variable_page),
+                        cx,
+                    ));
                 }
                 Err(message) => {
                     can_confirm = false;

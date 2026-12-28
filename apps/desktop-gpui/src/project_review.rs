@@ -1,4 +1,4 @@
-//! 확인 화면에는 공개 설정과 작업 개수만 전달한다. 서버의 실제 변수 값은 알 수 없다.
+//! 확인 화면에는 공개 설정과 변경한 변수의 이름만 표시한다. 저장된 값과의 비교는 불가능하다.
 use super::*;
 
 pub(super) fn baseline<'a>(
@@ -25,25 +25,155 @@ struct Variables {
     removed: usize,
 }
 
+const NAMES_PER_PAGE: usize = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    Removed,
+    Entered,
+    Added,
+}
+
+fn changes<'a>(old: Option<&'a Spec>, next: &'a Spec) -> impl Iterator<Item = (Change, &'a str)> {
+    // 삭제 예정인 항목부터 표시한다. 같은 종류의 이름은 Spec의 정렬 순서를 유지한다.
+    let existing = old.into_iter().flat_map(|s| s.env.keys());
+    let removed = existing
+        .clone()
+        .filter(|k| !next.env.contains_key(*k))
+        .map(|k| (Change::Removed, k));
+    let entered = existing
+        .filter(|k| matches!(next.env.get(*k), Some(Some(_))))
+        .map(|k| (Change::Entered, k));
+    let added = next
+        .env
+        .keys()
+        .filter(move |k| !old.is_some_and(|s| s.env.contains_key(*k)))
+        .map(|k| (Change::Added, k));
+    removed.chain(entered).chain(added).map(|(kind, key)| {
+        // 편집기 밖에서 온 기존 설정도 KEY=VALUE 등의 문자열을 이름으로 노출하지 않는다.
+        let valid = key.len() <= 128
+            && key
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        (kind, if valid { key.as_str() } else { "" })
+    })
+}
+
 fn variables(old: Option<&Spec>, next: &Spec) -> Variables {
     let mut counts = Variables::default();
-    for (key, value) in &next.env {
-        if !old.is_some_and(|s| s.env.contains_key(key)) {
-            counts.added += 1;
-        } else if value.is_some() {
-            counts.entered += 1;
-        } else {
-            counts.kept += 1;
+    for (kind, _) in changes(old, next) {
+        match kind {
+            Change::Removed => counts.removed += 1,
+            Change::Entered => counts.entered += 1,
+            Change::Added => counts.added += 1,
         }
     }
-    if let Some(old) = old {
-        counts.removed = old
-            .env
-            .keys()
-            .filter(|key| !next.env.contains_key(*key))
-            .count();
-    }
+    counts.kept = next.env.len() - counts.added - counts.entered;
     counts
+}
+
+fn name_button(title: &'static str, page: Option<usize>, cx: &Context<Dashboard>) -> Stateful<Div> {
+    control(title, title, false).on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+        if event.click_count() == 1
+            && let Some(origin) = &mut this.projects.review_origin
+        {
+            origin.variable_page = page;
+            cx.notify();
+        }
+    }))
+}
+
+fn name_list(
+    old: Option<&Spec>,
+    next: &Spec,
+    page: usize,
+    total: usize,
+    cx: &Context<Dashboard>,
+) -> Div {
+    let pages = total.div_ceil(NAMES_PER_PAGE);
+    let page = page.min(pages.saturating_sub(1));
+    let start = page * NAMES_PER_PAGE;
+    let mut list = col()
+        .gap(px(4.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(rgb(LINE))
+        .p(px(10.));
+    if pages > 1 {
+        list = list.child(
+            row()
+                .gap(px(8.))
+                .child(
+                    label(
+                        format!(
+                            "변경 {}–{} / {total}개",
+                            start + 1,
+                            total.min(start + NAMES_PER_PAGE)
+                        ),
+                        12.,
+                        MUTED,
+                    )
+                    .flex_1(),
+                )
+                .child(if page > 0 {
+                    name_button("이전", Some(page - 1), cx)
+                } else {
+                    control("first-variable-page", "이전", false)
+                        .opacity(0.38)
+                        .cursor_default()
+                })
+                .child(if page + 1 < pages {
+                    name_button("다음", Some(page + 1), cx)
+                } else {
+                    control("last-variable-page", "다음", false)
+                        .opacity(0.38)
+                        .cursor_default()
+                }),
+        );
+    }
+    for (i, (kind, name)) in changes(old, next)
+        .skip(start)
+        .take(NAMES_PER_PAGE)
+        .enumerate()
+    {
+        let (verb, color) = match kind {
+            Change::Removed => ("삭제 예정", ORANGE),
+            Change::Entered => ("값 재입력", CPU),
+            Change::Added => ("추가", GREEN),
+        };
+        let key = if name.is_empty() {
+            "이름 숨김"
+        } else {
+            name
+        };
+        list = list.child(
+            row()
+                .min_h(px(31.))
+                .gap(px(8.))
+                .child(
+                    label(verb, 12., color)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .w(px(66.))
+                        .flex_shrink_0(),
+                )
+                .child(label(key.to_owned(), 13., INK).min_w_0().flex_1())
+                .when(kind != Change::Removed && !name.is_empty(), |v| {
+                    let key = name.to_owned();
+                    v.child(
+                        control(("review-variable", start + i), "수정", false)
+                            .flex_shrink_0()
+                            .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                                if e.click_count() == 1 {
+                                    this.return_to_variable(&key, w, cx);
+                                }
+                            })),
+                    )
+                }),
+        );
+    }
+    list
 }
 
 pub(super) fn source(spec: &Spec) -> String {
@@ -225,7 +355,12 @@ pub(super) fn overlaps(
         .child(label("같은 서버의 직접 배포 설정을 비교했습니다. 중지된 프로젝트도 포함되며 실제 포트 점유 여부는 확인하지 않습니다.", 12., 0x784f30)))
 }
 
-pub(super) fn publish(old: Option<&Spec>, next: &Spec) -> Div {
+pub(super) fn publish(
+    old: Option<&Spec>,
+    next: &Spec,
+    page: Option<usize>,
+    cx: &Context<Dashboard>,
+) -> Div {
     let previous = old.map(settings);
     let mut fields = col().child(field_row(
         "항목",
@@ -244,6 +379,7 @@ pub(super) fn publish(old: Option<&Spec>, next: &Spec) -> Div {
         }
     }
     let count = variables(old, next);
+    let total = count.added + count.entered + count.removed;
     let mut summary = col().gap(px(8.)).child(fields).child(
         row()
             .border_t_1()
@@ -251,7 +387,15 @@ pub(super) fn publish(old: Option<&Spec>, next: &Spec) -> Div {
             .pt(px(9.))
             .gap(px(10.))
             .flex_wrap()
-            .child(bold(format!("환경 변수 {}개", next.env.len()), 13.))
+            .child(bold(
+                match old {
+                    Some(before) if before.env.len() != next.env.len() => {
+                        format!("환경 변수 {}개 → {}개", before.env.len(), next.env.len())
+                    }
+                    _ => format!("환경 변수 {}개", next.env.len()),
+                },
+                13.,
+            ))
             .child(label(
                 format!(
                     "유지 {}  ·  추가 {}  ·  값 재입력 {}",
@@ -265,8 +409,20 @@ pub(super) fn publish(old: Option<&Spec>, next: &Spec) -> Div {
                     label(format!("삭제 {}개", count.removed), 12., ORANGE)
                         .font_weight(FontWeight::SEMIBOLD),
                 )
+            })
+            .when(total > 0, |v| {
+                v.child(if page.is_some() {
+                    name_button("이름 접기", None, cx)
+                } else {
+                    name_button("변수 이름 보기", Some(0), cx)
+                })
             }),
     );
+    if let Some(page) = page
+        && total > 0
+    {
+        summary = summary.child(name_list(old, next, page, total, cx));
+    }
     if next.kind.compose() {
         summary = summary.child(label(
             "포트 공개는 Compose 설정을 따릅니다. 환경 변수는 파일 내 치환에 사용됩니다.",
@@ -429,6 +585,64 @@ mod tests {
         assert_eq!(source(&yaml), "입력한 YAML");
         yaml.yaml = None;
         assert_eq!(source(&yaml), "저장된 YAML");
+    }
+
+    #[test]
+    fn names_prioritize_removals_and_distinguish_case_and_empty_values() {
+        let mut old = Spec::default();
+        for k in ["B", "C", "a", "A", "KEEP"] {
+            old.env.insert(k.into(), None);
+        }
+        let mut next = Spec::default();
+        for k in ["B", "A", "NEW"] {
+            next.env.insert(k.into(), Some(String::new()));
+        }
+        next.env.insert("KEEP".into(), None);
+        assert_eq!(
+            changes(Some(&old), &next).collect::<Vec<_>>(),
+            [
+                (Change::Removed, "C"),
+                (Change::Removed, "a"),
+                (Change::Entered, "A"),
+                (Change::Entered, "B"),
+                (Change::Added, "NEW"),
+            ]
+        );
+        assert_eq!(changes(Some(&old), &old).count(), 0);
+        assert!(changes(None, &next).all(|(kind, _)| kind == Change::Added));
+    }
+
+    #[test]
+    fn broken_names_count_without_echoing_content_or_values() {
+        let mut old = Spec::default();
+        old.env.insert("KEY=private".into(), None);
+        let mut next = Spec::default();
+        let limit = "_".repeat(128);
+        for name in [
+            "",
+            "1BAD",
+            "KEY=private",
+            "A\nB",
+            "B C",
+            &"Y".repeat(129),
+            &limit,
+        ] {
+            next.env.insert(name.into(), Some("never-display".into()));
+        }
+        let names = changes(Some(&old), &next).collect::<Vec<_>>();
+        assert_eq!(names.len(), 7);
+        assert_eq!(
+            names
+                .iter()
+                .filter(|(_, key)| !key.is_empty())
+                .copied()
+                .collect::<Vec<_>>(),
+            [(Change::Added, limit.as_str())]
+        );
+        assert_eq!(
+            changes(Some(&old), &Spec::default()).next(),
+            Some((Change::Removed, ""))
+        );
     }
 
     #[test]
