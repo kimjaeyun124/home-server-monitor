@@ -24,7 +24,9 @@ impl State {
         Some(HistoryLink {
             title: format!(
                 "{name}  ·  {} {}  ·  {}",
-                event.action, event.status, event.time
+                event.action,
+                event.status,
+                self.zone.display(&event.time)
             ),
             failed: event.status == "실패",
             offset: self.scroll.offset(),

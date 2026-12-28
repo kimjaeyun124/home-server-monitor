@@ -13,6 +13,9 @@ mod project_list;
 mod project_log;
 #[path = "project_review.rs"]
 mod project_review;
+#[path = "project_time.rs"]
+mod project_time;
+use project_time::Zone;
 #[path = "project_versions.rs"]
 mod project_versions;
 use project_log::{HistoryLink, Viewer};
@@ -28,6 +31,7 @@ pub(super) struct State {
     filter: project_list::Filter,
     cursor: project_list::Cursor,
     timeline: Option<project_history::Timeline>,
+    zone: Zone,
     versions: project_versions::Versions,
     copied_endpoint: Option<&'static str>,
     list_offset: gpui::Point<gpui::Pixels>,
@@ -61,6 +65,7 @@ impl State {
             filter: Default::default(),
             cursor: Default::default(),
             timeline: None,
+            zone: Zone::default(),
             versions: Default::default(),
             copied_endpoint: None,
             list_offset: Default::default(),
@@ -446,7 +451,15 @@ impl Dashboard {
         } else {
             bar = bar
                 .child(icon(deployment_page::CLOUD, CPU, 17.))
-                .child(label("SSH 직접 배포  ·  API 키 없이 사용", 13., INK));
+                .child(label(
+                    if p.list.is_some() {
+                        "SSH 직접 배포"
+                    } else {
+                        "SSH 직접 배포  ·  API 키 없이 사용"
+                    },
+                    13.,
+                    INK,
+                ));
         }
         if !p.images || s.is_none() {
             if p.selected.is_none() && p.list.is_some() {
@@ -462,6 +475,12 @@ impl Dashboard {
                     )
                     .on_click(cx.listener(|this, _, w, cx| this.toggle_history(w, cx))),
                 );
+            }
+            if p.list
+                .as_ref()
+                .is_some_and(|list| list.iter().any(|p| !p.history.is_empty()))
+            {
+                bar = bar.child(self.project_time_controls(cx));
             }
             bar = bar.child(
                 self.project_button(
@@ -692,7 +711,7 @@ impl Dashboard {
             ));
         }
         let versions = &self.projects.versions;
-        detail = detail.child(versions.summary(project, cx));
+        detail = detail.child(versions.summary(project, self.projects.zone, cx));
         for (i, e) in project.history.iter().enumerate() {
             if !versions.show(project, e) {
                 continue;
@@ -707,7 +726,7 @@ impl Dashboard {
                     .border_t_1()
                     .border_color(rgb(LINE))
                     .pt(px(9.))
-                    .child(versions.line(i, e, cx))
+                    .child(versions.line(i, e, self.projects.zone, cx))
                     .when(current && project_versions::original(e), |r| {
                         r.child(label("현재", 12., CPU))
                     })
@@ -787,7 +806,11 @@ impl Dashboard {
         if let Request::Rollback { target, .. } = req
             && let Some(project) = project
         {
-            view = view.child(project_review::rollback(project, target));
+            view = view.child(project_review::rollback(
+                project,
+                target,
+                self.projects.zone,
+            ));
         }
         let notice = match req {
             Request::Rollback { target, .. } => {

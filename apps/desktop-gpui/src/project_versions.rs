@@ -45,7 +45,7 @@ impl Scope {
     }
 }
 
-fn version_caption(project: &Project) -> String {
+fn version_caption(project: &Project, zone: Zone) -> String {
     let Some(release) = current(project) else {
         return "현재 설정에 연결된 버전 없음".into();
     };
@@ -54,7 +54,7 @@ fn version_caption(project: &Project) -> String {
         .iter()
         .find(|e| original(e) && e.id == release);
     match source {
-        Some(e) => format!("{}   ·   {}", e.version, e.time),
+        Some(e) => format!("{}   ·   {}", e.version, zone.display(&e.time)),
         None => format!("{release}   ·   조회한 이력에 원본 없음"),
     }
 }
@@ -64,8 +64,8 @@ impl Versions {
         self.scope.matches(project, e)
     }
 
-    pub(super) fn summary(&self, project: &Project, cx: &Context<Dashboard>) -> Div {
-        let caption = version_caption(project);
+    pub(super) fn summary(&self, project: &Project, zone: Zone, cx: &Context<Dashboard>) -> Div {
+        let caption = version_caption(project, zone);
         let mut header = col()
             .gap(px(8.))
             .border_t_1()
@@ -74,7 +74,7 @@ impl Versions {
             .child(row().gap(px(10.)).child(bold("최근 작업", 14.)).when_some(
                 project.history.first(),
                 |r, e| {
-                    let state = format!("{} {}  ·  {}", e.action, e.status, e.time);
+                    let state = format!("{} {}  ·  {}", e.action, e.status, zone.display(&e.time));
                     r.child(
                         label(state, 12., if e.status == "실패" { ORANGE } else { MUTED })
                             .truncate(),
@@ -165,7 +165,13 @@ impl Versions {
         }
     }
 
-    pub(super) fn line(&self, index: usize, e: &Event, cx: &Context<Dashboard>) -> Stateful<Div> {
+    pub(super) fn line(
+        &self,
+        index: usize,
+        e: &Event,
+        zone: Zone,
+        cx: &Context<Dashboard>,
+    ) -> Stateful<Div> {
         let expanded = self.expanded == Some(index);
         let title = if e.id != e.release && e.version == e.release {
             e.action.clone()
@@ -177,7 +183,7 @@ impl Versions {
             .flex_1()
             .min_w_0()
             .child(bold(title, 13.).when(!expanded, |t| t.truncate()))
-            .child(label(e.time.clone(), 12., MUTED));
+            .child(label(zone.display(&e.time), 12., MUTED));
         if expanded {
             content = content
                 .child(label(format!("작업 ID  {}", e.id), 12., MUTED))
@@ -243,18 +249,28 @@ mod tests {
     #[test]
     fn rolled_back_version_uses_its_origin_and_keeps_failed_actions_separate() {
         let p = project();
-        assert_eq!(version_caption(&p), "v1   ·   01:00 UTC");
+        assert_eq!(version_caption(&p, Zone::Utc), "v1   ·   01:00 UTC");
         assert_eq!(ids(&p, Scope::Current), ["e5", "e4", "e1"]);
         assert_eq!(ids(&p, Scope::Previous), ["e2"]);
         assert_eq!(ids(&p, Scope::Failed), ["e6", "e5"]);
     }
 
     #[test]
+    fn local_caption_uses_the_original_release_time_after_rollback() {
+        let mut p = project();
+        p.history.last_mut().unwrap().time = "2026-12-31 15:01 UTC".into();
+        assert_eq!(
+            version_caption(&p, Zone::Kst),
+            "v1   ·   2027-01-01 00:01 KST"
+        );
+    }
+
+    #[test]
     fn unknown_origins_never_infer_success_from_the_latest_attempt() {
         let mut p = project();
         p.history.pop();
-        assert!(version_caption(&p).contains("e1"));
-        assert!(version_caption(&p).contains("원본 없음"));
+        assert!(version_caption(&p, Zone::Utc).contains("e1"));
+        assert!(version_caption(&p, Zone::Utc).contains("원본 없음"));
         p.config.as_mut().unwrap().release.clear();
         assert!(ids(&p, Scope::Previous).is_empty());
         p.config = None;

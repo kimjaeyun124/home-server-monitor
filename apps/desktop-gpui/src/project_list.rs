@@ -586,7 +586,7 @@ impl Dashboard {
                         )
                         .font_weight(FontWeight::MEDIUM),
                     )
-                    .child(label(e.time.clone(), 11., MUTED)),
+                    .child(label(p.zone.display(&e.time), 11., MUTED)),
                 None => col().child(label("작업 기록 없음", 12., MUTED)),
             };
             list = list.child(
