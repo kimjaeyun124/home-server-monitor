@@ -793,6 +793,42 @@ mod tests {
     }
 
     #[test]
+    fn step_identity_is_the_source_line_even_when_two_titles_match() {
+        let lines = Line::read(
+            "초기 ERROR\n› 빌드\nERROR api\n› 빌드\nwarning api\n[보호된 로그]\nERROR db\n",
+        );
+        assert_eq!(stage_range(&lines, 0), None);
+        assert_eq!(stage_range(&lines, 1), Some(1..3));
+        assert_eq!(stage_range(&lines, 2), None);
+        let second = stage_range(&lines, 3).unwrap();
+        assert_eq!(stage_numbers(&second), "4–7줄");
+        assert_eq!(
+            Line::select_range(&lines, second.clone(), Some(Marker::Error), ""),
+            [6]
+        );
+        assert!(Line::select_range(&lines, second.clone(), Some(Marker::Error), "api").is_empty());
+        assert_eq!(
+            Line::select_range(&lines, second.clone(), Some(Marker::Warning), "API"),
+            [4]
+        );
+        assert_eq!(Line::select_range(&lines, second, None, "보호된"), [5]);
+        assert_eq!(Line::select(&lines, Some(Marker::Error), ""), [0, 2, 6]);
+    }
+
+    #[test]
+    fn adjacent_and_final_stage_titles_do_not_claim_neighboring_lines() {
+        let lines = Line::read("› 내려받기\r\n  › 설치\r\n› 복구\r\n");
+        for n in 0..3 {
+            let region = stage_range(&lines, n).unwrap();
+            assert_eq!(region, n..n + 1);
+            assert_eq!(stage_numbers(&region), format!("{}번째 줄", n + 1));
+        }
+        assert_eq!(stage_range(&lines, 3), None);
+        assert_eq!(stage_range(&[], 0), None);
+        assert_eq!(stage_range(&Line::read("build › setup\n"), 0), None);
+    }
+
+    #[test]
     fn empty_and_large_logs_keep_the_first_and_last_line_addressable() {
         assert!(Line::select(&Line::read(""), None, "").is_empty());
         let lines = Line::read(&("a\n".repeat(15000) + "ERROR 마지막 줄"));
