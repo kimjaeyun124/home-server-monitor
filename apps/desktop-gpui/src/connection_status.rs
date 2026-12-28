@@ -293,4 +293,78 @@ mod tests {
             assert!(!report.contains(private));
         }
     }
+
+    fn reading(second: u8) -> Monitor {
+        let mut m = Monitor::demo();
+        let mut live = crate::ubuntu::Live::default();
+        live.latest = Some(
+            serde_json::from_value(serde_json::json!({
+                "collectedAt":format!("2026-01-01T15:00:{second:02}Z"),
+                "system":{"hostname":"private.example","operatingSystem":"Ubuntu",
+                          "cpu":{"usagePercent":14},"memory":{"usagePercent":31}}
+            }))
+            .unwrap(),
+        );
+        m.live = Some(live);
+        m
+    }
+
+    #[test]
+    fn report_counts_three_different_measurements_even_if_all_values_repeat() {
+        let cloud = dns_page::State::default();
+        let mut status = Startup::new();
+        let mut out = Vec::new();
+        for second in [1, 1, 2, 1, 3, 4] {
+            let done = status.finished_after_update(&reading(second), &cloud, &mut out);
+            assert_eq!(done, second >= 3);
+        }
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(out.matches("Ubuntu 측정").count(), 3);
+        assert!(out.contains("00:00:03"));
+        assert!(!out.contains("00:00:04") && !out.contains("private.example"));
+    }
+
+    #[test]
+    fn startup_ignores_demo_pause_and_loading_then_expires() {
+        let mut cloud = dns_page::State::default();
+        let mut status = Startup::new();
+        let mut out = Vec::new();
+        assert!(!status.finished_after_update(&Monitor::demo(), &cloud, &mut out));
+        let mut m = reading(1);
+        m.paused = true;
+        assert!(!status.finished_after_update(&m, &cloud, &mut out));
+        m.paused = false;
+        cloud.busy = Some("자동 연결 중");
+        assert!(!status.finished_after_update(&m, &cloud, &mut out));
+        cloud.busy = None;
+        status.start -= std::time::Duration::from_secs(61);
+        assert!(status.finished_after_update(&m, &cloud, &mut out));
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn one_warning_does_not_consume_a_sample_after_recovery() {
+        let mut m = reading(1);
+        let cloud = dns_page::State::default();
+        let mut status = Startup::new();
+        let mut out = Vec::new();
+        m.live.as_mut().unwrap().error = Some(crate::ubuntu::Failure::Interrupted);
+        for _ in 0..3 {
+            assert!(!status.finished_after_update(&m, &cloud, &mut out));
+        }
+        assert!(!status.finished_after_update(&reading(2), &cloud, &mut out));
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(out.matches("서버 조회 확인 필요").count(), 1);
+        assert!(out.contains("측정 1/3"));
+    }
+
+    #[test]
+    fn a_closed_output_stops_only_the_report() {
+        let mut out = [0u8; 0];
+        assert!(Startup::new().finished_after_update(
+            &reading(1),
+            &dns_page::State::default(),
+            &mut out[..]
+        ));
+    }
 }
