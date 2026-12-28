@@ -150,6 +150,10 @@ impl Tools {
         true
     }
 
+    pub(super) fn reviewing_control(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub fn cancel(&mut self) {
         self.pending = None;
     }

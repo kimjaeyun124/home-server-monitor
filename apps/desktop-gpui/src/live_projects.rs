@@ -110,6 +110,10 @@ impl State {
         }
     }
 
+    pub(super) fn showing_form(&self) -> bool {
+        self.pending.is_some() || self.edit.is_some()
+    }
+
     pub(super) fn cancel_confirmation(&mut self) {
         self.pending = None;
         self.review_origin = None;

@@ -19,6 +19,8 @@ use guest_page::inside_allowed;
 mod guest_compare;
 #[path = "guest_facets.rs"]
 mod guest_facets;
+#[path = "guest_jump.rs"]
+mod guest_jump;
 #[path = "guest_list.rs"]
 mod guest_list;
 #[path = "guest_switch.rs"]
@@ -42,6 +44,7 @@ pub(super) struct Panel {
     search: Entity<Input>,
     vm_input: Entity<Input>,
     list: GuestList,
+    jump: Option<guest_jump::Jump>,
     facets: Option<guest_facets::Picker>,
     list_scroll: gpui::ScrollHandle,
     current_row: gpui::ScrollAnchor,
@@ -82,6 +85,7 @@ impl Panel {
             search,
             vm_input,
             list: GuestList::default(),
+            jump: None,
             facets: None,
             reveal_cursor: Default::default(),
             current_row: gpui::ScrollAnchor::for_handle(list_scroll.clone()),
@@ -115,6 +119,9 @@ impl Panel {
     // 끊긴 뒤 같은 ID와 상태가 돌아와도 이전 확인을 되살리지 않는다.
     pub fn check_pending(&mut self, m: &Monitor) {
         self.check_switch(m);
+        if self.jump.as_ref().is_some_and(|jump| !jump.available(m)) {
+            self.jump = None;
+        }
         if self
             .vm_change
             .as_ref()
@@ -147,6 +154,7 @@ impl Panel {
 
     pub fn dismiss(&mut self, cx: &mut gpui::App) {
         self.list.cursor = None;
+        self.jump = None;
         self.dismiss_switch();
         self.vm_change = None;
         self.pending = None;
@@ -735,6 +743,9 @@ impl Dashboard {
                     ))
                     .child(div().ml_auto())
                     .when(keyboard, |r| r.child(label("↑↓ 탐색   ↵ 열기", 11., MUTED)))
+                    .when(w.viewport_size().width < px(865.) && !keyboard && self.can_find_guest(m), |r| {
+                        r.child(self.guest_jump_button(cx))
+                    })
                     .when(p.items.len() >= 2 || picking, |r| {
                         r.child(self.compare_button(picking, cx))
                     })
@@ -1403,6 +1414,9 @@ impl Dashboard {
             .text_size(px(13.))
             .text_color(rgb(INK))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                if this.guest_jump_key(e, w, cx) {
+                    return;
+                }
                 if this.pve.vm_change.is_some() {
                     if e.keystroke.key == "escape" {
                         this.pve.vm_change = None;
@@ -1536,6 +1550,9 @@ impl Dashboard {
             })
             .child(content.child(body))
             .when_some(self.form.as_ref(), |r, d| r.child(self.dialog(d, cx)))
+            .when_some(self.pve.jump.as_ref(), |r, jump| {
+                r.child(jump.view(m, self.pve.current(m), w, cx))
+            })
             .when_some(self.pve.vm_change.as_ref(), |r, change| {
                 r.child(change.view(cx))
             })

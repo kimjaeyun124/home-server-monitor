@@ -602,6 +602,10 @@ impl Dashboard {
                         label(title, if narrow { 12. } else { 13. }, color)
                             .font_weight(FontWeight::SEMIBOLD),
                     )
+                    .when(
+                        page == Page::Hosts && !narrow && is_pve && self.can_find_guest(model),
+                        |el| el.child(self.guest_jump_button(cx).ml_auto()),
+                    )
                     .when_some(status, |el, state| {
                         let hint = match page {
                             Page::Deployments if is_pve => "배포 관리 → 프로젝트",
