@@ -310,6 +310,31 @@ impl Dashboard {
         w.focus(&focus, cx);
     }
 
+    pub(super) fn apply_port_candidate(
+        &mut self,
+        port: u16,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let p = &self.projects;
+        let (Some(Request::Publish { name, spec, .. }), Some(edit), Some(list)) =
+            (&p.pending, &p.edit, &p.list)
+        else {
+            return;
+        };
+        if p.busy
+            || p.unconfirmed
+            || text(&edit.name, cx) != *name
+            || text(&edit.port, cx).parse::<u16>().ok() != Some(spec.port)
+            || project_review::port_candidate(list, name, spec) != Some(port)
+        {
+            return;
+        }
+        edit.port
+            .update(cx, |field, cx| field.set(port.to_string(), cx));
+        self.return_to_binding(project_review::Binding::Port, w, cx);
+    }
+
     pub(super) fn return_to_binding(
         &mut self,
         binding: project_review::Binding,

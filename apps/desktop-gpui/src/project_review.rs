@@ -297,6 +297,25 @@ impl Binding {
     }
 }
 
+pub(super) fn port_candidate(projects: &[Project], editing: &str, next: &Spec) -> Option<u16> {
+    // Compose의 실제 게시 포트는 파일에 있으므로 양식의 숫자만 바꾸면 불일치한다.
+    if next.kind.compose()
+        || next.port < 1024
+        || Binding::Port.owners(projects, editing, next).is_empty()
+    {
+        return None;
+    }
+    let reserved: std::collections::BTreeSet<_> = projects
+        .iter()
+        .filter_map(|p| p.config.as_ref().map(|spec| spec.port))
+        .collect();
+    // 같은 거리라면 큰 번호를 먼저 고른다. 범위 양 끝에서 반대편으로 넘어가지 않는다.
+    (1..=u16::MAX - 1024)
+        .flat_map(|delta| [next.port.checked_add(delta), next.port.checked_sub(delta)])
+        .flatten()
+        .find(|n| *n >= 1024 && !reserved.contains(n))
+}
+
 pub(super) fn overlaps(
     projects: &[Project],
     editing: &str,
@@ -348,6 +367,32 @@ pub(super) fn overlaps(
     }
     if rows.is_empty() {
         return None;
+    }
+    if let Some(port) = port_candidate(projects, editing, next) {
+        rows.push(
+            row()
+                .gap(px(9.))
+                .flex_wrap()
+                .child(bold(format!("후보 {port}"), 13.).w(px(88.)).flex_shrink_0())
+                .child(
+                    label(
+                        "현재 목록에 없는 번호입니다. 선택하면 양식으로 돌아갑니다.",
+                        12.,
+                        0x784f30,
+                    )
+                    .flex_1()
+                    .min_w_0(),
+                )
+                .child(
+                    control("suggested-port", "후보 입력", false)
+                        .flex_shrink_0()
+                        .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                            if e.click_count() == 1 {
+                                this.apply_port_candidate(port, w, cx);
+                            }
+                        })),
+                ),
+        );
     }
     Some(col().gap(px(5.)).rounded(px(9.)).p(px(12.)).bg(rgb(0xfff5e9))
         .child(label("다른 프로젝트와 겹치는 설정", 13., 0x88420f).font_weight(FontWeight::SEMIBOLD))
