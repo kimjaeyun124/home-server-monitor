@@ -574,4 +574,43 @@ mod tests {
         trend.choose(Signal::Memory);
         assert!(trend.signal.is_none());
     }
+
+    #[test]
+    fn recovered_sensor_only_has_values_at_the_right_end() {
+        let temp = Data::recent(&[65., 91.2, 70.].into(), 60).unwrap();
+        let cpu = Data::recent(&[2., 5., 30., 28., 71., 33.].into(), 60).unwrap();
+        let index = Data::shared_cursor(Some(&temp), 6, None);
+        assert_eq!(index, 4);
+        assert_eq!(cpu.aligned(6, index), Some(71.));
+        assert_eq!(temp.aligned(6, index), Some(91.2));
+        assert_eq!(temp.aligned(6, 2), None);
+        assert_eq!(temp.aligned(6, 3), Some(65.));
+        assert_eq!(temp.aligned(6, 6), None);
+    }
+
+    #[test]
+    fn latest_remains_visible_when_focus_sensor_disappears() {
+        let zero = Data::recent(&[0.].into(), 12).unwrap();
+        assert_eq!(Data::shared_cursor(None, 12, None), 11);
+        assert_eq!(zero.aligned(12, 11), Some(0.));
+        assert_eq!(zero.aligned(12, 10), None);
+        assert_eq!(Data::shared_cursor(None, 12, Some(0.)), 0);
+        assert_eq!(Data::shared_cursor(Some(&zero), 12, None), 11);
+    }
+
+    #[test]
+    fn shared_hover_follows_the_full_range_instead_of_stretching_recent_values() {
+        let main = Data::recent(&[53., 58., 61.].into(), 12).unwrap();
+        let readings: VecDeque<_> = (1..=60).map(|i| i as f32).collect();
+        for n in [12, 30, 60] {
+            let other = Data::recent(&readings, n).unwrap();
+            for x in [0., 0.5, 1.] {
+                let i = Data::shared_cursor(Some(&main), n, Some(x));
+                assert_eq!(i, other.cursor(Some(x)));
+                assert_eq!(main.aligned(n, i), if x == 1. { Some(61.) } else { None });
+            }
+            assert_eq!(other.aligned(n, n - 2), Some(59.));
+            assert_eq!(main.aligned(n, n - 2), Some(58.));
+        }
+    }
 }
