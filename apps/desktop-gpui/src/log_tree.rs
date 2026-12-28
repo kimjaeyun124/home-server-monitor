@@ -336,11 +336,10 @@ impl Workspace {
         }
     }
 
-    fn log_slot(&self, c: &Container, cx: &Context<Self>) -> Option<usize> {
+    pub(super) fn log_slot(&self, c: &Container, cx: &Context<Self>) -> Option<usize> {
         self.logs.iter().position(|pane| {
-            pane.as_ref().is_some_and(|p| {
-                matches!(&p.read(cx).target, Target::Logs(item) if item.identifier() == c.identifier())
-            })
+            pane.as_ref()
+                .is_some_and(|p| same_log(&p.read(cx).target, c))
         })
     }
 

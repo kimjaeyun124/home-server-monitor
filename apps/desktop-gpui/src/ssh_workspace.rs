@@ -47,6 +47,17 @@ impl LogAction {
     }
 }
 
+fn same_log(target: &Target, container: &Container) -> bool {
+    matches!(target, Target::Logs(current) if current.identifier() == container.identifier())
+}
+
+fn keep_log(target: &Target, container: &Container, active: bool) -> bool {
+    // 실행 여부에 따라 docker logs의 --follow 옵션이 달라진다.
+    active
+        && same_log(target, container)
+        && matches!(target, Target::Logs(current) if current.running() == container.running())
+}
+
 struct DockerList {
     search: Entity<Input>,
     filter: log_tree::Filter,
@@ -640,19 +651,17 @@ impl Workspace {
     fn watch(&mut self, c: Container, slot: usize, cx: &mut Context<Self>) {
         self.tree.incoming = None;
         self.tree.slot = slot;
-        let target = Target::Logs(c);
         let other = 1 - slot;
-        if self.logs[other]
-            .as_ref()
-            .is_some_and(|p| p.read(cx).target == target)
-        {
+        if self.log_slot(&c, cx) == Some(other) {
             self.logs.swap(slot, other);
         }
-        if self.logs[slot]
-            .as_ref()
-            .is_none_or(|p| p.read(cx).target != target || !p.read(cx).active())
+        if let Some(pane) = &self.logs[slot]
+            && keep_log(&pane.read(cx).target, &c, pane.read(cx).active())
         {
-            let pane = Pane::open(self.endpoint.clone(), target, cx);
+            // 같은 로그에서 이름만 변경돼도 검색, 선택 영역과 이전 출력을 잃지 않는다.
+            pane.update(cx, |pane, _| pane.target = Target::Logs(c));
+        } else {
+            let pane = Pane::open(self.endpoint.clone(), Target::Logs(c), cx);
             cx.subscribe(&pane, |_, _, _: &ssh_pane::Closed, cx| cx.notify())
                 .detach();
             self.logs[slot] = Some(pane);
@@ -844,11 +853,10 @@ impl Workspace {
                 })),
             );
         }
-        for (slot, panel) in self.logs.iter().enumerate() {
+        let watched = self.log_slot(c, cx);
+        for slot in 0..self.logs.len() {
             let c = c.clone();
-            let watching = panel.as_ref().is_some_and(
-                |p| matches!(&p.read(cx).target, Target::Logs(current) if current == &c),
-            );
+            let watching = watched == Some(slot);
             actions = actions.child(
                 action(
                     colors,
