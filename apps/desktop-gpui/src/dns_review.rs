@@ -141,3 +141,77 @@ pub(super) fn comparison(before: &cf::Fields, after: &cf::Fields) -> Div {
                 .child(value_cell(&field.after, &field.before, true))
         }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_utf8_boundaries_and_never_overlaps_equal_ends() {
+        for (before, after, left, right) in [
+            ("192.0.2.5", "192.0.2.41", "5", "41"),
+            ("자료-전-끝", "자료-후-끝", "전", "후"),
+            ("a🦊b", "a🦊집b", "", "집"),
+            ("aaaa", "aa", "aa", ""),
+            ("같은 값", "같은 값", "", ""),
+            ("test", "test ", "", " "),
+        ] {
+            assert_eq!(&before[changed_span(before, after)], left);
+            assert_eq!(&after[changed_span(after, before)], right);
+        }
+    }
+
+    fn address() -> cf::Fields {
+        cf::Fields {
+            kind: "A".into(),
+            name: "web.example.com".into(),
+            content: "192.0.2.5".into(),
+            ttl: 300,
+            proxied: Some(false),
+            priority: None,
+        }
+    }
+
+    #[test]
+    fn proxy_review_includes_normalized_ttl() {
+        let before = address();
+        let after = cf::Fields {
+            proxied: Some(true),
+            ttl: 1,
+            ..before.clone()
+        };
+        let changed: Vec<_> = rows(&before, &after)
+            .into_iter()
+            .filter(|row| row.before != row.after)
+            .map(|row| (row.title, row.before, row.after))
+            .collect();
+        assert_eq!(
+            changed,
+            vec![
+                ("라우팅", "DNS 전용".to_owned(), "프록시".to_owned()),
+                ("TTL", "300초".to_owned(), "자동".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn shows_priority_added_and_removed_even_when_zero() {
+        let a = address();
+        let mx = cf::Fields {
+            kind: "MX".into(),
+            content: "mail.example.com".into(),
+            proxied: None,
+            priority: Some(0),
+            ..a.clone()
+        };
+        for (old, new, expected) in [(&a, &mx, ("해당 없음", "0")), (&mx, &a, ("0", "해당 없음"))]
+        {
+            let row = rows(old, new)
+                .into_iter()
+                .find(|r| r.title == "우선순위")
+                .unwrap();
+            assert_eq!((row.before.as_str(), row.after.as_str()), expected);
+        }
+        assert!(rows(&a, &a).iter().all(|r| r.title != "우선순위"));
+    }
+}
