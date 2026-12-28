@@ -84,7 +84,7 @@ struct Entry<'a> {
 }
 
 impl<'a> Entry<'a> {
-    fn select(all: &'a [Project], query: &str, filter: Scope) -> Vec<Self> {
+    fn select(zone: Zone, all: &'a [Project], query: &str, filter: Scope) -> Vec<Self> {
         let query = query.to_lowercase();
         let terms = query.split_whitespace().collect::<Vec<_>>();
         let mut rows = Vec::new();
@@ -108,7 +108,11 @@ impl<'a> Entry<'a> {
                 if !terms.is_empty() {
                     let words = format!(
                         "{}\n{}\n{}\n{}\n{}",
-                        p.name, e.time, e.version, e.action, e.status
+                        p.name,
+                        zone.display(&e.time),
+                        e.version,
+                        e.action,
+                        e.status
                     )
                     .to_lowercase();
                     if !terms.iter().all(|t| words.contains(t)) {
@@ -168,10 +172,10 @@ impl HistoryCursor {
         (matches.next().is_none() && i / PER_PAGE == self.page(rows.len())).then_some(i)
     }
 
-    fn search(&mut self, all: &[Project], text: &str, scope: Scope) {
+    fn search(&mut self, zone: Zone, all: &[Project], text: &str, scope: Scope) {
         *self = Self::default();
         if !text.trim().is_empty()
-            && let [hit] = Entry::select(all, text, scope).as_slice()
+            && let [hit] = Entry::select(zone, all, text, scope).as_slice()
         {
             self.selected = Some((hit.project.name.clone(), hit.event.id.clone()));
         }
@@ -221,6 +225,22 @@ pub(super) struct Timeline {
     previous: gpui::Point<gpui::Pixels>,
 }
 
+impl Timeline {
+    pub(super) fn update_time_search(
+        &mut self,
+        zone: Zone,
+        all: &[Project],
+        cx: &gpui::App,
+    ) -> bool {
+        let query = &self.search.read(cx).text;
+        if query.trim().is_empty() {
+            return false;
+        }
+        self.cursor.search(zone, all, query, self.scope);
+        true
+    }
+}
+
 impl Dashboard {
     pub(super) fn toggle_history(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let p = &mut self.projects;
@@ -235,6 +255,7 @@ impl Dashboard {
                     && history.search == field
                 {
                     history.cursor.search(
+                        this.projects.zone,
                         this.projects.list.as_deref().unwrap_or_default(),
                         &field.read(cx).text,
                         history.scope,
@@ -287,7 +308,7 @@ impl Dashboard {
                     && (field.focus.is_focused(w) || self.focus.is_focused(w)) =>
             {
                 let Some(all) = &p.list else { return false };
-                let rows = Entry::select(all, &field.text, history.scope);
+                let rows = Entry::select(p.zone, all, &field.text, history.scope);
                 if key.key != "enter" {
                     history.cursor.step(&rows, key.key == "up");
                     if history
@@ -346,7 +367,11 @@ impl Dashboard {
             )
             .flex_shrink_0()
         };
-        let details = format!("{}  ·  {}", last.time, last.version);
+        let details = format!(
+            "{}  ·  {}",
+            self.projects.zone.display(&last.time),
+            last.version
+        );
         Some(
             row()
                 .gap(px(8.))
@@ -411,7 +436,11 @@ impl Dashboard {
         let Some(previous) = failure.previous_success else {
             return summary.child(label("조회 범위에 이전 성공 기록 없음", 12., MUTED).truncate());
         };
-        let text = format!("직전 성공  ·  {}  ·  {}", previous.time, previous.version);
+        let text = format!(
+            "직전 성공  ·  {}  ·  {}",
+            self.projects.zone.display(&previous.time),
+            previous.version
+        );
         let detail = format!("{}  ·  {}", previous.action, text);
         summary
             .child(
@@ -443,7 +472,7 @@ impl Dashboard {
         cx: &Context<Self>,
     ) -> Div {
         let text = &history.search.read(cx).text;
-        let rows = Entry::select(all, text, history.scope);
+        let rows = Entry::select(self.projects.zone, all, text, history.scope);
         let pages = rows.len().div_ceil(PER_PAGE);
         let page = history.cursor.page(rows.len());
         let selected = history.cursor.position(&rows);
@@ -465,6 +494,7 @@ impl Dashboard {
                         if let Some(h) = &mut this.projects.timeline {
                             h.scope = scope;
                             h.cursor.search(
+                                this.projects.zone,
                                 this.projects.list.as_deref().unwrap_or_default(),
                                 &h.search.read(cx).text,
                                 scope,
@@ -650,7 +680,7 @@ impl Dashboard {
                                         label(format!("{}  ·  {}", e.action, e.status), 12., color)
                                             .font_weight(FontWeight::MEDIUM),
                                     )
-                                    .child(label(e.time.clone(), 11., MUTED)),
+                                    .child(label(self.projects.zone.display(&e.time), 11., MUTED)),
                             )
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.projects.select_row(name.clone());

@@ -500,22 +500,29 @@ pub(super) fn publish(
     summary
 }
 
-fn version(project: &Project, release: &str) -> String {
+fn version(project: &Project, release: &str, zone: Zone) -> String {
     project
         .history
         .iter()
         .find(|e| e.id == release && e.release == release && e.status == "성공")
         .map_or_else(
             || release.to_string(),
-            |e| format!("{}  ·  {}  ·  {}", e.version, e.time, release),
+            |e| {
+                format!(
+                    "{}  ·  {}  ·  {}",
+                    e.version,
+                    zone.display(&e.time),
+                    release
+                )
+            },
         )
 }
 
-pub(super) fn rollback(project: &Project, target: &str) -> Div {
+pub(super) fn rollback(project: &Project, target: &str, zone: Zone) -> Div {
     let current = project
         .config
         .as_ref()
-        .map(|s| version(project, &s.release));
+        .map(|s| version(project, &s.release, zone));
     col()
         .gap(px(6.))
         .when_some(current, |v, now| {
@@ -524,7 +531,7 @@ pub(super) fn rollback(project: &Project, target: &str) -> Div {
         .child(field_row(
             "복원할 버전",
             None,
-            &version(project, target),
+            &version(project, target, zone),
             true,
         ))
 }

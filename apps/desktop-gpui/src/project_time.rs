@@ -1,0 +1,82 @@
+//! SSH 배포 기록은 서버 원문으로 보존하고, 화면과 검색에만 같은 시간대를 적용한다.
+use super::*;
+use crate::dashboard::console::ToolLabel;
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Zone {
+    #[default]
+    Utc,
+    Kst,
+}
+
+impl Zone {
+    pub(super) fn display(self, raw: &str) -> String {
+        if self == Self::Kst
+            && let Some(local) = korean_minute(raw)
+        {
+            return local;
+        }
+        raw.to_owned()
+    }
+}
+
+fn korean_minute(raw: &str) -> Option<String> {
+    let (date, minute) = raw.strip_suffix(" UTC")?.split_once(' ')?;
+    if date.len() != 10 || minute.len() != 5 {
+        return None;
+    }
+    let utc = OffsetDateTime::parse(&format!("{date}T{minute}:00Z"), &Rfc3339).ok()?;
+    let kst = utc.checked_to_offset(UtcOffset::from_hms(9, 0, 0).ok()?)?;
+    Some(format!(
+        "{:04}-{:02}-{:02} {:02}:{:02} KST",
+        kst.year(),
+        u8::from(kst.month()),
+        kst.day(),
+        kst.hour(),
+        kst.minute()
+    ))
+}
+
+impl Dashboard {
+    pub(super) fn project_time_controls(&self, cx: &Context<Self>) -> Div {
+        row()
+            .gap(px(2.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .p(px(2.))
+            .flex_shrink_0()
+            .children(
+                [
+                    (Zone::Utc, "UTC", "서버 시간으로 보기"),
+                    (Zone::Kst, "KST", "한국 시간으로 보기"),
+                ]
+                .map(|(zone, title, hint)| {
+                    button(title, title, self.projects.zone == zone)
+                        .h(px(25.))
+                        .px(px(7.))
+                        .role(gpui::Role::Button)
+                        .aria_label(hint)
+                        .tooltip(move |_, cx| cx.new(|_| ToolLabel(hint.into())).into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let p = &mut this.projects;
+                            if p.zone == zone {
+                                return;
+                            }
+                            p.zone = zone;
+                            if let Some(timeline) = &mut p.timeline
+                                && timeline.update_time_search(
+                                    zone,
+                                    p.list.as_deref().unwrap_or_default(),
+                                    cx,
+                                )
+                            {
+                                p.scroll.set_offset(Default::default());
+                            }
+                            cx.notify();
+                        }))
+                }),
+            )
+    }
+}
