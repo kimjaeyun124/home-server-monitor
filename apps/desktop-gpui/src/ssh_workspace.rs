@@ -5,6 +5,8 @@ use super::ssh_pane::Pane;
 use super::*;
 use crate::ssh::{self, Container, Target};
 use gpui::{EventEmitter, ScrollHandle};
+#[path = "ssh_log_focus.rs"]
+mod log_focus;
 #[path = "ssh_log_layout.rs"]
 mod log_layout;
 #[path = "log_tree.rs"]
@@ -112,6 +114,7 @@ pub(super) struct Workspace {
     logs: [Option<Entity<Pane>>; 2],
     collapsed: bool,
     log_layout: LogLayout,
+    expanded: bool,
     tree: log_tree::Tree,
     docker: DockerList,
 }
@@ -223,6 +226,7 @@ impl Dashboard {
                 logs: [None, None],
                 collapsed: false,
                 log_layout: LogLayout::default(),
+                expanded: false,
                 tree: log_tree::Tree::new(cx),
                 docker: DockerList::new(cx),
             };
@@ -319,6 +323,7 @@ impl Workspace {
     }
     fn select(&mut self, tab: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
         self.log_layout.cancel();
+        self.expanded = false;
         self.dismiss_exit();
         self.tree.incoming = None;
         self.tree.picking = None;
@@ -436,6 +441,7 @@ impl Workspace {
             return;
         };
         self.log_layout.cancel();
+        self.expanded = false;
         self.exit_review = Some(ExitReview {
             return_to: w
                 .focused(cx)
@@ -569,6 +575,16 @@ impl Workspace {
             self.select(Some(self.active.map_or(0, |i| (i + step) % n)), w, cx);
         } else if m.platform && !m.alt && !m.control {
             match k.key.as_str() {
+                "enter" if !m.shift && !e.is_held => {
+                    let Some(slot) = self
+                        .logs
+                        .iter()
+                        .position(|p| p.as_ref().is_some_and(|p| p.read(cx).focus.is_focused(w)))
+                    else {
+                        return;
+                    };
+                    self.expand_log(slot, w, cx);
+                }
                 "f" if showing_docker && !m.shift => {
                     w.focus(&self.docker.search.read(cx).focus.clone(), cx)
                 }
@@ -999,7 +1015,7 @@ impl Workspace {
                     .border_color(rgb(colors.rule))
                     .child(icon("M3 5h18M3 12h14M3 19h10", colors.muted, 15.).flex_shrink_0())
                     .child(
-                        label(format!("로그  {count}"), 12., colors.text)
+                        label(format!("로그  {count}개"), 12., colors.text)
                             .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(
@@ -1051,7 +1067,7 @@ impl Workspace {
                 unreachable!()
             };
             let c = c.clone();
-            let title = format!("{}  ·  {}", c.name, &c.identifier()[..8]);
+            let title = format!("{}  ·  {}", c.name, &c.identifier()[..12]);
             let detail: SharedString = title.clone().into();
             let selected = c.clone();
             let retry = c.clone();
@@ -1072,7 +1088,7 @@ impl Workspace {
                                 .min_w_0()
                                 .flex_1()
                                 .gap(px(5.))
-                                .h(px(28.))
+                                .h(px(35.))
                                 .rounded(px(5.))
                                 .px(px(4.))
                                 .cursor_pointer()
@@ -1083,18 +1099,34 @@ impl Workspace {
                                         .flex_shrink_0(),
                                 )
                                 .child(
-                                    label(
-                                        title,
-                                        12.,
-                                        if self.tree.open && self.tree.slot == slot {
-                                            colors.accent
-                                        } else {
-                                            colors.text
-                                        },
-                                    )
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .truncate()
-                                    .min_w_0(),
+                                    col()
+                                        .min_w_0()
+                                        .child(
+                                            label(
+                                                c.name.clone(),
+                                                12.,
+                                                if self.tree.open && self.tree.slot == slot {
+                                                    colors.accent
+                                                } else {
+                                                    colors.text
+                                                },
+                                            )
+                                            .line_height(px(16.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .truncate()
+                                            .text_ellipsis_middle()
+                                            .min_w_0(),
+                                        )
+                                        .child(
+                                            label(
+                                                c.identifier()[..12].to_string(),
+                                                10.,
+                                                colors.muted,
+                                            )
+                                            .line_height(px(13.))
+                                            .truncate()
+                                            .min_w_0(),
+                                        ),
                                 )
                                 .when(!self.tree.open, |r| {
                                     r.child(icon("m6 9 6 6 6-6", colors.muted, 13.).flex_shrink_0())
@@ -1152,6 +1184,9 @@ impl Workspace {
                                 ),
                             )
                         })
+                        .when(self.tree.incoming.is_none(), |r| {
+                            r.child(self.expand_button(slot, colors, cx))
+                        })
                         .child(
                             action(colors, ("log-end", slot), "×", false)
                                 .aria_label(format!("{} 로그 닫기", c.name))
@@ -1176,6 +1211,11 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = terminal_theme::colors(w, cx);
+        if self.expanded
+            && let Some(pane) = &self.logs[self.tree.slot]
+        {
+            return self.expanded_log(pane, colors, cx);
+        }
         let logs = self.logs.iter().any(Option::is_some);
         let picking = self.tree.picking.is_some();
         let split = logs && !self.collapsed && !self.tree.open && !picking;
