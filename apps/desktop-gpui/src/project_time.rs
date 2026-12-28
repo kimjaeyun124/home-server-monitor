@@ -13,29 +13,31 @@ pub(super) enum Zone {
 impl Zone {
     pub(super) fn display(self, raw: &str) -> String {
         if self == Self::Kst
-            && let Some(local) = korean_minute(raw)
+            && let Some(kst) = self.minute(raw)
         {
-            return local;
+            return format!(
+                "{:04}-{:02}-{:02} {:02}:{:02} KST",
+                kst.year(),
+                u8::from(kst.month()),
+                kst.day(),
+                kst.hour(),
+                kst.minute()
+            );
         }
         raw.to_owned()
     }
-}
 
-fn korean_minute(raw: &str) -> Option<String> {
-    let (date, minute) = raw.strip_suffix(" UTC")?.split_once(' ')?;
-    if date.len() != 10 || minute.len() != 5 {
-        return None;
+    pub(super) fn minute(self, raw: &str) -> Option<OffsetDateTime> {
+        let (date, minute) = raw.strip_suffix(" UTC")?.split_once(' ')?;
+        if date.len() != 10 || minute.len() != 5 {
+            return None;
+        }
+        let utc = OffsetDateTime::parse(&format!("{date}T{minute}:00Z"), &Rfc3339).ok()?;
+        match self {
+            Self::Utc => Some(utc),
+            Self::Kst => utc.checked_to_offset(UtcOffset::from_hms(9, 0, 0).ok()?),
+        }
     }
-    let utc = OffsetDateTime::parse(&format!("{date}T{minute}:00Z"), &Rfc3339).ok()?;
-    let kst = utc.checked_to_offset(UtcOffset::from_hms(9, 0, 0).ok()?)?;
-    Some(format!(
-        "{:04}-{:02}-{:02} {:02}:{:02} KST",
-        kst.year(),
-        u8::from(kst.month()),
-        kst.day(),
-        kst.hour(),
-        kst.minute()
-    ))
 }
 
 impl Dashboard {
