@@ -186,11 +186,16 @@ impl Dashboard {
         };
         let view = matches!(job, Job::List | Job::Detail(_) | Job::Access);
         if view {
-            state.access = matches!(job, Job::Access);
+            let access = matches!(job, Job::Access);
             let selected = match &job {
                 Job::Detail(id) => Some(id.clone()),
                 _ => None,
             };
+            if access != state.access || selected != state.selected {
+                state.search = None;
+                self.cloud.scroll.set_offset(Default::default());
+            }
+            state.access = access;
             if selected != state.selected {
                 state.detail = None;
                 state.connector = None;

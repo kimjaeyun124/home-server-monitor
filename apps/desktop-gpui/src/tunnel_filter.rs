@@ -1,0 +1,243 @@
+//! 화면에 이미 표시하는 항목만 검색한다. 원래 배열의 순서와 항목 번호는 그대로 둔다.
+use super::*;
+
+pub(super) fn matches(query: &str, fields: &[&str]) -> bool {
+    query.is_empty() || {
+        let visible = fields.join(" ").to_lowercase();
+        query.split_whitespace().all(|word| visible.contains(word))
+    }
+}
+
+pub(super) fn management(t: &Tunnel) -> &'static str {
+    if t.remote() {
+        "원격 관리"
+    } else {
+        "로컬 관리"
+    }
+}
+
+pub(super) fn visible_origin(service: &str) -> &str {
+    if service.contains(['@', '?', '#']) {
+        "주소 숨김"
+    } else {
+        service
+    }
+}
+
+// 경로가 붙은 앱도 호스트를 기준으로 현재 도메인에 속하는지 먼저 확인한다.
+pub(super) fn access_row<'a>(zone: &str, app: &'a Value) -> Option<(&'a str, &'a str)> {
+    let host = app["domain"].as_str()?;
+    let primary = host.split('/').next()?;
+    if primary != zone && !primary.ends_with(&format!(".{zone}")) {
+        return None;
+    }
+    Some((host, app["name"].as_str().unwrap_or("")))
+}
+
+pub(super) fn count(shown: usize, total: usize) -> Div {
+    if shown < total {
+        label(format!("{total}개 중 {shown}개 일치"), 12., CPU)
+    } else {
+        label(format!("{shown}개"), 12., MUTED)
+    }
+}
+
+impl State {
+    pub(super) fn query(&self, cx: &Context<Dashboard>) -> String {
+        self.search
+            .as_ref()
+            .map(|input| input.read(cx).text.trim().to_lowercase())
+            .unwrap_or_default()
+    }
+
+    fn hint(&self) -> Option<&'static str> {
+        if self.failed {
+            None
+        } else if self.access {
+            Some("Access 앱 이름, 호스트")
+        } else if self.selected.is_none() {
+            Some("터널 이름, 상태, 원격·로컬")
+        } else {
+            self.detail.as_ref()?.config.as_ref()?;
+            Some("서비스 경로의 호스트, 경로, 주소 또는 포트")
+        }
+    }
+
+    pub(super) fn search_bar(&self, cx: &Context<Dashboard>) -> Div {
+        let mut bar = row().gap(px(8.)).when(!self.checked.is_empty(), |v| {
+            v.child(
+                label(
+                    format!(
+                        "마지막 조회 {}  ·  화면을 보는 동안 1분마다 갱신",
+                        self.checked
+                    ),
+                    12.,
+                    MUTED,
+                )
+                .min_w_0()
+                .flex_1()
+                .truncate(),
+            )
+        });
+        if self.hint().is_some() {
+            let open = self.search.is_some();
+            bar = bar.child(
+                button(
+                    "tunnel-find",
+                    if open {
+                        "검색 닫기"
+                    } else {
+                        "검색  ⌘F"
+                    },
+                    open,
+                )
+                .ml_auto()
+                .flex_shrink_0()
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if open {
+                        this.cloud.tunnels.search = None;
+                        w.focus(&this.focus, cx);
+                        cx.notify();
+                    } else {
+                        this.find_tunnel(w, cx);
+                    }
+                })),
+            );
+        }
+        col().gap(px(6.)).child(bar).when_some(
+            self.search.as_ref().filter(|_| self.hint().is_some()),
+            |v, input| {
+                v.child(
+                    row()
+                        .gap(px(6.))
+                        .child(div().flex_1().min_w_0().child(input.clone()))
+                        .when(!input.read(cx).text.is_empty(), |r| {
+                            r.child(button("clear-tunnel-find", "지우기", false).on_click(
+                                cx.listener(|this, _, w, cx| this.reset_tunnel_search(w, cx)),
+                            ))
+                        }),
+                )
+            },
+        )
+    }
+}
+
+impl Dashboard {
+    fn find_tunnel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let t = &mut self.cloud.tunnels;
+        let Some(hint) = t.hint() else { return };
+        let field = t.search.get_or_insert_with(|| {
+            let input = Input::new(cx, hint, "", false);
+            cx.observe(&input, |this, input, cx| {
+                if this.cloud.tunnels.search.as_ref() == Some(&input) {
+                    this.cloud.scroll.set_offset(Default::default());
+                    cx.notify();
+                }
+            })
+            .detach();
+            input
+        });
+        self.cloud.scroll.set_offset(Default::default());
+        w.focus(&field.read(cx).focus.clone(), cx);
+        cx.notify();
+    }
+
+    fn reset_tunnel_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = &self.cloud.tunnels.search {
+            input.update(cx, |s, cx| s.set(String::new(), cx));
+            w.focus(&input.read(cx).focus.clone(), cx);
+        }
+    }
+
+    pub(in crate::dashboard) fn tunnel_search_key(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let k = &e.keystroke;
+        let m = k.modifiers;
+        if m.alt || m.control || m.shift || self.cloud.tunnels.hint().is_none() {
+            return false;
+        }
+        if m.platform && k.key == "f" {
+            self.find_tunnel(w, cx);
+        } else if !m.platform
+            && k.key == "escape"
+            && let Some(input) = &self.cloud.tunnels.search
+            && input.read(cx).focus.is_focused(w)
+        {
+            if !e.is_held && !input.read(cx).composing() {
+                if input.read(cx).text.is_empty() {
+                    self.cloud.tunnels.search = None;
+                    w.focus(&self.focus, cx);
+                    cx.notify();
+                } else {
+                    self.reset_tunnel_search(w, cx);
+                }
+            }
+        } else {
+            return false;
+        }
+        cx.stop_propagation();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn multiple_terms_can_match_different_visible_fields() {
+        let tunnel = ["Studio-Stage", "일부 장애", "원격 관리"];
+        assert!(matches("studio   원격 장애", &tunnel));
+        assert!(!matches("stage 로컬", &tunnel));
+        assert!(matches(" ", &tunnel));
+        assert!(matches(
+            "files 8021 archive",
+            &["files.example.com/ARCHIVE", "http://192.0.2.3:8021"]
+        ));
+    }
+
+    #[test]
+    fn hidden_services_are_not_searchable_even_by_the_host_or_port() {
+        for raw in [
+            "http://user@hidden.test:9123",
+            "http://hidden.test:9123/?value=private",
+            "http://hidden.test:9123#opaque",
+        ] {
+            let visible = visible_origin(raw);
+            assert_eq!(visible, "주소 숨김");
+            assert!(!matches("hidden", &[visible]));
+            assert!(!matches("9123", &[visible]));
+        }
+    }
+
+    #[test]
+    fn access_uses_the_domain_boundary_before_showing_or_counting_results() {
+        for host in [
+            "example.com",
+            "shop.example.com",
+            "*.example.com",
+            "example.com/path",
+        ] {
+            let app =
+                json!({"domain":host,"name":"영업","policy":{"email":"internal@example.com"}});
+            let (address, name) = access_row("example.com", &app).unwrap();
+            assert_eq!(address, host);
+            assert!(matches("영업", &[address, name]));
+            assert!(!matches("internal", &[address, name]));
+        }
+        for host in [
+            "notexample.com",
+            "example.com.invalid",
+            "other.test/example.com",
+            "",
+        ] {
+            assert!(access_row("example.com", &json!({"domain":host})).is_none());
+        }
+        assert!(access_row("example.com", &json!({})).is_none());
+    }
+}
