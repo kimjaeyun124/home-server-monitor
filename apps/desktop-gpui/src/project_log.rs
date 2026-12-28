@@ -95,10 +95,19 @@ impl Line {
     }
 
     fn select(lines: &[Self], scope: Option<Marker>, query: &str) -> Vec<usize> {
+        Self::select_range(lines, 0..lines.len(), scope, query)
+    }
+
+    fn select_range(
+        lines: &[Self],
+        range: std::ops::Range<usize>,
+        scope: Option<Marker>,
+        query: &str,
+    ) -> Vec<usize> {
         let query = query.trim().to_lowercase();
-        lines
-            .iter()
-            .enumerate()
+        // 문맥 이동을 위해 선택한 단계 안에서도 원래 줄 번호를 유지한다.
+        range
+            .map(|i| (i, &lines[i]))
             .filter(|(_, line)| scope.is_none_or(|kind| line.kind == kind))
             .filter(|(_, line)| query.is_empty() || line.text.to_lowercase().contains(&query))
             .map(|(i, _)| i)
@@ -106,11 +115,38 @@ impl Line {
     }
 }
 
+// 한 단계는 해당 제목부터 다음 제목 직전까지다. 잘린 첫 부분을 다음 단계에 포함하지 않는다.
+fn stage_range(lines: &[Line], start: usize) -> Option<std::ops::Range<usize>> {
+    if lines.get(start)?.kind != Marker::Step {
+        return None;
+    }
+    let len = lines[start + 1..]
+        .iter()
+        .take_while(|l| l.kind != Marker::Step)
+        .count();
+    Some(start..start + 1 + len)
+}
+
+fn stage_numbers(range: &std::ops::Range<usize>) -> String {
+    if range.len() == 1 {
+        format!("{}번째 줄", range.end)
+    } else {
+        format!("{}–{}줄", range.start + 1, range.end)
+    }
+}
+
+struct StageView {
+    range: std::ops::Range<usize>,
+    previous_search: Entity<Input>,
+    previous_offset: ListOffset,
+}
+
 pub(super) struct Viewer {
     history: Option<HistoryLink>,
     search: Entity<Input>,
     lines: Vec<Line>,
     scope: Option<Marker>,
+    stage: Option<StageView>,
     results: Vec<usize>,
     context: Option<(usize, ListOffset)>,
     list: ListState,
@@ -122,7 +158,22 @@ impl Viewer {
         history: Option<HistoryLink>,
         cx: &mut Context<Dashboard>,
     ) -> Self {
-        let search = Input::new(cx, "로그 검색", "", false);
+        let search = Self::search_field("로그 검색", cx);
+        let lines = Line::read(text);
+        Self {
+            history,
+            search,
+            results: (0..lines.len()).collect(),
+            list: ListState::new(lines.len(), ListAlignment::Top, px(80.)),
+            lines,
+            scope: None,
+            stage: None,
+            context: None,
+        }
+    }
+
+    fn search_field(hint: &'static str, cx: &mut Context<Dashboard>) -> Entity<Input> {
+        let search = Input::new(cx, hint, "", false);
         cx.observe(&search, |this, input, cx| {
             if let Some(v) = &mut this.projects.log
                 && input == v.search
@@ -132,21 +183,55 @@ impl Viewer {
             }
         })
         .detach();
-        let lines = Line::read(text);
-        Self {
-            history,
-            search,
-            results: (0..lines.len()).collect(),
-            list: ListState::new(lines.len(), ListAlignment::Top, px(80.)),
-            lines,
-            scope: None,
-            context: None,
+        search
+    }
+
+    fn range(&self) -> std::ops::Range<usize> {
+        self.stage
+            .as_ref()
+            .map_or(0..self.lines.len(), |s| s.range.clone())
+    }
+
+    fn enter_stage(&mut self, start: usize, cx: &mut Context<Dashboard>) {
+        if self.scope != Some(Marker::Step)
+            || self.stage.is_some()
+            || self.search.read(cx).composing()
+        {
+            return;
         }
+        let Some(range) = stage_range(&self.lines, start) else {
+            return;
+        };
+        self.stage = Some(StageView {
+            range,
+            previous_search: std::mem::replace(
+                &mut self.search,
+                Self::search_field("이 단계에서 검색", cx),
+            ),
+            previous_offset: self.list.logical_scroll_top(),
+        });
+        self.scope = None;
+        self.apply("");
+    }
+
+    fn leave_stage(&mut self, cx: &mut Context<Dashboard>) {
+        let Some(stage) = self.stage.take() else {
+            return;
+        };
+        self.search = stage.previous_search;
+        self.scope = Some(Marker::Step);
+        let query = self.search.read(cx).text.clone();
+        self.apply(&query);
+        self.list.scroll_to(stage.previous_offset);
     }
 
     fn apply(&mut self, query: &str) {
         self.context = None;
-        self.results = Line::select(&self.lines, self.scope, query);
+        self.results = if let Some(stage) = &self.stage {
+            Line::select_range(&self.lines, stage.range.clone(), self.scope, query)
+        } else {
+            Line::select(&self.lines, self.scope, query)
+        };
         self.list.reset(self.results.len());
     }
 
@@ -203,6 +288,12 @@ impl Viewer {
         let Some(line) = self.lines.get(number) else {
             return div();
         };
+        if self.context.is_none()
+            && self.scope == Some(Marker::Step)
+            && let Some(range) = stage_range(&self.lines, number)
+        {
+            return self.stage_row(range, cx);
+        }
         let (color, bg) = match line.kind {
             Marker::Text => (INK, 0xf8f9fc),
             Marker::Warning => (0x835411, 0xfff8e8),
@@ -251,6 +342,76 @@ impl Viewer {
         })
     }
 
+    fn stage_row(&self, range: std::ops::Range<usize>, cx: &Context<Dashboard>) -> Div {
+        let index = range.start;
+        let lines = &self.lines[range.clone()];
+        let count = |kind| lines.iter().filter(|l| l.kind == kind).count();
+        let errors = count(Marker::Error);
+        let warnings = count(Marker::Warning);
+        let caption = self.lines[index]
+            .text
+            .trim_start()
+            .trim_start_matches("› ")
+            .to_owned();
+        let numbers = stage_numbers(&range);
+        div().w_full().pb(px(4.)).child(
+            row()
+                .id(("build-stage", index))
+                .px(px(12.))
+                .py(px(8.))
+                .gap(px(9.))
+                .rounded(px(7.))
+                .bg(rgb(0xffffff))
+                .hover(|r| r.bg(rgb(BLUE_BG)))
+                .cursor_pointer()
+                .role(gpui::Role::Button)
+                .aria_label(format!(
+                    "{caption} 단계 열기, {numbers}, 오류 후보 {errors}, 경고 {warnings}"
+                ))
+                .child(
+                    dot(if errors > 0 {
+                        0xac382e
+                    } else if warnings > 0 {
+                        ORANGE
+                    } else {
+                        MUTED
+                    })
+                    .flex_shrink_0(),
+                )
+                .child(
+                    col()
+                        .gap(px(3.))
+                        .flex_1()
+                        .min_w_0()
+                        .child(bold(caption, 13.).truncate())
+                        .child(
+                            row()
+                                .gap(px(12.))
+                                .flex_wrap()
+                                .child(label(numbers, 11., MUTED))
+                                .child(label(
+                                    format!("오류 후보 {errors}"),
+                                    11.,
+                                    if errors > 0 { 0xac382e } else { MUTED },
+                                ))
+                                .child(label(
+                                    format!("경고 {warnings}"),
+                                    11.,
+                                    if warnings > 0 { 0x835411 } else { MUTED },
+                                )),
+                        ),
+                )
+                .child(label("단계 보기  ›", 12., CPU).flex_shrink_0())
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if let Some(viewer) = &mut this.projects.log {
+                        viewer.enter_stage(index, cx);
+                        w.focus(&this.focus, cx);
+                        cx.notify();
+                    }
+                })),
+        )
+    }
+
     fn filters(&self, cx: &Context<Dashboard>) -> Div {
         let mut bar = row().gap(px(4.)).flex_wrap();
         for (i, (scope, title)) in [
@@ -262,8 +423,10 @@ impl Viewer {
         .into_iter()
         .enumerate()
         {
-            let count = self
-                .lines
+            if self.stage.is_some() && scope == Some(Marker::Step) {
+                continue;
+            }
+            let count = self.lines[self.range()]
                 .iter()
                 .filter(|l| scope.is_none_or(|s| s == l.kind))
                 .count();
@@ -278,6 +441,14 @@ impl Viewer {
                         }
                     })),
             );
+        }
+        if self.scope == Some(Marker::Step) {
+            if !self.search.read(cx).text.trim().is_empty() {
+                bar = bar.child(
+                    label(format!("검색 결과 {}개", self.results.len()), 12., MUTED).ml_auto(),
+                );
+            }
+            return bar;
         }
         if self.results.len() != self.lines.len() {
             bar = bar.child(label(format!("결과 {}줄", self.results.len()), 12., MUTED).ml_auto());
@@ -325,6 +496,33 @@ impl Viewer {
         let mut panel = card().p(px(15.)).gap(px(10.)).child(header);
         if self.lines.is_empty() {
             return panel.child(label("이 작업에 표시할 로그가 없습니다.", 13., MUTED));
+        }
+        if self.context.is_none()
+            && let Some(stage) = &self.stage
+        {
+            let start = stage.range.start;
+            panel = panel.child(
+                row()
+                    .gap(px(10.))
+                    .child(
+                        button("return-to-stages", "‹ 작업 단계", true)
+                            .flex_shrink_0()
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                if let Some(v) = &mut this.projects.log {
+                                    v.leave_stage(cx);
+                                    w.focus(&this.focus, cx);
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        bold(self.lines[start].text.clone(), 13.)
+                            .min_w_0()
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .child(label(stage_numbers(&stage.range), 12., MUTED).flex_shrink_0()),
+            );
         }
         if let Some((n, _)) = self.context {
             panel = panel.child(
@@ -411,7 +609,13 @@ impl Viewer {
         if self.results.is_empty() {
             return panel.child(
                 label(
-                    "일치하는 줄이 없습니다. 검색어나 필터를 변경하세요.",
+                    if self.scope == Some(Marker::Step)
+                        && self.search.read(cx).text.trim().is_empty()
+                    {
+                        "이 로그에는 단계 표시가 없습니다. 전체 또는 오류 후보를 확인하세요."
+                    } else {
+                        "일치하는 줄이 없습니다. 검색어나 필터를 변경하세요."
+                    },
                     13.,
                     MUTED,
                 )
@@ -427,6 +631,8 @@ impl Viewer {
         .max(px(150.))
             + if self.context.is_some() {
                 px(42.)
+            } else if self.stage.is_some() {
+                -px(40.)
             } else {
                 px(0.)
             };
@@ -497,6 +703,14 @@ impl Dashboard {
                 }
                 if v.context.is_some() {
                     v.step(!k.modifiers.shift);
+                } else if v.scope == Some(Marker::Step) && !v.results.is_empty() {
+                    let index = if k.modifiers.shift {
+                        v.results.len() - 1
+                    } else {
+                        0
+                    };
+                    v.enter_stage(v.results[index], cx);
+                    w.focus(&self.focus, cx);
                 } else if v.results.len() < v.lines.len() && !v.results.is_empty() {
                     v.reveal(if k.modifiers.shift {
                         v.results[v.results.len() - 1]
@@ -517,6 +731,9 @@ impl Dashboard {
                     v.back();
                 } else if !field.text.is_empty() || v.scope.is_some() {
                     self.clear_log_query(cx);
+                } else if v.stage.is_some() {
+                    v.leave_stage(cx);
+                    w.focus(&self.focus, cx);
                 } else {
                     self.close_project_log(w, cx);
                 }
@@ -573,6 +790,42 @@ mod tests {
         assert_eq!(lines[2].text.as_ref(), "[보호된 로그]");
         assert_eq!(lines[4].text.as_ref(), "[api] ERROR db");
         assert!(Line::select(&lines, Some(Marker::Warning), "web").is_empty());
+    }
+
+    #[test]
+    fn step_identity_is_the_source_line_even_when_two_titles_match() {
+        let lines = Line::read(
+            "초기 ERROR\n› 빌드\nERROR api\n› 빌드\nwarning api\n[보호된 로그]\nERROR db\n",
+        );
+        assert_eq!(stage_range(&lines, 0), None);
+        assert_eq!(stage_range(&lines, 1), Some(1..3));
+        assert_eq!(stage_range(&lines, 2), None);
+        let second = stage_range(&lines, 3).unwrap();
+        assert_eq!(stage_numbers(&second), "4–7줄");
+        assert_eq!(
+            Line::select_range(&lines, second.clone(), Some(Marker::Error), ""),
+            [6]
+        );
+        assert!(Line::select_range(&lines, second.clone(), Some(Marker::Error), "api").is_empty());
+        assert_eq!(
+            Line::select_range(&lines, second.clone(), Some(Marker::Warning), "API"),
+            [4]
+        );
+        assert_eq!(Line::select_range(&lines, second, None, "보호된"), [5]);
+        assert_eq!(Line::select(&lines, Some(Marker::Error), ""), [0, 2, 6]);
+    }
+
+    #[test]
+    fn adjacent_and_final_stage_titles_do_not_claim_neighboring_lines() {
+        let lines = Line::read("› 내려받기\r\n  › 설치\r\n› 복구\r\n");
+        for n in 0..3 {
+            let region = stage_range(&lines, n).unwrap();
+            assert_eq!(region, n..n + 1);
+            assert_eq!(stage_numbers(&region), format!("{}번째 줄", n + 1));
+        }
+        assert_eq!(stage_range(&lines, 3), None);
+        assert_eq!(stage_range(&[], 0), None);
+        assert_eq!(stage_range(&Line::read("build › setup\n"), 0), None);
     }
 
     #[test]
