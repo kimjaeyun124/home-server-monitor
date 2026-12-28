@@ -422,4 +422,57 @@ mod tests {
         assert_eq!(percent(1, u64::MAX), "<0.1%");
         assert_eq!(percent(0, u64::MAX), "0.0%");
     }
+
+    #[test]
+    fn target_reserves_whole_bytes_and_cannot_borrow_a_byte_from_another_store() {
+        let current = volume(101, 80);
+        assert_eq!(
+            target_balance(&current, 4, 85),
+            ("목표까지 1 B 여유".into(), GREEN)
+        );
+        assert_eq!(target_balance(&current, 5, 85), ("목표선 도달".into(), CPU));
+        assert_eq!(
+            target_balance(&current, 6, 85),
+            ("목표까지 1 B 감축 필요".into(), ORANGE)
+        );
+        assert_eq!(
+            target_balance(&volume(1, 0), 1, 90),
+            ("추가량만으로 목표보다 1 B 초과".into(), ORANGE)
+        );
+        assert_eq!(target_balance(&volume(101, 81), 5, 85).1, ORANGE);
+    }
+
+    #[test]
+    fn margin_and_excess_round_in_opposite_directions() {
+        assert_eq!(target_amount(GIB + 1, false), "1.00 GiB");
+        assert_eq!(target_amount(GIB + 1, true), "1.01 GiB");
+        let space = volume(110 * GIB, 95 * GIB);
+        assert_eq!(
+            target_balance(&space, 0, 85).0,
+            "목표까지 1.50 GiB 감축 필요"
+        );
+        assert_eq!(
+            target_balance(&space, 10 * GIB, 80).0,
+            "목표까지 17.00 GiB 감축 필요"
+        );
+        assert_eq!(target_balance(&space, 0, 90).0, "목표까지 4.00 GiB 여유");
+    }
+
+    #[test]
+    fn both_overflowing_sums_and_nearly_full_stores_have_meaningful_estimates() {
+        let full = volume(u64::MAX, u64::MAX);
+        let allowed = (u128::from(full.total) * 90 / 100) as u64;
+        assert_eq!(
+            target_balance(&full, allowed, 90).0,
+            "목표까지 16777216.00 TiB 감축 필요"
+        );
+        assert_eq!(
+            target_balance(&full, allowed + 1, 90).0,
+            "추가량만으로 목표보다 1 B 초과"
+        );
+        assert_eq!(
+            target_balance(&volume(u64::MAX, allowed - 1), 0, 90).0,
+            "목표까지 1 B 여유"
+        );
+    }
 }
