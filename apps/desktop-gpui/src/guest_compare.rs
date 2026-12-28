@@ -6,6 +6,7 @@ const LIMIT: usize = 3;
 pub(super) struct Comparison {
     client: std::sync::Weak<Client>,
     guests: Vec<Guest>,
+    baseline: Option<Guest>,
     pub(super) viewing: bool,
 }
 
@@ -43,9 +44,22 @@ impl Comparison {
 
     pub(super) fn toggle(&mut self, guest: &Guest) {
         if let Some(index) = self.guests.iter().position(|g| same(g, guest)) {
+            if self.is_baseline(guest) {
+                self.baseline = None;
+            }
             self.guests.remove(index);
         } else if !self.full() {
             self.guests.push(guest.clone());
+        }
+    }
+
+    fn is_baseline(&self, guest: &Guest) -> bool {
+        self.baseline.as_ref().is_some_and(|g| same(g, guest))
+    }
+
+    fn choose_baseline(&mut self, guest: &Guest) {
+        if self.contains(guest) {
+            self.baseline = (!self.is_baseline(guest)).then(|| guest.clone());
         }
     }
 
@@ -102,6 +116,11 @@ impl Comparison {
             .iter()
             .map(|g| m.pve.items.iter().find(|item| same(g, &item.guest)))
             .collect::<Vec<_>>();
+        let baseline = items
+            .iter()
+            .copied()
+            .flatten()
+            .find(|i| self.is_baseline(&i.guest));
         let mut panel = card().p(px(16.)).gap(px(12.)).child(
             row()
                 .gap(px(8.))
@@ -135,6 +154,8 @@ impl Comparison {
             .child(label("대상", 12., MUTED).w(px(96.)));
         for (i, guest) in self.guests.iter().enumerate() {
             let tip = guest.label();
+            let chosen = self.is_baseline(guest);
+            let target = guest.clone();
             let (status, color) = match items[i] {
                 None => ("목록에 없음", ORANGE),
                 Some(item) if item.lock.is_some() => ("잠금", ORANGE),
@@ -159,12 +180,52 @@ impl Comparison {
                         row()
                             .gap(px(6.))
                             .child(dot(color))
-                            .child(label(status.to_owned(), 12., color).truncate()),
+                            .child(label(status.to_owned(), 12., color).truncate())
+                            .when(items[i].is_some() || chosen, |r| {
+                                r.child(
+                                    button(
+                                        ("compare-baseline", i),
+                                        if chosen {
+                                            "기준  ×"
+                                        } else {
+                                            "기준 선택"
+                                        },
+                                        chosen,
+                                    )
+                                    .h(px(25.))
+                                    .px(px(7.))
+                                    .flex_shrink_0()
+                                    .border_1()
+                                    .border_color(rgb(if chosen { CPU } else { LINE }))
+                                    .aria_label(format!(
+                                        "{} 비교 기준 {}",
+                                        tag(guest),
+                                        if chosen { "해제" } else { "선택" }
+                                    ))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if let Some(c) = &mut this.pve.compare
+                                                && c.viewing
+                                            {
+                                                c.choose_baseline(&target);
+                                                cx.notify();
+                                            }
+                                        },
+                                    )),
+                                )
+                            }),
                     )
                     .tooltip(move |_, cx| cx.new(|_| ToolLabel(tip.clone().into())).into()),
             );
         }
         panel = panel.child(names);
+        if self.baseline.is_some() && baseline.is_none() {
+            panel = panel.child(label(
+                "기준 게스트가 목록에 없습니다. 다른 기준을 선택하세요.",
+                12.,
+                ORANGE,
+            ));
+        }
         for (metric, title) in Metric::ALL {
             let mut line = row()
                 .gap(px(10.))
@@ -174,11 +235,24 @@ impl Comparison {
                 .child(label(title, 12., MUTED).w(px(96.)));
             for item in &items {
                 let value = item.and_then(|item| metric.value(item));
-                let mut cell = col()
-                    .min_w_0()
-                    .flex_1()
-                    .gap(px(6.))
-                    .child(bold(value.unwrap_or_else(|| "—".to_owned()), 13.).truncate());
+                let delta = baseline
+                    .zip(*item)
+                    .filter(|(base, current)| !same(&base.guest, &current.guest))
+                    .and_then(|(base, current)| metric.difference(current, base));
+                let mut cell = col().min_w_0().flex_1().gap(px(6.)).child(
+                    row()
+                        .gap(px(6.))
+                        .flex_wrap()
+                        .child(bold(value.unwrap_or_else(|| "—".to_owned()), 13.).truncate())
+                        .when_some(delta, |r, d| {
+                            r.child(
+                                label(d, 12., 0x485976)
+                                    .px(px(5.))
+                                    .rounded(px(5.))
+                                    .bg(rgb(0xf1f5fa)),
+                            )
+                        }),
+                );
                 if matches!(metric, Metric::Cpu | Metric::Ram) {
                     let ratio = item.and_then(|item| metric.ratio(item));
                     cell = cell.child(div().h(px(4.)).rounded_full().when_some(ratio, |r, v| {
@@ -187,13 +261,27 @@ impl Comparison {
                                 .h_full()
                                 .rounded_full()
                                 .w(relative(v.clamp(0., 1.) as f32))
-                                .bg(rgb(CPU)),
+                                .bg(rgb(if matches!(metric, Metric::Ram) {
+                                    MEMORY
+                                } else {
+                                    CPU
+                                })),
                         )
                     }));
                 }
                 line = line.child(cell);
             }
             panel = panel.child(line);
+        }
+        if let Some(base) = baseline {
+            panel = panel.child(label(
+                format!(
+                    "{} 기준  ·  사용률 차이의 단위는 %p입니다. 기준보다 크면 +, 작으면 −로 표시합니다.",
+                    tag(&base.guest)
+                ),
+                12.,
+                MUTED,
+            ));
         }
         panel.child(label(
             "네트워크는 누적 전송량입니다. 정지했거나 측정값이 없는 항목은 — 로 표시합니다.",
@@ -232,18 +320,65 @@ impl Metric {
     fn ratio(self, i: &Item) -> Option<f64> {
         match self {
             Self::Cpu => guest_list::cpu(i),
-            Self::Ram => Some(guest_list::ram(i)? as f64 / i.maxmem.filter(|n| *n > 0)? as f64),
+            Self::Ram => guest_list::ram_ratio(i),
             _ => None,
         }
     }
 
+    fn difference(self, current: &Item, base: &Item) -> Option<String> {
+        // 가동 시간이 다른 게스트의 누적 전송량 차이는 현재 부하를 나타내지 않는다.
+        let (a, b) = match self {
+            Self::Cpu | Self::Ram => {
+                let (a, b) = (self.ratio(current)?, self.ratio(base)?);
+                let gap = guest_list::displayed_percent(a) - guest_list::displayed_percent(b);
+                return Some(if a == b {
+                    "동일".into()
+                } else {
+                    let sign = if a > b { "+" } else { "−" };
+                    if gap == 0. {
+                        format!("{sign}0.1%p 미만")
+                    } else {
+                        format!("{sign}{:.1}%p", gap.abs())
+                    }
+                });
+            }
+            Self::Cores => (u64::from(current.maxcpu?), u64::from(base.maxcpu?)),
+            Self::Used => (guest_list::ram(current)?, guest_list::ram(base)?),
+            Self::Allocated => (current.maxmem?, base.maxmem?),
+            Self::Disk => (current.maxdisk?, base.maxdisk?),
+            Self::Rx | Self::Tx | Self::Uptime => return None,
+        };
+        if !matches!(self, Self::Used) && (a == 0 || b == 0) {
+            return None;
+        }
+        if a == b {
+            return Some("동일".into());
+        }
+        let sign = if a > b { "+" } else { "−" };
+        let d = a.abs_diff(b);
+        let value = match self {
+            Self::Cores => format!("{d}개"),
+            _ if d < 1024 => format!("{d} B"),
+            _ if d < 1 << 20 => format!("{:.1} KiB", d as f64 / 1024.),
+            _ => guest_size(d),
+        };
+        Some(format!("{sign}{value}"))
+    }
+
     fn value(self, i: &Item) -> Option<String> {
         match self {
-            Self::Cpu | Self::Ram => self.ratio(i).map(|r| format!("{:.1}%", r * 100.)),
+            Self::Cpu | Self::Ram => self.ratio(i).map(|r| {
+                let shown = guest_list::displayed_percent(r);
+                if r > 0. && shown == 0. {
+                    "<0.1%".into()
+                } else {
+                    format!("{shown:.1}%")
+                }
+            }),
             Self::Cores => i.maxcpu.filter(|n| *n > 0).map(|n| format!("{n}개")),
-            Self::Allocated => i.maxmem.filter(|n| *n > 0).map(memory),
+            Self::Allocated => i.maxmem.filter(|n| *n > 0).map(guest_size),
             Self::Disk => i.maxdisk.filter(|n| *n > 0).map(memory),
-            Self::Used => guest_list::ram(i).map(memory),
+            Self::Used => guest_list::ram(i).map(guest_size),
             _ if i.guest.status != "running" => None,
             Self::Rx | Self::Tx => {
                 let n = if matches!(self, Self::Rx) {
@@ -282,6 +417,7 @@ impl Dashboard {
                 this.pve.compare = Some(Comparison {
                     client: Arc::downgrade(client),
                     guests: vec![],
+                    baseline: None,
                     viewing: false,
                 });
             }
@@ -349,6 +485,7 @@ mod tests {
         let mut c = Comparison {
             client: std::sync::Weak::new(),
             guests: vec![],
+            baseline: None,
             viewing: false,
         };
         for id in [12, 3, 4, 1] {

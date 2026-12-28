@@ -306,32 +306,33 @@ fn metric(title: &'static str, ratio: Option<f64>, detail: String, color: u32) -
         .child(label(detail, 11., MUTED).truncate())
 }
 
-fn ram_caption(item: &Item) -> String {
-    fn size(bytes: u64) -> String {
-        if bytes > 0 && bytes < 1 << 20 {
-            return "<1 MiB".into();
-        }
-        if bytes < 1 << 30 {
-            return memory(bytes);
-        }
-        let gib = format!("{:.2}", bytes as f64 / (1u64 << 30) as f64);
-        format!("{} GiB", gib.trim_end_matches('0').trim_end_matches('.'))
+fn guest_size(bytes: u64) -> String {
+    if bytes > 0 && bytes < 1 << 20 {
+        return "<1 MiB".into();
     }
+    if bytes < 1 << 30 {
+        return memory(bytes);
+    }
+    let gib = format!("{:.2}", bytes as f64 / (1u64 << 30) as f64);
+    format!("{} GiB", gib.trim_end_matches('0').trim_end_matches('.'))
+}
+
+fn ram_caption(item: &Item) -> String {
     let usage = guest_list::ram(item);
     let limit = item.maxmem.filter(|v| *v > 0);
     match (usage, limit) {
         (Some(used), Some(max)) => {
-            let (amount, limit) = (size(used), size(max));
+            let (amount, limit) = (guest_size(used), guest_size(max));
             // 두 수치가 반올림으로 같아지면 작은 차이를 직접 보여 준다.
             if amount == limit && used != max {
                 let status = if used < max { "남음" } else { "초과" };
-                format!("{limit} · {} {status}", size(used.abs_diff(max)))
+                format!("{limit} · {} {status}", guest_size(used.abs_diff(max)))
             } else {
                 format!("{amount} / {limit}")
             }
         }
-        (None, Some(max)) => format!("할당 {}", size(max)),
-        (Some(used), None) => format!("{} 사용", size(used)),
+        (None, Some(max)) => format!("할당 {}", guest_size(max)),
+        (Some(used), None) => format!("{} 사용", guest_size(used)),
         (None, None) => "측정값 없음".into(),
     }
 }
