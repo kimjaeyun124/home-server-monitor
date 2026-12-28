@@ -1,20 +1,181 @@
 //! 선택한 VM·LXC의 상태와 할당량은 SSH 접속 여부와 무관하게 표시한다.
 use super::*;
 
-fn stat(path: &str, title: &str, value: String, hint: String) -> Div {
+fn quantity(bytes: u64) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} B"),
+        1024..1048576 => format!("{:.1} KiB", bytes as f64 / 1024.),
+        n if n < 1 << 40 => guest_size(n),
+        n if n < 1 << 50 => format!("{:.2} TiB", n as f64 / (1u64 << 40) as f64),
+        n if n < 1 << 60 => format!("{:.2} PiB", n as f64 / (1u64 << 50) as f64),
+        n => format!("{:.2} EiB", n as f64 / (1u64 << 60) as f64),
+    }
+}
+
+fn percentage(ratio: f64) -> String {
+    let shown = guest_list::displayed_percent(ratio);
+    if ratio > 0. && shown == 0. {
+        "<0.1%".into()
+    } else {
+        format!("{shown:.1}%")
+    }
+}
+
+fn headroom(used: u64, limit: u64) -> String {
+    if used == limit {
+        return "여유 없음".into();
+    }
+    let note = if used < limit { "남음" } else { "초과" };
+    format!("{} {note}", quantity(used.abs_diff(limit)))
+}
+
+fn stat(
+    path: &str,
+    title: &'static str,
+    value: String,
+    hint: String,
+    ratio: Option<f64>,
+    remaining: Option<String>,
+) -> Stateful<Div> {
+    let high = ratio.is_some_and(|n| guest_list::displayed_percent(n) >= 85.);
+    let color = if high { ORANGE } else { CPU };
+    let mut tip = format!("{title}  ·  {value}  ·  {hint}");
+    if let Some(n) = &remaining {
+        tip.push_str(&format!("  ·  할당량 기준 {n}"));
+    }
     card()
+        .id(title)
         .p(px(14.))
-        .gap(px(10.))
+        .gap(px(8.))
         .flex_1()
         .min_w_0()
-        .child(row().gap(px(6.)).child(icon(path, CPU, 16.)).child(label(
-            title.to_owned(),
-            13.,
-            MUTED,
-        )))
-        .child(bold(value, 20.).truncate())
+        .child(
+            row()
+                .gap(px(6.))
+                .child(icon(path, CPU, 16.))
+                .child(label(title, 13., MUTED)),
+        )
+        .child(
+            row()
+                .gap(px(5.))
+                .child(
+                    bold(value, 20.)
+                        .truncate()
+                        .min_w_0()
+                        .max_w_full()
+                        .flex_shrink_0(),
+                )
+                .when_some(remaining, |r, n| {
+                    r.child(
+                        label(n, 11., if high { ORANGE } else { MUTED })
+                            .ml_auto()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                }),
+        )
+        .child(div().h(px(5.)).rounded_full().when_some(ratio, |r, n| {
+            r.bg(rgb(LINE)).child(
+                div()
+                    .rounded_full()
+                    .h_full()
+                    .w(relative(n.clamp(0., 1.) as f32))
+                    .bg(rgb(color)),
+            )
+        }))
         .child(label(hint, 12., MUTED).truncate())
+        .tooltip(move |_, cx| cx.new(|_| ToolLabel(tip.clone().into())).into())
 }
+
+// QEMU는 게스트 내부의 실제 사용량이 없어도 disk가 0인 경우가 있다.
+fn disk_usage(item: &Item) -> Option<u64> {
+    item.disk
+        .filter(|_| item.guest.kind == "lxc" && item.guest.status == "running")
+}
+
+fn capacity(
+    path: &str,
+    title: &'static str,
+    used: Option<u64>,
+    limit: Option<u64>,
+) -> Stateful<Div> {
+    let limit = limit.filter(|n| *n > 0);
+    let (value, detail, ratio, remaining) = match (used, limit) {
+        (Some(used), Some(max)) => {
+            let ratio = used as f64 / max as f64;
+            (
+                percentage(ratio),
+                format!("{} / {}", quantity(used), quantity(max)),
+                Some(ratio),
+                Some(headroom(used, max)),
+            )
+        }
+        (Some(n), None) => (quantity(n), "사용량  ·  할당량 미확인".into(), None, None),
+        (None, Some(n)) => (quantity(n), "할당 용량".into(), None, None),
+        _ => ("—".into(), "측정값 없음".into(), None, None),
+    };
+    stat(path, title, value, detail, ratio, remaining)
+}
+
+fn resource_cards(item: &Item, narrow: bool) -> Div {
+    let cpu = guest_list::cpu(item);
+    let cores = item
+        .maxcpu
+        .filter(|n| *n > 0)
+        .map_or("할당량 미확인".into(), |n| format!("가상 CPU {n}개"));
+    let traffic = |n: Option<u64>| {
+        n.filter(|_| item.guest.status == "running")
+            .map_or("—".into(), quantity)
+    };
+    let pair = || {
+        row()
+            .items_stretch()
+            .gap(px(10.))
+            .min_w_0()
+            .when(!narrow, |r| r.flex_1())
+    };
+    (if narrow { col() } else { row().items_stretch() })
+        .gap(px(10.))
+        .child(
+            pair()
+                .child(stat(
+                    CHIP,
+                    "CPU",
+                    cpu.map_or("—".into(), percentage),
+                    cores,
+                    cpu,
+                    None,
+                ))
+                .child(capacity(
+                    MEMORY_ICON,
+                    "메모리",
+                    guest_list::ram(item),
+                    item.maxmem,
+                )),
+        )
+        .child(
+            pair()
+                .child(capacity(
+                    DRIVE,
+                    if item.guest.kind == "lxc" {
+                        "루트 디스크"
+                    } else {
+                        "디스크"
+                    },
+                    disk_usage(item),
+                    item.maxdisk,
+                ))
+                .child(stat(
+                    TRAFFIC,
+                    "누적 네트워크",
+                    format!("↓ {}", traffic(item.netin)),
+                    format!("↑ {}", traffic(item.netout)),
+                    None,
+                    None,
+                )),
+        )
+}
+
 fn amount(bytes: Option<u64>) -> String {
     bytes.map(memory).unwrap_or_else(|| "—".into())
 }
@@ -60,10 +221,7 @@ fn vm_address_line(value: String, size: f32, color: u32) -> Stateful<Div> {
 impl Dashboard {
     pub(super) fn guest_storage(&self, item: &Item) -> Div {
         let g = &item.guest;
-        // QEMU의 cluster/resources는 파일시스템을 측정하지 못할 때도 0을 반환한다.
-        let used = item
-            .disk
-            .filter(|_| g.kind == "lxc" && g.status == "running");
+        let used = disk_usage(item);
         let mut disk = card()
             .p(px(16.))
             .gap(px(14.))
@@ -103,7 +261,13 @@ impl Dashboard {
         disk
     }
 
-    pub(super) fn guest_overview(&self, m: &Monitor, item: &Item, cx: &Context<Self>) -> Div {
+    pub(super) fn guest_overview(
+        &self,
+        m: &Monitor,
+        item: &Item,
+        narrow: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let g = &item.guest;
         let running = g.status == "running";
         let state = match g.status.as_str() {
@@ -114,17 +278,6 @@ impl Dashboard {
         let uptime = item.uptime.filter(|_| running).map_or("—".into(), |s| {
             format!("{}일 {}시간 {}분", s / 86400, s / 3600 % 24, s / 60 % 60)
         });
-        let cpu = item
-            .cpu
-            .filter(|_| running)
-            .map_or("—".into(), |v| format!("{:.1}%", v * 100.));
-        let mem = item.mem.filter(|_| running);
-        let ram = mem
-            .zip(item.maxmem)
-            .filter(|(_, max)| *max > 0)
-            .map_or("—".into(), |(used, max)| {
-                format!("{:.1}%", used as f64 * 100. / max as f64)
-            });
         col()
             .gap(px(12.))
             .flex_shrink_0()
@@ -174,35 +327,7 @@ impl Dashboard {
                             .child(label(format!("가동 시간   {uptime}"), 12., MUTED).ml_auto()),
                     ),
             )
-            .child(
-                row()
-                    .gap(px(10.))
-                    .child(stat(
-                        CHIP,
-                        "CPU",
-                        cpu,
-                        item.maxcpu
-                            .map_or("—".into(), |n| format!("가상 CPU {n}개")),
-                    ))
-                    .child(stat(
-                        MEMORY_ICON,
-                        "메모리",
-                        ram,
-                        format!("{} / {}", amount(mem), amount(item.maxmem)),
-                    ))
-                    .child(stat(
-                        DRIVE,
-                        "디스크",
-                        amount(item.maxdisk),
-                        "할당 용량".into(),
-                    ))
-                    .child(stat(
-                        TRAFFIC,
-                        "네트워크",
-                        format!("↓ {}", amount(item.netin.filter(|_| running))),
-                        format!("↑ {}  ·  누적", amount(item.netout.filter(|_| running))),
-                    )),
-            )
+            .child(resource_cards(item, narrow))
             .child(self.pve_detail(m, item, cx))
             .child(self.recovery_card(m, item, cx))
     }
@@ -457,6 +582,49 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vm_disk_and_inactive_guests_never_report_root_usage() {
+        let mut item: Item = serde_json::from_value(serde_json::json!({
+            "vmid": 101, "node":"lab", "name":"web",
+            "type":"qemu", "status":"running", "disk":0, "maxdisk":1048576
+        }))
+        .unwrap();
+        assert_eq!(disk_usage(&item), None);
+        item.disk = Some(100);
+        assert_eq!(disk_usage(&item), None);
+        item.guest.kind = "lxc".into();
+        assert_eq!(disk_usage(&item), Some(100));
+        item.disk = Some(0);
+        assert_eq!(disk_usage(&item), Some(0));
+        item.guest.status = "stopped".into();
+        assert_eq!(disk_usage(&item), None);
+        item.guest.status = "running".into();
+        item.disk = None;
+        assert_eq!(disk_usage(&item), None);
+    }
+
+    #[test]
+    fn small_transfers_and_remaining_capacity_keep_their_significance() {
+        assert_eq!(quantity(0), "0 B");
+        assert_eq!(quantity(123), "123 B");
+        assert_eq!(quantity(1536), "1.5 KiB");
+        assert_eq!(quantity(1 << 20), "1 MiB");
+        assert_eq!(quantity(1 << 40), "1.00 TiB");
+        assert_eq!(quantity(u64::MAX), "16.00 EiB");
+        let max = 8 << 30;
+        assert_eq!(headroom(max - 5, max), "5 B 남음");
+        assert_eq!(headroom(max, max), "여유 없음");
+        assert_eq!(headroom(max + 2048, max), "2.0 KiB 초과");
+    }
+
+    #[test]
+    fn guest_meter_keeps_low_nonzero_and_excess_usage_visible() {
+        assert_eq!(percentage(0.), "0.0%");
+        assert_eq!(percentage(0.00001), "<0.1%");
+        assert_eq!(percentage(0.8496), "85.0%");
+        assert_eq!(percentage(1.02), "102.0%");
+    }
 
     #[test]
     fn preview_shows_only_the_address_of_an_applicable_vm() {
