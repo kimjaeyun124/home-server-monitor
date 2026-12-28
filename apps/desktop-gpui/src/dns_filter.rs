@@ -230,8 +230,10 @@ impl Dashboard {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.page == Page::Dns && self.cloud.tunnels.zone.is_some() {
+            return self.tunnel_search_key(e, w, cx);
+        }
         if self.page != Page::Dns
-            || self.cloud.tunnels.zone.is_some()
             || self.cloud.zones.is_none()
             || (self.cloud.zone.is_some() && self.cloud.records.is_none())
         {

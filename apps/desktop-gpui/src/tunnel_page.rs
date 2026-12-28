@@ -6,6 +6,8 @@ use crate::{
 };
 use serde_json::Value;
 use std::net::IpAddr;
+#[path = "tunnel_filter.rs"]
+mod finder;
 #[path = "tunnel_jobs.rs"]
 mod jobs;
 pub(super) use jobs::{Change, Job, Origin};
@@ -37,6 +39,7 @@ pub(super) struct State {
     list: Vec<Tunnel>,
     pub(super) detail: Option<Arc<Detail>>,
     checked: String,
+    search: Option<Entity<Input>>,
     pub(super) failed: bool,
     access: bool,
     apps: Vec<Value>,
@@ -101,17 +104,7 @@ impl Dashboard {
     pub(super) fn tunnel_content(&self, z: &Zone, m: &Monitor, cx: &Context<Self>) -> Div {
         let t = &self.cloud.tunnels;
         let write = self.tunnel_editable();
-        let mut panel = col().gap(px(12.)).flex_shrink_0();
-        if !t.checked.is_empty() {
-            panel = panel.child(label(
-                format!(
-                    "마지막 조회 {}  ·  화면을 보는 동안 1분마다 갱신",
-                    t.checked
-                ),
-                12.,
-                MUTED,
-            ));
-        }
+        let mut panel = col().gap(px(12.)).flex_shrink_0().child(t.search_bar(cx));
         if t.failed {
             return panel.child(card().p(px(16.)).child(label(
                 "설정을 다시 조회한 뒤 작업을 계속하세요.",
@@ -122,6 +115,7 @@ impl Dashboard {
         if t.access {
             return panel.child(self.access_card(z, cx));
         }
+        let query = t.query(cx);
         if t.selected.is_some() {
             let Some(d) = &t.detail else { return panel };
             let tunnel = &d.tunnel;
@@ -185,84 +179,105 @@ impl Dashboard {
                 .config
                 .as_ref()
                 .and_then(|v| v["config"]["ingress"].as_array());
-            let mut routes = card()
+            let mut total = 0;
+            let mut entries = Vec::new();
+            for (i, r) in rows.into_iter().flatten().enumerate() {
+                let Some(host) = r["hostname"].as_str() else {
+                    continue;
+                };
+                total += 1;
+                let service = r["service"].as_str().unwrap_or("");
+                let origin = finder::visible_origin(service);
+                let address = format!("{host}{}", r["path"].as_str().unwrap_or(""));
+                if !finder::matches(&query, &[&address, origin]) {
+                    continue;
+                }
+                let editable = write && editable(z, r);
+                entries.push(
+                    item()
+                        .child(
+                            col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(4.))
+                                .child(bold(address, 13.).truncate())
+                                .child(label(origin.to_owned(), 12., MUTED).truncate()),
+                        )
+                        .when(editable, |v| {
+                            v.child(self.act(
+                                ("route-edit", i),
+                                "편집",
+                                prompt(Prompt::Edit(host.into(), service.into())),
+                                cx,
+                            ))
+                            .child(self.act(
+                                ("route-repair", i),
+                                "DNS 복구",
+                                prompt(Prompt::Repair(host.into(), service.into())),
+                                cx,
+                            ))
+                            .child(self.act(
+                                ("route-del", i),
+                                "연결 해제",
+                                confirm(Change::Route(
+                                    Route {
+                                        host: host.into(),
+                                        service: service.into(),
+                                        mode: Mode::Remove,
+                                    },
+                                    Origin::Manual,
+                                )),
+                                cx,
+                            ))
+                        })
+                        .when(!editable, |v| v.child(label("조회만", 12., MUTED))),
+                );
+            }
+            let routes = card()
                 .p(px(16.))
                 .gap(px(11.))
-                .child(bold("서비스 경로", 15.));
-            if let Some(rows) = rows {
-                if rows.len() <= 1 {
-                    routes = routes.child(label(
-                        "호스트를 추가하면 연결된 서비스가 여기에 표시됩니다.",
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(bold("서비스 경로", 15.))
+                        .child(finder::count(entries.len(), total)),
+                )
+                .when(entries.is_empty(), |v| {
+                    v.child(label(
+                        if total == 0 {
+                            "표시할 호스트 경로가 없습니다."
+                        } else {
+                            "검색 조건에 맞는 서비스 경로가 없습니다."
+                        },
                         13.,
                         MUTED,
                     ))
-                }
-                for (i, r) in rows.iter().enumerate() {
-                    let Some(host) = r["hostname"].as_str() else {
-                        continue;
-                    };
-                    let service = r["service"].as_str().unwrap_or("");
-                    let editable = write && editable(z, r);
-                    let path = r["path"].as_str().unwrap_or("");
-                    let origin = if service.contains(['@', '?', '#']) {
-                        "주소 숨김"
-                    } else {
-                        service
-                    };
-                    routes = routes.child(
-                        item()
-                            .child(
-                                col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(4.))
-                                    .child(bold(format!("{host}{path}"), 13.).truncate())
-                                    .child(label(origin.to_owned(), 12., MUTED).truncate()),
-                            )
-                            .when(editable, |v| {
-                                v.child(self.act(
-                                    ("route-edit", i),
-                                    "편집",
-                                    prompt(Prompt::Edit(host.into(), service.into())),
-                                    cx,
-                                ))
-                                .child(self.act(
-                                    ("route-repair", i),
-                                    "DNS 복구",
-                                    prompt(Prompt::Repair(host.into(), service.into())),
-                                    cx,
-                                ))
-                                .child(self.act(
-                                    ("route-del", i),
-                                    "연결 해제",
-                                    confirm(Change::Route(
-                                        Route {
-                                            host: host.into(),
-                                            service: service.into(),
-                                            mode: Mode::Remove,
-                                        },
-                                        Origin::Manual,
-                                    )),
-                                    cx,
-                                ))
-                            })
-                            .when(!editable, |v| v.child(label("조회만", 12., MUTED))),
-                    );
-                }
-            }
+                })
+                .children(entries);
             return panel.child(routes);
         }
+        let list = t
+            .list
+            .iter()
+            .enumerate()
+            .filter(|(_, tunnel)| {
+                finder::matches(
+                    &query,
+                    &[&tunnel.name, tunnel.state(), finder::management(tunnel)],
+                )
+            })
+            .collect::<Vec<_>>();
         panel.child(card().p(px(16.)).gap(px(12.))
             .child(row().gap(px(8.)).child(bold("Cloudflare Tunnel",16.))
-                .child(label(format!("{}개",t.list.len()),12.,MUTED))
+                .child(finder::count(list.len(),t.list.len()))
                 .when(write,|v|v.child(self.act("tunnel-new","＋ 터널 만들기",prompt(Prompt::New),cx).ml_auto().bg(rgb(BLUE_BG)))))
             .child(label("이 도메인이 속한 계정의 터널입니다. 터널을 선택하면 커넥터와 서비스 경로가 열립니다.",12.,MUTED))
-            .when(t.list.is_empty() && self.cloud.busy.is_none(),|v|v.child(label("등록된 터널이 없습니다.",13.,MUTED)))
-            .children(t.list.iter().enumerate().map(|(i,tunnel)|{
+            .when(list.is_empty() && self.cloud.busy.is_none(),|v|v.child(label(if t.list.is_empty() {"등록된 터널이 없습니다."} else {"검색 조건에 맞는 터널이 없습니다."},13.,MUTED)))
+            .children(list.into_iter().map(|(i,tunnel)|{
                 let id=tunnel.id.clone();
                 item().child(col().flex_1().min_w_0().gap(px(3.))
                     .child(bold(tunnel.name.clone(),14.).truncate())
-                    .child(label(if tunnel.remote(){"원격 관리"}else{"로컬 관리"},12.,MUTED)))
+                    .child(label(finder::management(tunnel),12.,MUTED)))
                     .child(status(tunnel))
                     .child(button(("open-tunnel",i),"상세 보기 ›",true)
                         .on_click(cx.listener(move |this,_,_,cx|this.tunnel_job(Job::Detail(id.clone()),cx))))
@@ -271,21 +286,24 @@ impl Dashboard {
     fn access_card(&self, z: &Zone, cx: &Context<Self>) -> Div {
         let t = &self.cloud.tunnels;
         let write = self.tunnel_editable();
+        let query = t.query(cx);
+        let mut total = 0;
+        let apps = t
+            .apps
+            .iter()
+            .enumerate()
+            .filter_map(|(i, app)| {
+                let (host, name) = finder::access_row(&z.name, app)?;
+                total += 1;
+                finder::matches(&query, &[host, name]).then_some((i, host, name))
+            })
+            .collect::<Vec<_>>();
+        let count = apps.len();
         let mut v=card().p(px(16.)).gap(px(12.))
-            .child(row().child(bold("Access 로그인 보호",15.))
+            .child(row().gap(px(8.)).child(bold("Access 로그인 보호",15.)).child(finder::count(count,total))
                 .when(write,|r|r.child(self.act("protect","＋ 이메일 인증",prompt(Prompt::Protect),cx).ml_auto().bg(rgb(BLUE_BG)))))
             .child(label("서비스를 연결하기 전에 호스트별 허용 이메일을 등록하세요. 다른 앱이나 공유 정책은 콘솔에서 관리하세요.",12.,MUTED));
-        let mut count = 0;
-        for (i, app) in t.apps.iter().enumerate() {
-            let Some(host) = app["domain"].as_str() else {
-                continue;
-            };
-            let primary = host.split('/').next().unwrap_or("");
-            if primary != z.name && !primary.ends_with(&format!(".{}", z.name)) {
-                continue;
-            }
-            count += 1;
-            let name = app["name"].as_str().unwrap_or("");
+        for (i, host, name) in apps {
             let target = host.to_owned();
             v =
                 v.child(
@@ -333,7 +351,15 @@ impl Dashboard {
             }
         }
         v.when(count == 0 && self.cloud.busy.is_none(), |v| {
-            v.child(label("표시할 Access 앱이 없습니다.", 13., MUTED))
+            v.child(label(
+                if total == 0 {
+                    "표시할 Access 앱이 없습니다."
+                } else {
+                    "검색 조건에 맞는 Access 앱이 없습니다."
+                },
+                13.,
+                MUTED,
+            ))
         })
     }
 }
