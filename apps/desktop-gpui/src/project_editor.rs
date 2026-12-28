@@ -54,6 +54,7 @@ pub(super) struct Editor {
     variables: Vec<Variable>,
     finder: Option<variable_find::Finder>,
     yaml: Option<String>,
+    yaml_focus: gpui::FocusHandle,
     stored_yaml: bool,
     discard: Option<discard::Review>,
     reveal_focus: std::cell::Cell<bool>,
@@ -133,6 +134,7 @@ impl Editor {
             finder: None,
             variables: spec.env.keys().map(|k| Variable::new(k, cx)).collect(),
             yaml: None,
+            yaml_focus: cx.focus_handle(),
             stored_yaml: spec.kind == Kind::Yaml,
             discard: None,
             reveal_focus: Default::default(),
@@ -179,14 +181,7 @@ impl Editor {
 
     fn request(&self, cx: &App) -> Result<Request, &'static str> {
         let name = text(&self.name, cx);
-        if !name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-            || name.len() > 36
-            || !name
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-        {
-            return Err("이름은 소문자로 시작하는 1~36자의 영문 소문자·숫자·하이픈만 허용합니다.");
-        }
+        validation::project_name(&name)?;
         let mut spec = Spec {
             kind: self.kind,
             domain: text(&self.domain, cx).to_ascii_lowercase(),
@@ -220,23 +215,9 @@ impl Editor {
             }
         }
         if !self.kind.compose() {
-            spec.internal = text(&self.internal, cx)
-                .parse()
-                .ok()
-                .filter(|v| *v > 0)
-                .ok_or("컨테이너 포트를 확인하세요.")?;
+            spec.internal = validation::internal_port(&text(&self.internal, cx))?;
         }
-        let port = text(&self.port, cx);
-        if !port.is_empty() {
-            spec.port = port
-                .parse()
-                .ok()
-                .filter(|v| *v >= 1024)
-                .ok_or("서버 포트는 1024~65535 사이로 입력하세요.")?;
-        }
-        if !spec.domain.is_empty() && spec.port == 0 {
-            return Err("연결할 서버 포트를 입력하세요.");
-        }
+        spec.port = validation::server_port(&text(&self.port, cx), !spec.domain.is_empty())?;
         if spec.https && spec.domain.is_empty() {
             return Err("HTTPS 도메인을 입력하세요.");
         }
@@ -268,12 +249,17 @@ fn next_field(current: Option<usize>, len: usize, reverse: bool) -> Option<usize
 }
 
 // 화면 안에 있는 입력 칸은 제자리에 둔다. 화면을 벗어날 때만 제목까지 드러낸다.
-fn show_field(scroll: gpui::ScrollHandle) -> impl IntoElement {
+fn show_field(scroll: gpui::ScrollHandle, issue: bool) -> impl IntoElement {
     gpui::canvas(
         move |bounds, w, _| {
             let view = scroll.bounds();
-            let shift = (view.top() + px(8.) - bounds.top()).max(px(0.))
-                + (view.bottom() - px(8.) - bounds.bottom()).min(px(0.));
+            let top = view.top() + px(8.) - bounds.top();
+            // 포트와 도메인처럼 한 행에 안내가 여러 개 붙을 수 있다.
+            let shift = if issue && bounds.bottom() + px(110.) > view.bottom() {
+                top
+            } else {
+                top.max(px(0.)) + (view.bottom() - px(8.) - bounds.bottom()).min(px(0.))
+            };
             if shift != px(0.) {
                 scroll.set_offset(scroll.offset() + gpui::point(px(0.), shift));
                 w.refresh();
@@ -418,10 +404,13 @@ impl Dashboard {
             return finder.view(e.variables.len(), w, cx);
         }
         let hints = validation::Hints::read(e, cx, e.reviewed);
-        let target = gpui::ScrollAnchor::for_handle(self.projects.scroll.clone());
-        let anchor =
-            |field: &Entity<Input>| (hints.first.as_ref() == Some(field)).then(|| target.clone());
         let reveal = e.reveal_focus.take();
+        let reveal_field = |focus: &gpui::FocusHandle| {
+            show_field(
+                self.projects.scroll.clone(),
+                e.reviewed && hints.first.as_ref() == Some(focus),
+            )
+        };
         let focused = |field: &Entity<Input>| reveal && field.read(cx).focus.is_focused(w);
         let field = |title: &'static str, input: &Entity<Input>| {
             col()
@@ -431,7 +420,7 @@ impl Dashboard {
                 .child(label(title, 12., MUTED))
                 .child(input.clone())
                 .when(focused(input), |r| {
-                    r.relative().child(show_field(self.projects.scroll.clone()))
+                    r.relative().child(reveal_field(&input.read(cx).focus))
                 })
         };
         // 변경 확인을 취소하면 마지막으로 편집하던 입력 칸에 돌아가야 한다.
@@ -463,6 +452,7 @@ impl Dashboard {
                     ),
             )
             .when(!e.existing, |r| r.child(field("프로젝트 이름", &e.name)))
+            .when_some(hints.name, validation::hint)
             .child(
                 row().gap(px(6.)).flex_wrap().children(
                     [Kind::Git, Kind::Image, Kind::Compose, Kind::Yaml]
@@ -485,14 +475,12 @@ impl Dashboard {
                         "GitHub 저장소  ·  비공개 저장소는 서버에 등록한 Git 권한을 사용합니다.",
                         &e.source,
                     )
-                    .id("repo-check")
-                    .anchor_scroll(anchor(&e.source)),
+                    .id("repo-check"),
                 )
                 .when_some(hints.source, validation::hint)
                 .child(
                     row()
                         .id("source-files-check")
-                        .anchor_scroll(anchor(&e.branch).or_else(|| anchor(&e.file)))
                         .items_end()
                         .gap(px(8.))
                         .child(field("브랜치", &e.branch))
@@ -541,7 +529,9 @@ impl Dashboard {
                     )),
             );
         } else if e.kind == Kind::Image {
-            form = form.child(field("레지스트리 이미지 및 태그", &e.source));
+            form = form
+                .child(field("레지스트리 이미지 및 태그", &e.source))
+                .when_some(hints.source, validation::hint);
         } else {
             let info = e
                 .yaml
@@ -554,38 +544,46 @@ impl Dashboard {
                         "클립보드에서 최대 128 KiB".into()
                     }
                 });
-            form =
-                form.child(
+            form = form
+                .child(
                     row()
+                        .when(reveal && e.yaml_focus.is_focused(w), |r| {
+                            r.relative().child(reveal_field(&e.yaml_focus))
+                        })
                         .gap(px(10.))
-                        .child(control("paste-yaml", "Compose 붙여넣기", false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(yaml) = cx
-                                    .read_from_clipboard()
-                                    .and_then(|c| c.text())
-                                    .filter(|text| {
-                                        !text.trim().is_empty()
-                                            && text.len() <= 131072
-                                            && !text.contains('\0')
-                                    })
-                                {
-                                    this.edit_project(cx, |edit, _| edit.yaml = Some(yaml));
-                                } else {
-                                    this.projects.error =
-                                        "클립보드에서 Compose YAML을 찾지 못했습니다.".into();
-                                    cx.notify();
-                                }
-                            }),
-                        ))
+                        .child(
+                            control("paste-yaml", "Compose 붙여넣기", e.yaml_focus.is_focused(w))
+                                .track_focus(&e.yaml_focus)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(yaml) = cx
+                                        .read_from_clipboard()
+                                        .and_then(|c| c.text())
+                                        .filter(|text| {
+                                            !text.trim().is_empty()
+                                                && text.len() <= 131072
+                                                && !text.contains('\0')
+                                        })
+                                    {
+                                        this.edit_project(cx, |edit, _| edit.yaml = Some(yaml));
+                                    } else {
+                                        this.projects.error =
+                                            "클립보드에서 Compose YAML을 찾지 못했습니다.".into();
+                                        cx.notify();
+                                    }
+                                })),
+                        )
                         .child(label(info, 12., MUTED)),
-                );
+                )
+                .when_some(hints.source, validation::hint);
         }
         form=form.child(bold("포트 및 도메인",14.))
-            .child(row().id("domain-check").anchor_scroll(anchor(&e.domain).or_else(||e.binding_anchor.clone())).gap(px(9.)).items_end()
+            .child(row().id("domain-check").anchor_scroll(e.binding_anchor.clone()).gap(px(9.)).items_end()
                  .when(!e.kind.compose(),|r|r.child(field("컨테이너 포트",&e.internal)))
                  .child(field("서버 로컬 포트",&e.port)).child(field("도메인",&e.domain))
                  .child(control("https",if e.https{"✓ HTTPS"}else{"HTTPS"},e.https).on_click(cx.listener(
                       |this,_,_,cx|this.edit_project(cx,|edit,_|edit.https = !edit.https)))))
+            .when_some(hints.internal, validation::hint)
+            .when_some(hints.port, validation::hint)
             .when_some(hints.domain, validation::hint)
             .child(row().gap(px(8.)).child(label(if e.kind.compose(){
                     "Compose에서 127.0.0.1로 게시한 포트를 지정하세요. 도메인은 서버를 가리켜야 합니다."
@@ -626,9 +624,8 @@ impl Dashboard {
                 .child(
                     row()
                         .id(("variable-check", i))
-                        .anchor_scroll(anchor(&v.key))
                         .when(focused(&v.key) || focused(&v.value), |r| {
-                            r.relative().child(show_field(self.projects.scroll.clone()))
+                            r.relative().child(reveal_field(&v.key.read(cx).focus))
                         })
                         .gap(px(7.))
                         .child(
@@ -697,11 +694,9 @@ impl Dashboard {
                             if let Some(edit) = &mut this.projects.edit {
                                 edit.reviewed = true;
                                 if let Some(field) = validation::Hints::read(edit, cx, true).first {
+                                    edit.reveal_focus.set(true);
                                     this.projects.reset_info();
-                                    if hints.first.as_ref() == Some(&field) {
-                                        target.scroll_to(w, cx);
-                                        w.focus(&field.read(cx).focus.clone(), cx);
-                                    }
+                                    w.focus(&field, cx);
                                     cx.notify();
                                     return;
                                 }
