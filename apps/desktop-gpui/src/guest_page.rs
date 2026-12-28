@@ -1,7 +1,7 @@
 //! 선택한 VM·LXC의 상태와 할당량은 SSH 접속 여부와 무관하게 표시한다.
 use super::*;
 
-fn quantity(bytes: u64) -> String {
+pub(super) fn quantity(bytes: u64) -> String {
     match bytes {
         0..1024 => format!("{bytes} B"),
         1024..1048576 => format!("{:.1} KiB", bytes as f64 / 1024.),
@@ -21,7 +21,7 @@ fn percentage(ratio: f64) -> String {
     }
 }
 
-fn headroom(used: u64, limit: u64) -> String {
+pub(super) fn headroom(used: u64, limit: u64) -> String {
     if used == limit {
         return "여유 없음".into();
     }
