@@ -454,15 +454,18 @@ impl Dashboard {
                             },
                         )))
                         .child(button("confirm-action", "확인", true).on_click(cx.listener(
-                            move |this, _, _, cx| {
+                            move |this, event, _, cx| {
                                 if this.pending_action.as_ref() != Some(&expected)
                                     || this.live_selected.as_deref() != Some(expected.id.as_str())
                                 {
                                     return;
                                 }
-                                this.pending_action = None;
-                                crate::control_ubuntu(expected.clone(), cx);
-                                cx.notify();
+                                if let Some(request) =
+                                    take_confirmed(&mut this.pending_action, event)
+                                {
+                                    crate::control_ubuntu(request, cx);
+                                    cx.notify();
+                                }
                             },
                         ))),
                 );
