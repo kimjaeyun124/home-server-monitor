@@ -58,7 +58,21 @@ fn groups(items: &[&Entry]) -> Vec<Group> {
     groups
 }
 
-pub(super) fn display_size(bytes: u128) -> String {
+pub(super) fn file_total(items: &[&Entry]) -> String {
+    // 기존 합계가 단일 파일 크기의 범위를 넘을 때만 확장자 집계와 같은 범위로 계산한다.
+    let bytes = storage_sort::regular_bytes(items)
+        .map(u128::from)
+        .unwrap_or_else(|| {
+            items
+                .iter()
+                .filter(|i| i.kind == Kind::File)
+                .map(|i| u128::from(i.size))
+                .sum()
+        });
+    display_size(bytes)
+}
+
+fn display_size(bytes: u128) -> String {
     match u64::try_from(bytes) {
         Ok(n) => list::size_label(n),
         Err(_) => format!("{:.1} EiB", bytes as f64 / (1_u64 << 60) as f64),

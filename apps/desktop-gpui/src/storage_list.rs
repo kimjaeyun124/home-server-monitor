@@ -1,5 +1,4 @@
 //! 저장 공간에서 사용하는 파일 목록과 전송 확인 화면.
-use super::storage_sort::regular_bytes;
 use super::*;
 use crate::dashboard::console::ToolLabel;
 use time::{OffsetDateTime, UtcOffset};
@@ -323,10 +322,8 @@ impl Dashboard {
                 .gap(px(6.))
                 .child(label(format!("{count}개 항목"), 12., MUTED));
         if browsing && items.iter().any(|i| i.kind == Kind::File) {
-            let total = regular_bytes(&items)
-                .map(|bytes| format!("파일 합계 {}", usage::display_size(bytes)))
-                .unwrap_or_else(|| "파일 합계 범위 초과".into());
-            summary = summary.child(label(format!("  ·  {total}"), 12., INK));
+            let size = usage::file_total(&items);
+            summary = summary.child(label(format!("  ·  파일 합계 {size}"), 12., INK));
         }
         if list.skipped > 0 {
             summary = summary.child(label(
