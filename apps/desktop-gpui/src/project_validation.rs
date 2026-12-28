@@ -70,14 +70,34 @@ pub(super) fn variable<'a>(key: &'a str, seen: &mut BTreeSet<&'a str>) -> Option
     None
 }
 
+const NAME_LIMIT: usize = 36;
+
 pub(super) fn project_name(name: &str) -> Result<(), &'static str> {
     (name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        && name.len() <= 36
+        && name.len() <= NAME_LIMIT
         && name
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'))
     .then_some(())
     .ok_or("이름은 영문 소문자로 시작하고 소문자·숫자·하이픈으로 36자까지 입력하세요.")
+}
+
+pub(super) fn suggested_name<'a>(
+    name: &str,
+    names: impl Iterator<Item = &'a str>,
+) -> Option<String> {
+    project_name(name).ok()?;
+    let used: BTreeSet<_> = names.collect();
+    if !used.contains(name) {
+        return None;
+    }
+    // 이름 검증을 통과한 ASCII만 자른다. 긴 이름의 뒷부분이 이미 -2인 경우도 건너뛴다.
+    (2..=used.len() + 2).find_map(|n| {
+        let suffix = format!("-{n}");
+        let base = name[..name.len().min(NAME_LIMIT - suffix.len())].trim_end_matches('-');
+        let candidate = format!("{base}{suffix}");
+        (!used.contains(candidate.as_str())).then_some(candidate)
+    })
 }
 
 pub(super) fn internal_port(port: &str) -> Result<u16, &'static str> {
