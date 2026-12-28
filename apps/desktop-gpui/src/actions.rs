@@ -1141,6 +1141,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_cloud_editors_can_be_reopened_from_review() {
+        use tunnel_page::{Origin, Prompt};
+        let tunnel = |p| Action::Tunnel(Box::new(p));
+        let zone = Arc::new(cf::Zone {
+            id: "a".repeat(32),
+            name: "example.com".into(),
+            status: "active".into(),
+            account: None,
+        });
+        for action in [
+            Action::CloudEdit(zone, None),
+            tunnel(Prompt::New),
+            tunnel(Prompt::Add(Origin::Manual)),
+            tunnel(Prompt::Edit("app".into(), "http://localhost".into())),
+            tunnel(Prompt::Repair("app".into(), "http://localhost".into())),
+            tunnel(Prompt::Protect),
+        ] {
+            assert!(action.is_cloud_editor());
+        }
+        for action in [
+            Action::CloudConnect,
+            Action::CloudDisconnect,
+            tunnel(Prompt::Pve),
+            tunnel(Prompt::Confirm(tunnel_page::Change::Create("lab".into()))),
+            Action::ConfigureBot(None),
+            Action::Zone,
+        ] {
+            assert!(!action.is_cloud_editor());
+        }
+    }
+
+    #[test]
     fn requires_a_separate_click_only_for_final_cloud_changes() {
         let zone = Arc::new(cf::Zone {
             id: "a".repeat(32),
