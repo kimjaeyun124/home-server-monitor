@@ -230,3 +230,74 @@ impl Picker {
             .child(pills)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn inventory() -> Vec<Item> {
+        serde_json::from_value(json!([
+          {"type":"lxc","vmid":10,"node":"lab","name":"제품","tags":" DEMO;demo;test;;;two terms;","status":"running"},
+          {"type":"qemu","vmid":20,"node":"west","name":"웹","tags":"demo;한글","status":"running"},
+          {"type":"qemu","vmid":21,"node":"WEST","name":"worker","status":"stopped"}
+        ])).unwrap()
+    }
+
+    #[test]
+    fn counts_once_per_guest_across_case_variants_and_ignores_invalid_terms() {
+        let all = inventory();
+        let tags = choices(&all, "TAG:Demo", Kind::Tag);
+        assert_eq!(tags.len(), 3);
+        assert!(tags["demo"].selected);
+        assert_eq!(tags["demo"].count, 2);
+        assert_eq!(tags["한글"].count, 1);
+        let nodes = choices(&all, "node:West", Kind::Node);
+        assert_eq!(nodes["west"].count, 2);
+        assert!(nodes["west"].selected);
+    }
+
+    #[test]
+    fn multiple_tags_intersect_and_preserve_other_terms() {
+        let set = inventory();
+        let list = GuestList::default();
+        let query = toggle("  TAG:demo ", Some((Kind::Tag, "한글")));
+        assert_eq!(query, "TAG:demo tag:한글");
+        let selected = list.select(&set, &query);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].guest.vmid, 20);
+        assert_eq!(
+            toggle(
+                "웹  TAG:Demo  tag:한글 tag:demo #20",
+                Some((Kind::Tag, "demo"))
+            ),
+            "웹 tag:한글 #20"
+        );
+    }
+
+    #[test]
+    fn changing_nodes_removes_old_constraints_without_dropping_tags() {
+        let next = toggle("tag:test node:ne node:west #10", Some((Kind::Node, "lab")));
+        assert_eq!(next, "tag:test #10 node:lab");
+        assert_eq!(
+            GuestList::default().select(&inventory(), &next)[0]
+                .guest
+                .vmid,
+            10
+        );
+        assert_eq!(toggle(&next, Some((Kind::Node, "lab"))), "tag:test #10");
+        assert_eq!(toggle(&next, None), "#10");
+    }
+
+    #[test]
+    fn missing_selectors_are_still_removable_and_never_choose_a_replacement() {
+        let query = "웹 TAG:removed NODE:gone";
+        let tags = choices(&[], query, Kind::Tag);
+        assert_eq!(tags["removed"].count, 0);
+        assert!(tags["removed"].selected);
+        let set = inventory();
+        assert!(GuestList::default().select(&set, query).is_empty());
+        assert_eq!(toggle(query, None), "웹");
+        assert_eq!(toggle("node: tag: web:static #21", None), "web:static #21");
+    }
+}
