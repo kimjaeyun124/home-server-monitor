@@ -266,3 +266,99 @@ impl Dashboard {
         table
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot() -> Docker {
+        let mut docker = Docker::default();
+        for (n, project, state, cpu, mem) in [
+            ("api", Some("shop"), "running", "101%", "1024KiB"),
+            ("db", Some("shop"), "running", "1%", "1MiB"),
+            ("web", Some("shop"), "running", "—", "0B"),
+            ("old", Some("shop"), "exited", "40%", "1TiB"),
+            ("preview", Some("shop-dev"), "running", "0%", "1GB"),
+            ("other", None, "running", "4%", "--"),
+            ("zombie", Some("archive"), "dead", "5%", "128MiB"),
+        ] {
+            let id = format!("{:064x}", docker.items.len() + 1);
+            let data = serde_json::from_value(serde_json::json!({
+                "id":id,"name":n,"image":"demo","state":state
+            }))
+            .unwrap();
+            let mut c = Container::from_snapshot(&data).unwrap();
+            c.project = project.map(str::to_owned);
+            docker.usage.insert(id, (cpu.into(), mem.into()));
+            docker.items.push(c);
+        }
+        docker
+    }
+
+    #[test]
+    fn totals_keep_independent_sample_counts_and_skip_stale_stopped_stats() {
+        let d = snapshot();
+        let rows = List::default().select(&d, "");
+        let g = summarize(&rows, Order::Cpu);
+        assert_eq!(
+            g.iter().map(|g| g.name).collect::<Vec<_>>(),
+            vec![Some("shop"), None, Some("shop-dev"), Some("archive")]
+        );
+        assert_eq!((g[0].running, g[0].count), (3, 4));
+        assert_eq!((g[0].cpu.measured, g[0].memory.measured), (2, 3));
+        assert_eq!(g[0].cpu.value(), Some(102.));
+        assert_eq!(g[0].memory.value(), Some(2097152.));
+        assert_eq!(g[1].memory.value(), None);
+        assert_eq!(g[2].cpu.value(), Some(0.));
+        assert_eq!(g[3].cpu.value(), None);
+        assert_eq!(summarize(&rows, Order::Memory)[0].name, Some("shop-dev"));
+        assert_eq!(
+            summarize(&rows, Order::Default).last().unwrap().name,
+            Some("archive")
+        );
+    }
+
+    #[test]
+    fn label_match_and_status_narrow_the_same_set_as_the_members_view() {
+        let d = snapshot();
+        let list = List {
+            scope: Scope::Running,
+            order: Order::Name,
+        };
+        let rows = list.select(&d, "shop");
+        let all = summarize(&rows, Order::Name);
+        assert_eq!(all.len(), 2);
+        let members = View::Members(Some("shop".into()));
+        let names: Vec<_> = rows
+            .iter()
+            .filter(|r| members.matches(r.item))
+            .map(|r| r.item.name.as_str())
+            .collect();
+        assert_eq!(names, ["api", "db", "web"]);
+        assert_eq!(all[0].count, names.len());
+        assert_eq!(
+            d.items
+                .iter()
+                .filter(|c| View::Members(None).matches(c))
+                .count(),
+            1
+        );
+        assert!(summarize(&list.select(&d, "missing"), Order::Cpu).is_empty());
+        assert_eq!(
+            summarize(&list.select(&d, "shop db"), Order::Cpu)[0]
+                .cpu
+                .value(),
+            Some(1.0)
+        );
+    }
+
+    #[test]
+    fn measured_zero_and_small_activity_are_distinct_from_unavailable() {
+        assert_eq!(cpu(0.), "0.00%");
+        assert_eq!(cpu(0.001), "<0.01%");
+        assert_eq!(memory(0.), "0 B");
+        assert_eq!(memory(1536.), "1.50 KiB");
+        assert_eq!(memory(2147483648.), "2.00 GiB");
+        assert_eq!(Metric::default().value(), None);
+    }
+}
