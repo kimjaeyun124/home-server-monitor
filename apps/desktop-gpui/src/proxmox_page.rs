@@ -22,7 +22,7 @@ mod guest_list;
 #[path = "guest_switch.rs"]
 mod guest_switch;
 use super::console::ToolLabel;
-use guest_list::{GuestList, Order, PAGE_SIZE, StatusFilter};
+use guest_list::{GuestList, Order, PAGE_SIZE, Resource, StatusFilter, UsageFilter};
 
 struct Selection {
     client: std::sync::Weak<Client>,
@@ -270,10 +270,11 @@ fn metric(title: &'static str, ratio: Option<f64>, detail: String, color: u32) -
     let value = ratio.map_or_else(
         || "—".into(),
         |v| {
-            if v > 0. && v < 0.0005 {
+            let percent = guest_list::displayed_percent(v);
+            if v > 0. && percent == 0. {
                 "<0.1%".into()
             } else {
-                format!("{:.1}%", v * 100.)
+                format!("{percent:.1}%")
             }
         },
     );
@@ -608,6 +609,76 @@ impl Dashboard {
         true
     }
 
+    fn guest_usage_filter(&mut self, usage: Option<UsageFilter>, cx: &mut Context<Self>) {
+        self.pve.list.usage = usage;
+        self.pve.list.page = 0;
+        self.pve.list.cursor = None;
+        self.pve.pending = None;
+        cx.notify();
+    }
+
+    fn usage_picker(&self, filter: UsageFilter, cx: &Context<Self>) -> Div {
+        let resources = [
+            (Resource::Either, "CPU 또는 메모리"),
+            (Resource::Cpu, "CPU"),
+            (Resource::Memory, "메모리"),
+            (Resource::Both, "둘 다"),
+        ];
+        let thresholds = [
+            (50, "50%"),
+            (70, "70%"),
+            (80, "80%"),
+            (90, "90%"),
+            (95, "95%"),
+        ];
+        row()
+            .gap(px(4.))
+            .flex_wrap()
+            .px(px(7.))
+            .py(px(5.))
+            .bg(rgb(0xf6f8fc))
+            .rounded(px(8.))
+            .child(
+                row()
+                    .gap(px(3.))
+                    .flex_shrink_0()
+                    .children(
+                        resources
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (resource, title))| {
+                                button(("usage-resource", i), title, resource == filter.resource)
+                                    .px(px(8.))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.guest_usage_filter(
+                                            Some(UsageFilter { resource, ..filter }),
+                                            cx,
+                                        );
+                                    }))
+                            }),
+                    ),
+            )
+            .child(
+                row()
+                    .gap(px(3.))
+                    .ml_auto()
+                    .flex_shrink_0()
+                    .children(thresholds.into_iter().map(|(percent, title)| {
+                        button(
+                            ("usage-limit", usize::from(percent)),
+                            title,
+                            percent == filter.percent,
+                        )
+                        .px(px(8.))
+                        .aria_label(format!("사용률 {percent}% 이상"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.guest_usage_filter(Some(UsageFilter { percent, ..filter }), cx);
+                        }))
+                    }))
+                    .child(label("이상", 12., MUTED).ml(px(3.))),
+            )
+    }
+
     fn pve_list(&self, m: &Monitor, w: &Window, cx: &Context<Self>) -> Div {
         if let Some(choice) = &self.pve.switch {
             return choice.view(cx);
@@ -624,8 +695,10 @@ impl Dashboard {
         let query = self.pve.search.read(cx).text.trim();
         let list = &self.pve.list;
         let items = list.select(&p.items, query);
-        let filtered =
-            !query.is_empty() || !list.kind.is_empty() || list.state != StatusFilter::All;
+        let filtered = !query.is_empty()
+            || !list.kind.is_empty()
+            || list.state != StatusFilter::All
+            || list.usage.is_some();
         let filters = [("", "전체"), ("qemu", "VM"), ("lxc", "LXC")];
         let mut body = card()
             .p(px(16.))
@@ -672,6 +745,17 @@ impl Dashboard {
                                 cx.notify();
                             }))
                     }))
+                    .child(
+                        button(
+                            "guest-usage-filter",
+                            if list.usage.is_some() { "사용률 해제 ×" } else { "사용률 필터" },
+                            list.usage.is_some(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let next = this.pve.list.usage.is_none().then_some(UsageFilter::INITIAL);
+                            this.guest_usage_filter(next, cx);
+                        })),
+                    )
                     .when(filtered || list.order != Order::Id, |r| {
                         r.child(button("pve-reset", "초기화", false).on_click(cx.listener(
                             |this, _, _, cx| {
@@ -719,10 +803,15 @@ impl Dashboard {
                             },
                         ))
                     }))),
-            );
+            )
+            .when_some(list.usage, |b, filter| b.child(self.usage_picker(filter, cx)));
         if items.is_empty() {
             let message = if p.updated.is_none() {
                 "아직 목록을 받지 못했습니다."
+            } else if list.usage.is_some() && list.state == StatusFilter::Stopped {
+                "정지한 게스트에는 사용률이 없습니다. 사용률 필터를 해제하거나 상태를 변경하세요."
+            } else if list.usage.is_some() {
+                "기준 이상인 게스트가 없습니다. 측정값이 있는 실행 중 게스트만 포함됩니다."
             } else if filtered {
                 "조건에 맞는 게스트가 없습니다. 검색어나 필터를 변경하세요."
             } else {

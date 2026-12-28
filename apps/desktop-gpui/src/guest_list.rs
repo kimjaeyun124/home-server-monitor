@@ -58,6 +58,44 @@ pub(super) fn ram_ratio(i: &Item) -> Option<f64> {
     Some(ram(i)? as f64 / i.maxmem.filter(|v| *v > 0)? as f64)
 }
 
+// 필터의 경계와 화면에 보이는 소수 첫째 자리가 서로 다르지 않게 한다.
+pub(super) fn displayed_percent(ratio: f64) -> f64 {
+    (ratio * 1000.).round_ties_even() / 10.
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Resource {
+    Either,
+    Cpu,
+    Memory,
+    Both,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct UsageFilter {
+    pub resource: Resource,
+    pub percent: u8,
+}
+
+impl UsageFilter {
+    pub const INITIAL: Self = Self {
+        resource: Resource::Either,
+        percent: 80,
+    };
+
+    fn matches(self, item: &Item) -> bool {
+        let limit = f64::from(self.percent);
+        let high_cpu = cpu(item).is_some_and(|v| displayed_percent(v) >= limit);
+        let high_ram = ram_ratio(item).is_some_and(|v| displayed_percent(v) >= limit);
+        match self.resource {
+            Resource::Either => high_cpu || high_ram,
+            Resource::Cpu => high_cpu,
+            Resource::Memory => high_ram,
+            Resource::Both => high_cpu && high_ram,
+        }
+    }
+}
+
 pub(super) const PAGE_SIZE: usize = 20;
 
 #[derive(Default)]
@@ -65,6 +103,7 @@ pub(super) struct GuestList {
     pub kind: &'static str,
     pub state: StatusFilter,
     pub order: Order,
+    pub usage: Option<UsageFilter>,
     pub page: usize,
     pub cursor: Option<Guest>,
 }
@@ -138,6 +177,7 @@ impl GuestList {
             .filter(|i| {
                 (self.kind.is_empty() || i.guest.kind == self.kind)
                     && self.state.matches(i)
+                    && self.usage.is_none_or(|f| f.matches(i))
                     && matches(i, &terms)
             })
             .collect();
