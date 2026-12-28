@@ -58,6 +58,44 @@ pub(super) fn ram_ratio(i: &Item) -> Option<f64> {
     Some(ram(i)? as f64 / i.maxmem.filter(|v| *v > 0)? as f64)
 }
 
+// 필터의 경계와 화면에 보이는 소수 첫째 자리가 서로 다르지 않게 한다.
+pub(super) fn displayed_percent(ratio: f64) -> f64 {
+    (ratio * 1000.).round_ties_even() / 10.
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Resource {
+    Either,
+    Cpu,
+    Memory,
+    Both,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct UsageFilter {
+    pub resource: Resource,
+    pub percent: u8,
+}
+
+impl UsageFilter {
+    pub const INITIAL: Self = Self {
+        resource: Resource::Either,
+        percent: 80,
+    };
+
+    fn matches(self, item: &Item) -> bool {
+        let limit = f64::from(self.percent);
+        let high_cpu = cpu(item).is_some_and(|v| displayed_percent(v) >= limit);
+        let high_ram = ram_ratio(item).is_some_and(|v| displayed_percent(v) >= limit);
+        match self.resource {
+            Resource::Either => high_cpu || high_ram,
+            Resource::Cpu => high_cpu,
+            Resource::Memory => high_ram,
+            Resource::Both => high_cpu && high_ram,
+        }
+    }
+}
+
 pub(super) const PAGE_SIZE: usize = 20;
 
 #[derive(Default)]
@@ -65,6 +103,7 @@ pub(super) struct GuestList {
     pub kind: &'static str,
     pub state: StatusFilter,
     pub order: Order,
+    pub usage: Option<UsageFilter>,
     pub page: usize,
     pub cursor: Option<Guest>,
 }
@@ -138,6 +177,7 @@ impl GuestList {
             .filter(|i| {
                 (self.kind.is_empty() || i.guest.kind == self.kind)
                     && self.state.matches(i)
+                    && self.usage.is_none_or(|f| f.matches(i))
                     && matches(i, &terms)
             })
             .collect();
@@ -324,6 +364,81 @@ mod tests {
         assert_eq!(ids(&list, &items, ""), [3, 1, 2, 4, 5]);
         list.order = Order::Memory;
         assert_eq!(ids(&list, &items, ""), [2, 4, 3, 1, 5]);
+    }
+
+    #[test]
+    fn applies_the_visible_percentage_even_at_rounding_boundaries() {
+        let mut item = inventory().remove(0);
+        for percent in [50, 70, 80, 90, 95] {
+            let filter = UsageFilter {
+                resource: Resource::Cpu,
+                percent,
+            };
+            let ratio = f64::from(percent) / 100.;
+            for (offset, visible) in [
+                (-0.00051, false),
+                (-0.00049, true),
+                (0., true),
+                (0.00051, true),
+            ] {
+                item.cpu = Some(ratio + offset);
+                assert_eq!(filter.matches(&item), visible, "{percent}% {offset}");
+            }
+        }
+    }
+
+    #[test]
+    fn distinguishes_unknown_measurements_and_intersects_list_filters() {
+        let mut items = inventory();
+        items[0].cpu = Some(0.8);
+        items[0].maxmem = Some(0);
+        items[1].cpu = Some(f64::NAN);
+        items[1].maxmem = Some(400);
+        items[2].cpu = Some(0.9);
+        items[2].mem = Some(8);
+        items[2].maxmem = Some(10);
+        items[3].maxmem = Some(200);
+        items[4].cpu = Some(f64::INFINITY);
+        let mut list = GuestList::default();
+        for (resource, expected) in [
+            (Resource::Either, vec![2, 3, 4]),
+            (Resource::Cpu, vec![3, 4]),
+            (Resource::Memory, vec![2, 3]),
+            (Resource::Both, vec![3]),
+        ] {
+            list.usage = Some(UsageFilter {
+                resource,
+                ..UsageFilter::INITIAL
+            });
+            assert_eq!(ids(&list, &items, ""), expected);
+        }
+        list.usage = Some(UsageFilter::INITIAL);
+        list.order = Order::Cpu;
+        assert_eq!(ids(&list, &items, ""), [3, 4, 2]);
+        list.state = StatusFilter::Locked;
+        list.kind = "lxc";
+        assert_eq!(ids(&list, &items, "tag:prod node:first"), [4]);
+        assert!(ids(&list, &items, "tag:dev").is_empty());
+        list.state = StatusFilter::Stopped;
+        assert!(ids(&list, &items, "").is_empty());
+        list.usage = None;
+        assert_eq!(ids(&list, &items, ""), [1]);
+    }
+
+    #[test]
+    fn dropping_below_threshold_does_not_target_the_next_guest() {
+        let mut items = inventory();
+        items[1].cpu = Some(0.95);
+        items[0].cpu = Some(0.88);
+        let mut list = GuestList {
+            usage: Some(UsageFilter::INITIAL),
+            ..Default::default()
+        };
+        list.step(&list.select(&items, ""), false);
+        assert_eq!(list.pointed(&list.select(&items, "")), Some(0));
+        items[1].cpu = Some(0.1);
+        assert_eq!(ids(&list, &items, ""), [4]);
+        assert!(list.pointed(&list.select(&items, "")).is_none());
     }
 
     #[test]
