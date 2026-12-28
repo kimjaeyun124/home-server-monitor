@@ -162,12 +162,25 @@ fn volumes(caption: &'static str, list: &[Space]) -> Div {
     if list.is_empty() {
         return group.child(label("최근 사용량을 확인할 수 없습니다.", 13., MUTED));
     }
-    for s in list {
+    for (index, s) in list.iter().enumerate() {
         let ratio = s.used as f32 / s.total as f32;
-        let color = if ratio >= 0.85 { ORANGE } else { CPU };
+        let color = if s.used as u128 * 100 >= s.total as u128 * 85 {
+            ORANGE
+        } else {
+            CPU
+        };
+        let name = s.name.clone();
         group = group.child(
             row()
-                .child(bold(s.name.clone(), 13.).w(px(132.)).truncate())
+                .child(
+                    bold(s.name.clone(), 13.)
+                        .w(px(132.))
+                        .truncate()
+                        .id((caption, index))
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| console::ToolLabel(name.clone().into())).into()
+                        }),
+                )
                 .child(
                     div().flex_1().h(px(5.)).bg(rgb(LINE)).rounded_full().child(
                         div()
@@ -178,13 +191,17 @@ fn volumes(caption: &'static str, list: &[Space]) -> Div {
                     ),
                 )
                 .child(
-                    label(format!("{:.1}%", ratio * 100.), 13., color)
+                    label(node_capacity::percent(s.used, s.total), 13., color)
                         .w(px(65.))
                         .text_right(),
                 )
                 .child(
                     label(
-                        format!("{} / {}", memory(s.used), memory(s.total)),
+                        format!(
+                            "{} / {}",
+                            node_capacity::size_text(s.used),
+                            node_capacity::size_text(s.total)
+                        ),
                         13.,
                         INK,
                     )
@@ -192,7 +209,7 @@ fn volumes(caption: &'static str, list: &[Space]) -> Div {
                     .text_right(),
                 )
                 .child(
-                    label(memory(s.total - s.used), 13., MUTED)
+                    label(node_capacity::size_text(s.total - s.used), 13., MUTED)
                         .w(px(99.))
                         .text_right(),
                 ),
@@ -243,17 +260,23 @@ fn storage(s: &Snapshot, dashboard: &Dashboard, cx: &Context<Dashboard>) -> Div 
             ),
     );
     if let Some(field) = &dashboard.node_capacity {
-        let (form, extra) = node_capacity::controls(field, cx);
+        let (form, extra) = node_capacity::controls(field, dashboard.node_usage_goal, cx);
         panel = panel
             .min_h(dashboard.node_scroll.bounds().size.height)
             .child(form);
         if let Some(extra) = extra {
             return panel
-                .child(node_capacity::estimates("Proxmox 저장소", &s.stores, extra))
+                .child(node_capacity::estimates(
+                    "Proxmox 저장소",
+                    &s.stores,
+                    extra,
+                    dashboard.node_usage_goal,
+                ))
                 .child(node_capacity::estimates(
                     "파일시스템",
                     &s.filesystems,
                     extra,
+                    dashboard.node_usage_goal,
                 ));
         }
     }
