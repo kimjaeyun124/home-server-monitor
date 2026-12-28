@@ -1,4 +1,4 @@
-//! 실제 SSH의 로컬 조작 안내. 검색어는 셸로 전송하거나 설정에 저장하지 않는다.
+//! 설정의 화면별 단축키 안내. 검색어는 셸로 전송하거나 설정에 저장하지 않는다.
 use super::*;
 
 type Section = (
@@ -46,13 +46,15 @@ const HELP: &[Section] = &[
             ("같은 대상의 셸 좌우 분할", "⌘D"),
             ("같은 대상의 셸 상하 분할", "⇧⌘D"),
             ("셸 옆에서 로그 선택·접기·펼치기", "⇧⌘L"),
+            ("Ubuntu 셸에서 Codex 명령어 제안 열기", "⌘I"),
+            ("Ubuntu 셸에서 Codex 오류 설명 열기", "⇧⌘I"),
         ],
     ),
     (
         "검색·로그",
         "Aa는 대소문자 구분, .*는 정규식입니다. 로그 검색 중 ↻는 새 출력을 뜻합니다. 본문 이동은 검색을 닫은 뒤 사용하세요.",
         &[
-            ("셸·로그 본문 또는 로그 목록 검색", "⌘F"),
+            ("셸·로그 또는 터미널의 Docker 목록 검색", "⌘F"),
             ("로그 목록에서 선택 후 열기", "↑  /  ↓  /  Enter"),
             ("두 로그에서 함께 찾기", "⇧⌘F"),
             ("로그 오류·경고 찾기와 전환", "⇧⌘E"),
@@ -69,6 +71,88 @@ const HELP: &[Section] = &[
     ),
 ];
 
+const DASHBOARD_HELP: &[Section] = &[
+    (
+        "대시보드",
+        "SSH 작업 영역에서는 ⌘1과 ⌘2가 셸 탭을 선택합니다.",
+        &[
+            ("설정 열기", "⌘,"),
+            ("대시보드 열기", "⌘1"),
+            ("메뉴 막대 패널 열기·닫기", "⌘2"),
+        ],
+    ),
+    (
+        "Proxmox",
+        "개요, 서버, 저장 공간, Docker, 직접 배포에서 찾습니다. 서버 연결을 확인하고 편집이나 작업 확인을 먼저 마치세요.",
+        &[
+            ("VM·LXC 게스트 빠른 찾기 열기·닫기", "⌘J"),
+            (
+                "빠른 찾기에서 게스트 선택 후 개요 열기",
+                "↑  /  ↓  /  Enter",
+            ),
+            ("빠른 찾기를 닫고 원래 화면으로 복귀", "Esc"),
+            ("서버 목록에서 게스트 검색", "⌘F"),
+        ],
+    ),
+    (
+        "Docker",
+        "게스트 Docker 검색창에서 사용합니다. Enter는 그룹과 상세만 엽니다.",
+        &[
+            ("게스트 Docker 컨테이너·프로젝트 검색", "⌘F"),
+            ("그룹이나 컨테이너를 고르고 상세 보기", "↑  /  ↓  /  Enter"),
+        ],
+    ),
+    (
+        "파일",
+        "저장 공간에서 연 폴더 안의 이름을 검색합니다.",
+        &[
+            ("저장 공간에서 파일·폴더 이름 검색", "⌘F"),
+            ("파일 검색어 지우기, 다시 눌러 정렬·필터 초기화", "Esc"),
+        ],
+    ),
+    (
+        "직접 배포",
+        "검색창에서 항목을 선택하세요. 양식의 변수 찾기는 환경 변수 행이 있을 때 열립니다.",
+        &[
+            ("프로젝트 목록·배포 이력 검색", "⌘F"),
+            (
+                "목록이나 이력에서 프로젝트 선택 후 열기",
+                "↑  /  ↓  /  Enter",
+            ),
+            ("이력에서 선택한 실행의 로그 열기", "⌘Enter"),
+            ("양식의 다음·이전 입력 칸 이동", "Tab  /  ⇧Tab"),
+            ("양식의 다음·이전 입력 오류 이동", "⌘G  /  ⇧⌘G"),
+            ("환경 변수 찾기 또는 조회한 브랜치 검색", "⌘F"),
+            ("변수 칸으로 이동 또는 브랜치 선택", "↑  /  ↓  /  Enter"),
+        ],
+    ),
+    (
+        "배포 로그",
+        "직접 배포의 실행 기록에 적용됩니다. 반복 진단에서는 선택한 문구의 발생 위치만 순환합니다.",
+        &[
+            ("빌드 로그 검색", "⌘F"),
+            ("반복 진단 문구 선택", "↑  /  ↓"),
+            ("반복 진단에서 처음·마지막 위치 열기", "Enter  /  ⇧Enter"),
+            ("원문에서 다음·이전 결과 이동", "Enter  /  ⇧Enter"),
+            ("원문에서 결과 목록으로 복귀", "Esc"),
+        ],
+    ),
+    (
+        "Cloudflare",
+        "DNS 검색은 현재 받은 페이지에서 동작합니다. 레코드 값과 Access 정책의 이메일은 검색에서 제외됩니다.",
+        &[
+            ("DNS 도메인·레코드 검색", "⌘F"),
+            ("DNS 도메인이나 레코드를 고르고 열기", "↑  /  ↓  /  Enter"),
+            ("터널·서비스 또는 Access 앱 검색", "⌘F"),
+            ("검색 조건 지우기, 다시 눌러 검색 닫기", "Esc"),
+        ],
+    ),
+];
+
+fn sections() -> impl Iterator<Item = &'static Section> {
+    HELP.iter().chain(DASHBOARD_HELP)
+}
+
 pub(super) struct Guide {
     input: Entity<Input>,
     section: Option<usize>,
@@ -79,6 +163,9 @@ fn normalize(text: &str) -> String {
     let text = text
         .trim()
         .to_lowercase()
+        .replace("도커", "docker")
+        .replace("프록스목스", "proxmox")
+        .replace("클라우드플레어", "cloudflare")
         .replace("커맨드", "⌘")
         .replace("옵션", "⌥")
         .replace("시프트", "⇧")
@@ -103,7 +190,12 @@ fn normalize(text: &str) -> String {
 }
 
 fn matches(query: &str, group: &str, title: &str, key: &str) -> bool {
-    let line = format!("{group} {title}").to_lowercase();
+    let scope = if HELP.iter().any(|s| s.0 == group) {
+        "ssh 터미널"
+    } else {
+        ""
+    };
+    let line = format!("{scope} {group} {title}").to_lowercase();
     let modifiers = ['⌘', '⌥', '⇧', '⌃'];
     let words: Vec<_> = query
         .split(|c: char| c.is_whitespace() || c == '+' || modifiers.contains(&c))
@@ -151,11 +243,21 @@ impl Dashboard {
         } else {
             let input = Input::new(
                 cx,
-                "동작 또는 키 검색  ·  예) 줄 삭제, cmd + backspace",
+                "동작 또는 키 검색  ·  예) 배포 오류, cmd + j",
                 "",
                 false,
             );
-            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            // 목록을 내려 본 뒤 검색 결과가 한 줄로 줄어도 검색창이 화면 밖에 남지 않게 한다.
+            cx.observe_in(&input, w, |this, input, w, cx| {
+                if let Some(view) = &this.shortcuts
+                    && view.input == input
+                    && input.read(cx).focus.is_focused(w)
+                {
+                    view.anchor.scroll_to(w, cx);
+                }
+                cx.notify();
+            })
+            .detach();
             w.focus(&input.read(cx).focus.clone(), cx);
             let anchor = gpui::ScrollAnchor::for_handle(self.settings_scroll.clone());
             self.shortcuts = Some(Guide {
@@ -208,9 +310,9 @@ impl Dashboard {
             .id("keys-header")
             .anchor_scroll(self.shortcuts.as_ref().map(|guide| guide.anchor.clone()))
             .gap(px(12.))
-            .child(bold("SSH 단축키", 13.))
+            .child(bold("단축키", 15.))
             .child(
-                label("편집, 선택, 화면 분할과 로그 탐색", 12., MUTED)
+                label("터미널, 서버, 배포와 DNS", 12., MUTED)
                     .flex_1()
                     .min_w_0()
                     .truncate(),
@@ -223,12 +325,7 @@ impl Dashboard {
                 )
                 .on_click(cx.listener(|this, _, w, cx| this.toggle_shortcuts(w, cx))),
             );
-        let mut area = col()
-            .gap(px(8.))
-            .border_t_1()
-            .border_color(rgb(LINE))
-            .pt(px(10.))
-            .child(title);
+        let mut area = card().gap(px(8.)).p(px(16.)).child(title);
         let Some(view) = &self.shortcuts else {
             return area;
         };
@@ -237,25 +334,25 @@ impl Dashboard {
         let query = normalize(&view.input.read(cx).text);
         let mut tabs = row().gap(px(3.)).flex_wrap();
         for (i, t) in std::iter::once("전체")
-            .chain(HELP.iter().map(|s| s.0))
+            .chain(sections().map(|s| s.0))
             .enumerate()
         {
             let next = i.checked_sub(1);
             tabs = tabs.child(
-                button(("keys-section", i), t, view.section == next).on_click(cx.listener(
-                    move |this, _, w, cx| {
+                button(("keys-section", i), t, view.section == next)
+                    .px(px(8.))
+                    .on_click(cx.listener(move |this, _, w, cx| {
                         if let Some(view) = &mut this.shortcuts {
                             view.section = next;
                             w.focus(&view.input.read(cx).focus.clone(), cx);
                             cx.notify();
                         }
-                    },
-                )),
+                    })),
             );
         }
         let mut results = col().gap(px(8.));
         let mut count = 0;
-        for (i, (group, note, rows)) in HELP.iter().enumerate() {
+        for (i, (group, note, rows)) in sections().enumerate() {
             if view.section.is_some_and(|n| n != i) {
                 continue;
             }
@@ -267,8 +364,13 @@ impl Dashboard {
                 continue;
             }
             count += hits.len();
+            let heading = if i < HELP.len() {
+                format!("SSH · {group}")
+            } else {
+                group.to_string()
+            };
             results = results
-                .child(bold(*group, 13.).mt(px(4.)))
+                .child(bold(heading, 13.).mt(px(4.)))
                 .child(label(*note, 12., MUTED));
             for (title, key) in hits {
                 results = results.child(
@@ -278,6 +380,7 @@ impl Dashboard {
                         .child(label(*title, 13., INK).flex_1().min_w_0())
                         .child(
                             label(*key, 12., CPU)
+                                .flex_shrink_0()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .rounded(px(5.))
                                 .px(px(8.))
