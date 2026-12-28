@@ -228,6 +228,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn project_names_match_the_published_name_limits() {
+        assert!(project_name("a").is_ok());
+        assert!(project_name(&format!("web-{}", "9".repeat(32))).is_ok());
+        assert!(project_name(&"x".repeat(37)).is_err());
+        for invalid in ["", "9a", "Web", "-api", "web_api", "test/old", "app한"] {
+            assert!(project_name(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn only_server_ports_can_be_blank_and_only_without_a_domain() {
+        assert!(internal_port("").is_err());
+        assert_eq!(server_port("", false), Ok(0));
+        assert!(server_port("", true).is_err());
+        for s in ["1", "1023"] {
+            assert!(internal_port(s).is_ok());
+            assert!(server_port(s, false).is_err());
+        }
+        for s in ["1024", "65535"] {
+            let expected = s.parse::<u16>().unwrap();
+            assert_eq!(internal_port(s), Ok(expected));
+            assert_eq!(server_port(s, true), Ok(expected));
+        }
+        for s in ["0", "-1", "65536", "12.3", "443/tcp"] {
+            assert!(internal_port(s).is_err());
+            assert!(server_port(s, false).is_err());
+        }
+    }
+
+    #[test]
     fn repository_requires_a_github_owner_and_one_repository() {
         for valid in [
             "https://github.com/lab/app-1",
