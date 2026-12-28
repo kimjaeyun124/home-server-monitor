@@ -6,6 +6,8 @@ use crate::deploy_client::Event;
 #[path = "project_days.rs"]
 mod project_days;
 use project_days::Days;
+#[path = "project_outcomes.rs"]
+mod project_outcomes;
 
 const PER_PAGE: usize = 15;
 const FAILURE_FG: u32 = 0x954807;
@@ -19,6 +21,7 @@ enum Scope {
     LatestFailed,
     Running,
     Auto,
+    Deployments,
 }
 impl Scope {
     fn includes(self, event: &Event) -> bool {
@@ -27,6 +30,7 @@ impl Scope {
             Self::Failed | Self::LatestFailed => event.status == "실패",
             Self::Running => event.status == "진행 중",
             Self::Auto => event.action == "자동 배포",
+            Self::Deployments => deployment(event),
         }
     }
 }
@@ -229,6 +233,7 @@ pub(super) struct Timeline {
     search: Entity<Input>,
     scope: Scope,
     days: Days,
+    outcome_page: usize,
     cursor: HistoryCursor,
     previous: gpui::Point<gpui::Pixels>,
 }
@@ -245,6 +250,7 @@ impl Timeline {
             return false;
         }
         self.days.page = 0;
+        self.outcome_page = 0;
         self.cursor.search(zone, all, query, self.scope, &self.days);
         true
     }
@@ -264,6 +270,7 @@ impl Dashboard {
                     && history.search == field
                 {
                     history.days.page = 0;
+                    history.outcome_page = 0;
                     history.cursor.search(
                         this.projects.zone,
                         this.projects.list.as_deref().unwrap_or_default(),
@@ -280,6 +287,7 @@ impl Dashboard {
                 search,
                 scope: Scope::All,
                 days: Days::default(),
+                outcome_page: 0,
                 cursor: HistoryCursor::default(),
                 previous,
             });
@@ -315,6 +323,7 @@ impl Dashboard {
                     history.search.update(cx, |s, cx| s.set(String::new(), cx));
                 } else if history.days.filtered() {
                     history.days = Days::default();
+                    history.outcome_page = 0;
                     history.cursor.search(
                         p.zone,
                         p.list.as_deref().unwrap_or_default(),
@@ -512,6 +521,7 @@ impl Dashboard {
             (Scope::Failed, "실패"),
             (Scope::Running, "진행 중"),
             (Scope::Auto, "자동 배포"),
+            (Scope::Deployments, "배포 추이"),
         ]
         .into_iter()
         .enumerate()
@@ -522,6 +532,7 @@ impl Dashboard {
                         if let Some(h) = &mut this.projects.timeline {
                             h.scope = scope;
                             h.days.page = 0;
+                            h.outcome_page = 0;
                             h.cursor.search(
                                 this.projects.zone,
                                 this.projects.list.as_deref().unwrap_or_default(),
@@ -608,6 +619,7 @@ impl Dashboard {
                                     if let Some(h) = &mut this.projects.timeline {
                                         h.scope = Scope::All;
                                         h.days = Days::default();
+                                        h.outcome_page = 0;
                                         h.cursor = HistoryCursor::default();
                                         h.search.update(cx, |s, cx| s.set(String::new(), cx));
                                     }
@@ -627,7 +639,11 @@ impl Dashboard {
             )
             .child(filters)
             .children(summary)
-            .children(history.days.selection(cx));
+            .children(history.days.selection(cx))
+            .when(
+                history.scope == Scope::Deployments && !rows.is_empty(),
+                |r| r.child(history.outcomes(self.projects.zone, &rows, selected, cx)),
+            );
         if rows.is_empty() {
             return panel.child(label(
                 if all.iter().all(|p| p.history.is_empty()) {

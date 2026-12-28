@@ -227,6 +227,7 @@ impl Dashboard {
         let p = &mut self.projects;
         if let Some(t) = &mut p.timeline {
             t.days.selected = day;
+            t.outcome_page = 0;
             t.days.expanded = false;
             t.cursor.search(
                 p.zone,
