@@ -13,6 +13,8 @@ use std::{
 
 #[path = "storage_list.rs"]
 mod list;
+#[path = "storage_path.rs"]
+mod storage_path;
 #[path = "storage_sort.rs"]
 mod storage_sort;
 #[path = "storage_usage.rs"]
@@ -45,6 +47,7 @@ pub(super) struct State {
     view: View,
     usage: Option<usage::Panel>,
     path_anchor: gpui::ScrollAnchor,
+    path_expanded: bool,
     page: usize,
     busy: Option<&'static str>,
     progress: Arc<AtomicU64>,
@@ -66,6 +69,7 @@ impl State {
         let scroll = gpui::ScrollHandle::new();
         Self {
             path_anchor: gpui::ScrollAnchor::for_handle(scroll.clone()),
+            path_expanded: false,
             scroll,
             view: View::default(),
             usage: None,
@@ -175,6 +179,7 @@ impl State {
     }
 
     fn first_page(&mut self) {
+        self.path_expanded = false;
         self.usage = None;
         self.page = 0;
         self.scroll.set_offset(Default::default());
