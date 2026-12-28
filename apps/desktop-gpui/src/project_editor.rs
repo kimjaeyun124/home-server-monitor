@@ -1070,7 +1070,54 @@ impl Dashboard {
 
 #[cfg(test)]
 mod tests {
-    use super::{issue_position, next_field};
+    use super::{Kind, issue_position, next_field, route_preview};
+
+    #[test]
+    fn draft_paths_distinguish_local_only_and_public_protocols() {
+        let (local, _) = route_preview(Kind::Git, "8080", "01024", "", false);
+        let local = local.unwrap();
+        assert!(local.url.is_none());
+        assert_eq!(local.destination, "127.0.0.1:1024  →  컨테이너 8080");
+
+        for (https, url) in [(false, "http://app.test"), (true, "https://app.test")] {
+            let (route, note) = route_preview(Kind::Image, "80", "65535", "App.Test", https);
+            let route = route.unwrap();
+            assert_eq!(route.url.as_deref(), Some(url));
+            assert_eq!(route.destination, "127.0.0.1:65535  →  컨테이너 80");
+            assert_eq!(note.contains("발급"), https);
+        }
+    }
+
+    #[test]
+    fn compose_does_not_guess_container_ports_or_implicit_bindings() {
+        for kind in [Kind::Compose, Kind::Yaml] {
+            assert!(route_preview(kind, "80", "8040", "", false).0.is_none());
+            let (route, note) = route_preview(kind, "80", "8040", "app.test", false);
+            let route = route.unwrap();
+            assert_eq!(route.destination, "127.0.0.1:8040");
+            assert_eq!(route.url.as_deref(), Some("http://app.test"));
+            assert!(note.contains("Compose") && !note.contains("발급"));
+        }
+    }
+
+    #[test]
+    fn missing_and_untrusted_bindings_never_become_preview_addresses() {
+        for (internal, port, host, https) in [
+            ("80", "", "", false),
+            ("80", "8040", "", true),
+            ("80", "", "app.test", true),
+            ("80", "1023", "app.test", false),
+            ("80", "65536", "app.test", true),
+            ("0", "8040", "app.test", false),
+            ("api", "8040", "app.test", true),
+            ("80", "8040", "user@secret.test", true),
+            ("80", "8040", "app.test/path", false),
+        ] {
+            let (path, note) = route_preview(Kind::Image, internal, port, host, https);
+            assert!(path.is_none());
+            assert!(host.is_empty() || !note.contains(host));
+        }
+    }
 
     #[test]
     fn issue_navigation_wraps_both_ways_and_ignores_empty_results() {
