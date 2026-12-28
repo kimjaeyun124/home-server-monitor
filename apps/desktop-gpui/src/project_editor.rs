@@ -286,6 +286,30 @@ fn show_field(scroll: gpui::ScrollHandle) -> impl IntoElement {
 }
 
 impl Dashboard {
+    pub(super) fn return_to_variable(
+        &mut self,
+        name: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let p = &self.projects;
+        let Some(Request::Publish { spec, .. }) = &p.pending else {
+            return;
+        };
+        let Some(edit) = &p.edit else { return };
+        if !matches!(spec.env.get(name), Some(Some(_))) {
+            return;
+        }
+        let Some(row) = edit.variables.iter().find(|v| text(&v.key, cx) == name) else {
+            return;
+        };
+        let input = if row.saved { &row.value } else { &row.key };
+        let focus = input.read(cx).focus.clone();
+        edit.reveal_focus.set(true);
+        self.back_from_project_review(w, cx);
+        w.focus(&focus, cx);
+    }
+
     pub(super) fn return_to_binding(
         &mut self,
         binding: project_review::Binding,
