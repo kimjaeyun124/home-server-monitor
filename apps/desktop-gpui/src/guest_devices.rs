@@ -18,6 +18,8 @@ enum Scope {
 pub(super) struct Devices {
     scope: Scope,
     page: usize,
+    search: Option<Entity<Input>>,
+    expanded: Option<String>,
 }
 
 impl Scope {
@@ -36,7 +38,81 @@ impl Scope {
     }
 }
 
+fn matches((key, value): (&str, &str), flags: &[&str], query: &str) -> bool {
+    let visible = format!("{key} {value} {}", flags.join(" ")).to_lowercase();
+    query.split_whitespace().all(|word| visible.contains(word))
+}
+
 impl Devices {
+    fn first_page(&mut self) {
+        self.page = 0;
+        self.expanded = None;
+    }
+
+    fn toggle(&mut self, key: &str) {
+        self.expanded = (self.expanded.as_deref() != Some(key)).then(|| key.to_owned());
+    }
+
+    fn search_box(
+        search: &Entity<Input>,
+        items: &[&(String, String)],
+        cx: &Context<Dashboard>,
+    ) -> Div {
+        let count = items.len();
+        let unique = (count == 1).then(|| items[0].0.clone());
+        row()
+            .gap(px(7.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(search.clone())
+                    .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
+                        let key = e.keystroke.key.as_str();
+                        if !matches!(key, "escape" | "enter") {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        let Some(s) = &mut this.pve.selected else {
+                            return;
+                        };
+                        let devices = &mut s.recovery.devices;
+                        let Some(field) = &devices.search else { return };
+                        if e.is_held
+                            || field.read(cx).composing()
+                            || e.keystroke.modifiers != Default::default()
+                        {
+                            return;
+                        }
+                        if key == "enter" {
+                            if let Some(name) = &unique {
+                                devices.toggle(name);
+                                cx.notify();
+                            }
+                        } else if field.read(cx).text.is_empty() {
+                            devices.search = None;
+                            w.focus(&this.focus, cx);
+                            cx.notify();
+                        } else {
+                            field.update(cx, |i, c| i.set(String::new(), c));
+                        }
+                    })),
+            )
+            .child(label(format!("{count}개 일치"), 12., MUTED).flex_shrink_0())
+            .when(!search.read(cx).text.is_empty(), |r| {
+                r.child(button("cfg-clear", "지우기", false).on_click(cx.listener(
+                    |this, _, w, cx| {
+                        if let Some(s) = &this.pve.selected
+                            && let Some(search) = &s.recovery.devices.search
+                        {
+                            search.update(cx, |i, c| i.set(String::new(), c));
+                            w.focus(&search.read(cx).focus.clone(), cx);
+                        }
+                    },
+                )))
+            })
+    }
+
     pub(super) fn render(&self, cfg: &Configuration, cx: &Context<Dashboard>) -> Div {
         let total = cfg.disks.len() + cfg.networks.len();
         if total == 0 {
@@ -46,7 +122,19 @@ impl Devices {
                 MUTED,
             );
         }
-        let items = self.scope.rows(cfg);
+        let mut items = self.scope.rows(cfg);
+        if let Some(field) = &self.search {
+            let query = field.read(cx).text.trim().to_lowercase();
+            if !query.is_empty() {
+                items.retain(|(k, v)| {
+                    matches(
+                        (k, v),
+                        cfg.options.get(k).map_or(&[], Vec::as_slice),
+                        &query,
+                    )
+                });
+            }
+        }
         let pages = items.len().div_ceil(PAGE);
         let page = self.page.min(pages.saturating_sub(1));
         let mut tabs = row().flex_wrap().gap(px(4.));
@@ -71,35 +159,84 @@ impl Devices {
                     .child(label(count.to_string(), 12., color))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(s) = &mut this.pve.selected {
-                            s.recovery.devices = Devices { scope, page: 0 };
+                            s.recovery.devices.scope = scope;
+                            s.recovery.devices.first_page();
                             cx.notify();
                         }
                     })),
             );
         }
+        tabs = tabs.child(
+            button(
+                "cfg-search",
+                if self.search.is_some() {
+                    "검색 닫기"
+                } else {
+                    "장치 검색"
+                },
+                self.search.is_some(),
+            )
+            .on_click(cx.listener(|this, _, w, cx| {
+                if let Some(s) = &mut this.pve.selected {
+                    let d = &mut s.recovery.devices;
+                    if d.search.take().is_none() {
+                        let search =
+                            Input::new(cx, "장치명, 경로, 브리지, IP 또는 설정", "", false);
+                        cx.observe(&search, |this, input, cx| {
+                            if let Some(s) = &mut this.pve.selected
+                                && s.recovery.devices.search.as_ref() == Some(&input)
+                            {
+                                s.recovery.devices.first_page();
+                                cx.notify();
+                            }
+                        })
+                        .detach();
+                        w.focus(&search.read(cx).focus.clone(), cx);
+                        d.search = Some(search);
+                    }
+                    d.first_page();
+                    cx.notify();
+                }
+            })),
+        );
+        let mut search = self
+            .search
+            .as_ref()
+            .map(|field| Self::search_box(field, &items, cx));
         if pages > 1 {
             let turn = |id, title, index| {
                 button(id, title, false).on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(s) = &mut this.pve.selected {
                         s.recovery.devices.page = index;
+                        s.recovery.devices.expanded = None;
                         cx.notify();
                     }
                 }))
             };
-            tabs = tabs.child(
-                row()
-                    .ml_auto()
-                    .gap(px(4.))
-                    .when(page > 0, |r| {
-                        r.child(turn("cfg-prev", "이전", page.saturating_sub(1)))
-                    })
-                    .child(label(format!("{} / {pages}", page + 1), 12., MUTED))
-                    .when(page + 1 < pages, |r| {
-                        r.child(turn("cfg-next", "다음", page + 1))
-                    }),
-            );
+            let pager = row()
+                .ml_auto()
+                .gap(px(4.))
+                .when(page > 0, |r| {
+                    r.child(turn("cfg-prev", "이전", page.saturating_sub(1)))
+                })
+                .child(label(format!("{} / {pages}쪽", page + 1), 12., MUTED))
+                .when(page + 1 < pages, |r| {
+                    r.child(turn("cfg-next", "다음", page + 1))
+                });
+            if let Some(field) = search {
+                search = Some(field.child(pager));
+            } else {
+                tabs = tabs.child(pager);
+            }
         }
-        let mut list = col().gap(px(6.)).child(tabs);
+        let mut list = col().gap(px(6.)).child(tabs).children(search);
+        if items.is_empty() {
+            return list.child(label(
+                "이 분류에서 일치하는 장치가 없습니다. 분류나 검색어를 바꿔 보세요.",
+                12.,
+                MUTED,
+            ));
+        }
         if self.scope == Scope::Marked {
             list = list.child(label(
                 "읽기 전용·백업 제외·연결 해제가 설정된 장치입니다. 실제 백업 결과와 연결 상태는 별도로 확인하세요.",
@@ -108,6 +245,7 @@ impl Devices {
             ));
         }
         for (k, v) in items.into_iter().skip(PAGE * page).take(PAGE) {
+            let open = self.expanded.as_ref() == Some(k);
             let full = format!("{k}  ·  {v}");
             let icon_path = if k.starts_with("net") {
                 "M4 10h16v10H4z M12 2v8 M8 2h8 M8 15v1 M12 15v1 M16 15v1"
@@ -125,7 +263,12 @@ impl Devices {
                         .flex_shrink_0()
                         .truncate(),
                 )
-                .child(label(v.clone(), 13., INK).flex_1().min_w_0().truncate());
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(!open, |d| d.child(label(v.clone(), 13., INK).truncate())),
+                );
             if let Some(options) = cfg.options.get(k) {
                 for flag in options {
                     let (color, bg) = if *flag == "읽기 전용" {
@@ -143,9 +286,31 @@ impl Devices {
                     );
                 }
             }
+            let key = k.clone();
             list = list.child(
-                line.id(format!("cfg-device-{k}"))
-                    .tooltip(move |_, cx| cx.new(|_| ToolLabel(full.clone().into())).into()),
+                col()
+                    .id(format!("cfg-device-{k}"))
+                    .cursor_pointer()
+                    .rounded(px(6.))
+                    .hover(|s| s.bg(rgb(0xf4f7fb)))
+                    .child(line.child(icon(
+                        if open { "M6 9l6 6 6-6" } else { "M9 6l6 6-6 6" },
+                        MUTED,
+                        14.,
+                    )))
+                    .when(open, |d| {
+                        d.bg(rgb(0xf4f7fb))
+                            .child(label(v.clone(), 13., INK).px(px(24.)).pb(px(8.)))
+                    })
+                    .when(!open, |d| {
+                        d.tooltip(move |_, cx| cx.new(|_| ToolLabel(full.clone().into())).into())
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(s) = &mut this.pve.selected {
+                            s.recovery.devices.toggle(&key);
+                            cx.notify();
+                        }
+                    })),
             );
         }
         list
