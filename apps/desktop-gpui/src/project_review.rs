@@ -588,6 +588,38 @@ mod tests {
     }
 
     #[test]
+    fn active_names_only_need_a_warning_when_used_as_new() {
+        let existing = listed("api", 8080, "demo.test");
+        assert!(name_notice(&existing, true).is_none());
+        assert!(name_notice(&existing, false).unwrap().contains("이미 배포"));
+    }
+
+    #[test]
+    fn inactive_project_history_is_distinct_from_conflicting_container_ownership() {
+        let mut old = listed("api", 0, "");
+        old.config = None;
+        old.runtime = Some(Runtime::Missing);
+        old.history.push(crate::deploy_client::Event {
+            id: "event".into(),
+            time: String::new(),
+            release: "event".into(),
+            version: "a".into(),
+            action: "배포".into(),
+            status: "실패".into(),
+        });
+        assert!(name_notice(&old, true).unwrap().contains("이번 입력"));
+        assert!(
+            name_notice(&old, false)
+                .unwrap()
+                .contains("기존 이력에 추가")
+        );
+        old.history[0].status = "진행 중".into();
+        assert!(name_notice(&old, false).unwrap().contains("진행 중"));
+        old.runtime = Some(Runtime::Conflict);
+        assert!(name_notice(&old, false).unwrap().contains("관리 대상"));
+    }
+
+    #[test]
     fn port_conflicts_suggest_nearest_unlisted_number_even_when_neighbors_are_stopped() {
         let mut list = vec![listed("other", 8080, "")];
         let mut next = Spec {

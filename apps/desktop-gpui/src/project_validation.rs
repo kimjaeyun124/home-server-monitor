@@ -238,6 +238,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn suggested_names_skip_existing_projects_and_require_a_valid_collision() {
+        let names = [
+            "service",
+            "service-2",
+            "service-4",
+            "web-",
+            "web-2",
+            "앱",
+            "",
+        ];
+        for (name, expected) in [
+            ("service", Some("service-3")),
+            ("web-", Some("web-3")),
+            ("web", None),
+            ("앱", None),
+            ("", None),
+            ("Service", None),
+        ] {
+            assert_eq!(suggested_name(name, names.into_iter()).as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn truncation_keeps_suffixes_distinct_across_numeric_widths() {
+        let prefix = "a".repeat(34);
+        let name = format!("{prefix}-2");
+        let names: Vec<_> = (2..=9).map(|n| format!("{prefix}-{n}")).collect();
+        let next = suggested_name(&name, names.iter().map(String::as_str)).unwrap();
+        assert_eq!(next, format!("{}-10", "a".repeat(33)));
+        assert!(project_name(&next).is_ok());
+        assert!(!names.contains(&next));
+    }
+
+    #[test]
     fn project_names_match_the_published_name_limits() {
         assert!(project_name("a").is_ok());
         assert!(project_name(&format!("web-{}", "9".repeat(32))).is_ok());
