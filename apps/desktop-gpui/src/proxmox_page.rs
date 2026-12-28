@@ -1306,8 +1306,13 @@ impl Dashboard {
                         })
                         .child(self.guest_access(m, item, cx))
                 } else {
-                    body.child(self.guest_overview(m, item, cx))
-                        .child(self.guest_access(m, item, cx))
+                    body.child(self.guest_overview(
+                        m,
+                        item,
+                        w.viewport_size().width < px(1060.),
+                        cx,
+                    ))
+                    .child(self.guest_access(m, item, cx))
                 };
             } else {
                 body = body.child(self.pve_list(m, w, cx))
