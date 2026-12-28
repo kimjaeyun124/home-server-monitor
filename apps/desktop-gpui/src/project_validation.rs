@@ -70,9 +70,43 @@ fn variable<'a>(key: &'a str, seen: &mut BTreeSet<&'a str>) -> Option<&'static s
     None
 }
 
+pub(super) fn project_name(name: &str) -> Result<(), &'static str> {
+    (name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && name.len() <= 36
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'))
+    .then_some(())
+    .ok_or("이름은 영문 소문자로 시작하고 소문자·숫자·하이픈으로 36자까지 입력하세요.")
+}
+
+pub(super) fn internal_port(port: &str) -> Result<u16, &'static str> {
+    port.parse::<u16>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or("컨테이너 포트는 1~65535 사이로 입력하세요.")
+}
+
+pub(super) fn server_port(port: &str, has_domain: bool) -> Result<u16, &'static str> {
+    if port.is_empty() {
+        return if has_domain {
+            Err("도메인에 연결할 서버 로컬 포트를 입력하세요.")
+        } else {
+            Ok(0)
+        };
+    }
+    port.parse::<u16>()
+        .ok()
+        .filter(|n| *n >= 1024)
+        .ok_or("서버 로컬 포트는 1024~65535 사이로 입력하세요.")
+}
+
 #[derive(Default)]
 pub(super) struct Hints {
-    pub first: Option<Entity<Input>>,
+    pub first: Option<gpui::FocusHandle>,
+    pub name: Option<&'static str>,
+    pub internal: Option<&'static str>,
+    pub port: Option<&'static str>,
     pub source: Option<&'static str>,
     pub branch: Option<&'static str>,
     pub file: Option<&'static str>,
@@ -82,50 +116,92 @@ pub(super) struct Hints {
 
 impl Hints {
     pub fn count(&self) -> usize {
-        [self.source, self.branch, self.file, self.domain]
-            .iter()
-            .chain(&self.keys)
-            .flatten()
-            .count()
+        [
+            self.name,
+            self.source,
+            self.branch,
+            self.file,
+            self.internal,
+            self.port,
+            self.domain,
+        ]
+        .iter()
+        .chain(&self.keys)
+        .flatten()
+        .count()
     }
 
     pub fn read(edit: &Editor, cx: &App, required: bool) -> Self {
         let mut hints = Self::default();
         // 빈 필드도 검토 버튼의 이동 대상이다. 최초 입력 전에는 안내를 숨긴다.
-        let mut mark = |field: &Entity<Input>, issue: &'static str, show: bool| {
-            hints.first.get_or_insert_with(|| field.clone());
+        let mut mark = |focus: &gpui::FocusHandle, issue: &'static str, show: bool| {
+            hints.first.get_or_insert_with(|| focus.clone());
             (required || show).then_some(issue)
         };
+        if !edit.existing {
+            let name = text(&edit.name, cx);
+            if let Err(issue) = project_name(&name) {
+                hints.name = mark(&edit.name.read(cx).focus, issue, !name.is_empty());
+            }
+        }
         if edit.kind.repository() {
             let source = text(&edit.source, cx);
             let branch = text(&edit.branch, cx);
             let file = text(&edit.file, cx);
             if !github(&source) {
                 hints.source = mark(
-                    &edit.source,
+                    &edit.source.read(cx).focus,
                     REPOSITORY,
                     edit.checked_repository || !source.is_empty(),
                 );
             }
             if !branch_or_file(&branch, true) {
                 hints.branch = mark(
-                    &edit.branch,
+                    &edit.branch.read(cx).focus,
                     "브랜치는 글자·숫자·밑줄로 시작하고 200자까지 입력하세요. 공백과 연속된 점은 쓸 수 없습니다.",
                     !branch.is_empty(),
                 );
             }
             if !branch_or_file(&file, false) {
                 hints.file = mark(
-                    &edit.file,
+                    &edit.file.read(cx).focus,
                     "파일 경로는 저장소 기준 상대 경로로 241자까지 입력하세요. 공백과 상위 폴더 이동은 허용되지 않습니다.",
                     !file.is_empty(),
                 );
             }
+        } else if edit.kind == Kind::Image && text(&edit.source, cx).is_empty() {
+            hints.source = mark(
+                &edit.source.read(cx).focus,
+                "레지스트리 이미지 주소를 입력하세요.",
+                false,
+            );
+        } else if edit.kind == Kind::Yaml && !edit.stored_yaml && edit.yaml.is_none() {
+            hints.source = mark(
+                &edit.yaml_focus,
+                "배포할 Compose YAML을 붙여넣으세요.",
+                false,
+            );
+        }
+        if !edit.kind.compose() {
+            let internal = text(&edit.internal, cx);
+            if let Err(issue) = internal_port(&internal) {
+                hints.internal = mark(&edit.internal.read(cx).focus, issue, !internal.is_empty());
+            }
         }
         let address = text(&edit.domain, cx);
-        if !address.is_empty() && !domain(&address) {
+        let port = text(&edit.port, cx);
+        if let Err(issue) = server_port(&port, !address.is_empty()) {
+            hints.port = mark(&edit.port.read(cx).focus, issue, !port.is_empty());
+        }
+        if address.is_empty() && edit.https {
             hints.domain = mark(
-                &edit.domain,
+                &edit.domain.read(cx).focus,
+                "HTTPS에 사용할 도메인을 입력하세요.",
+                false,
+            );
+        } else if !address.is_empty() && !domain(&address) {
+            hints.domain = mark(
+                &edit.domain.read(cx).focus,
                 "도메인은 app.example.com처럼 입력하세요. 주소 앞의 https://와 포트, 경로는 빼세요.",
                 true,
             );
@@ -135,7 +211,8 @@ impl Hints {
         for var in &edit.variables {
             let key = var.key.read(cx).text.trim();
             hints.keys.push(
-                variable(key, &mut seen).and_then(|issue| mark(&var.key, issue, !key.is_empty())),
+                variable(key, &mut seen)
+                    .and_then(|issue| mark(&var.key.read(cx).focus, issue, !key.is_empty())),
             );
         }
         hints
@@ -149,6 +226,36 @@ pub(super) fn hint(view: Div, issue: &'static str) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_names_match_the_published_name_limits() {
+        assert!(project_name("a").is_ok());
+        assert!(project_name(&format!("web-{}", "9".repeat(32))).is_ok());
+        assert!(project_name(&"x".repeat(37)).is_err());
+        for invalid in ["", "9a", "Web", "-api", "web_api", "test/old", "app한"] {
+            assert!(project_name(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn only_server_ports_can_be_blank_and_only_without_a_domain() {
+        assert!(internal_port("").is_err());
+        assert_eq!(server_port("", false), Ok(0));
+        assert!(server_port("", true).is_err());
+        for s in ["1", "1023"] {
+            assert!(internal_port(s).is_ok());
+            assert!(server_port(s, false).is_err());
+        }
+        for s in ["1024", "65535"] {
+            let expected = s.parse::<u16>().unwrap();
+            assert_eq!(internal_port(s), Ok(expected));
+            assert_eq!(server_port(s, true), Ok(expected));
+        }
+        for s in ["0", "-1", "65536", "12.3", "443/tcp"] {
+            assert!(internal_port(s).is_err());
+            assert!(server_port(s, false).is_err());
+        }
+    }
 
     #[test]
     fn repository_requires_a_github_owner_and_one_repository() {
