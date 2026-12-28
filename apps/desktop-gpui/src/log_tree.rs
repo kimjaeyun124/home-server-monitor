@@ -336,11 +336,10 @@ impl Workspace {
         }
     }
 
-    fn log_slot(&self, c: &Container, cx: &Context<Self>) -> Option<usize> {
+    pub(super) fn log_slot(&self, c: &Container, cx: &Context<Self>) -> Option<usize> {
         self.logs.iter().position(|pane| {
-            pane.as_ref().is_some_and(|p| {
-                matches!(&p.read(cx).target, Target::Logs(item) if item.identifier() == c.identifier())
-            })
+            pane.as_ref()
+                .is_some_and(|p| same_log(&p.read(cx).target, c))
         })
     }
 
@@ -751,6 +750,37 @@ mod tests {
         let mut c = Container::from_snapshot(&snapshot).unwrap();
         c.project = project.map(str::to_owned);
         c
+    }
+
+    #[test]
+    fn renaming_keeps_the_active_log_but_changing_follow_mode_reopens_it() {
+        let current = Target::Logs(container("api", None, "", "running"));
+        let mut renamed = container("api-new", Some("shop"), "api:1", "running");
+        assert!(same_log(&current, &renamed));
+        assert!(keep_log(&current, &renamed, true));
+        assert!(!keep_log(&current, &renamed, false));
+
+        renamed.state = "exited".into();
+        assert!(same_log(&current, &renamed));
+        assert!(!keep_log(&current, &renamed, true));
+        let history = Target::Logs(renamed.clone());
+        renamed.state = "running".into();
+        assert!(!keep_log(&history, &renamed, true));
+    }
+
+    #[test]
+    fn neither_a_recreated_container_nor_a_shell_can_reuse_the_log() {
+        let original = container("api", None, "api:1", "running");
+        let snap = serde_json::from_value(serde_json::json!({
+            "id": format!("{}b", "a".repeat(63)), "name":"api","image":"api:1","state":"running"
+        }))
+        .unwrap();
+        let replacement = Container::from_snapshot(&snap).unwrap();
+        let log = Target::Logs(original.clone());
+        assert!(!same_log(&log, &replacement));
+        assert!(!keep_log(&log, &replacement, true));
+        assert!(!same_log(&Target::Shell(original.clone()), &original));
+        assert!(!keep_log(&Target::Host, &original, true));
     }
 
     #[test]
