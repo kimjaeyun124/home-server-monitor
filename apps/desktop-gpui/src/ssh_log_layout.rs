@@ -251,3 +251,74 @@ impl LogLayout {
         pair
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::point;
+
+    fn side_drag() -> Drag {
+        // 사이드바가 있는 창에서 분할선의 오른쪽 끝을 잡은 경우
+        Drag {
+            divider: Divider::Side,
+            start: 196.,
+            length: 1000.,
+            offset: 7.,
+            pressed: 783.,
+            position: 703.,
+        }
+    }
+
+    #[test]
+    fn pointer_is_relative_to_the_panes_and_preserves_the_grab_offset() {
+        let drag = side_drag();
+        assert_eq!(drag.line(703.), 500.);
+        assert_eq!(drag.ratio(703.), Some(0.5));
+        assert_eq!(drag.line(-10.), 344.);
+        assert_eq!(drag.line(1500.), 700.);
+        let stack = Drag {
+            divider: Divider::Stack,
+            length: 540.,
+            ..drag
+        };
+        assert_eq!(stack.line(0.), 138.);
+        assert_eq!(stack.line(1200.), 402.);
+        assert_eq!(
+            Drag {
+                length: 260.,
+                ..stack
+            }
+            .ratio(290.),
+            None
+        );
+    }
+
+    #[test]
+    fn releasing_over_the_other_divider_commits_only_the_grabbed_axis() {
+        let mut layout = LogLayout {
+            drag: Some(side_drag()),
+            stack: 0.65,
+            ..Default::default()
+        };
+        let release = point(px(653.), px(300.));
+        assert!(!layout.finish(Divider::Stack, release));
+        assert!(layout.finish(Divider::Side, release));
+        assert_eq!((layout.side, layout.stack), (0.45, 0.65));
+        assert!(!layout.finish(Divider::Side, point(px(800.), px(300.))));
+        assert_eq!(layout.side, 0.45);
+    }
+
+    #[test]
+    fn cancelled_drag_or_plain_click_keeps_previous_ratio_in_a_constrained_window() {
+        let mut layout = LogLayout {
+            side: 0.7,
+            drag: Some(side_drag()),
+            ..Default::default()
+        };
+        assert!(layout.cancel());
+        assert!(!layout.finish(Divider::Side, point(px(500.), px(300.))));
+        layout.drag = Some(side_drag());
+        assert!(layout.finish(Divider::Side, point(px(784.), px(300.))));
+        assert_eq!(layout.side, 0.7);
+    }
+}
