@@ -1074,3 +1074,50 @@ impl Dashboard {
             .child(pane.occlude())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requires_a_separate_click_only_for_final_cloud_changes() {
+        let zone = Arc::new(cf::Zone {
+            id: "a".repeat(32),
+            name: "example.com".into(),
+            status: "active".into(),
+            account: None,
+        });
+        let change = cf::Change {
+            zone: zone.as_ref().clone(),
+            before: None,
+            after: Some(cf::Fields {
+                kind: "A".into(),
+                name: "web.example.com".into(),
+                content: "192.0.2.1".into(),
+                ttl: 1,
+                proxied: Some(false),
+                priority: None,
+            }),
+        };
+        let tunnel = |p| Action::Tunnel(Box::new(p));
+        for action in [
+            Action::CloudConfirm(Box::new(change)),
+            Action::CloudDisconnect,
+            tunnel(tunnel_page::Prompt::Confirm(tunnel_page::Change::Create(
+                "lab".into(),
+            ))),
+        ] {
+            assert!(action.accepts_submit_click(1));
+            for count in [0, 2, 3] {
+                assert!(!action.accepts_submit_click(count));
+            }
+        }
+        for action in [
+            Action::CloudEdit(zone, None),
+            tunnel(tunnel_page::Prompt::New),
+            Action::Zone,
+        ] {
+            assert!(action.accepts_submit_click(2));
+        }
+    }
+}
