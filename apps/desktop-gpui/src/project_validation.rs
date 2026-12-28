@@ -103,7 +103,7 @@ pub(super) fn server_port(port: &str, has_domain: bool) -> Result<u16, &'static 
 
 #[derive(Default)]
 pub(super) struct Hints {
-    pub first: Option<gpui::FocusHandle>,
+    pub targets: Vec<gpui::FocusHandle>,
     pub name: Option<&'static str>,
     pub internal: Option<&'static str>,
     pub port: Option<&'static str>,
@@ -116,27 +116,17 @@ pub(super) struct Hints {
 
 impl Hints {
     pub fn count(&self) -> usize {
-        [
-            self.name,
-            self.source,
-            self.branch,
-            self.file,
-            self.internal,
-            self.port,
-            self.domain,
-        ]
-        .iter()
-        .chain(&self.keys)
-        .flatten()
-        .count()
+        self.targets.len()
     }
 
     pub fn read(edit: &Editor, cx: &App, required: bool) -> Self {
         let mut hints = Self::default();
-        // 빈 필드도 검토 버튼의 이동 대상이다. 최초 입력 전에는 안내를 숨긴다.
+        // 검토 전에는 이미 안내가 보이는 칸만 탐색한다.
         let mut mark = |focus: &gpui::FocusHandle, issue: &'static str, show: bool| {
-            hints.first.get_or_insert_with(|| focus.clone());
-            (required || show).then_some(issue)
+            (required || show).then(|| {
+                hints.targets.push(focus.clone());
+                issue
+            })
         };
         if !edit.existing {
             let name = text(&edit.name, cx);

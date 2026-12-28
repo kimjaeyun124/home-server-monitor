@@ -179,6 +179,50 @@ impl Editor {
         true
     }
 
+    pub(super) fn jump_issue(&self, reverse: bool, w: &mut Window, cx: &mut Context<Dashboard>) {
+        if self.discard.is_some() || self.branch_picker(cx).is_some() || self.finder.is_some() {
+            return;
+        }
+        let hints = validation::Hints::read(self, cx, self.reviewed);
+        // 수정 직후 현재 입력이 오류 목록에서 빠져도 바로 그 자리에서 이어 간다.
+        let fields = [
+            &self.name,
+            &self.source,
+            &self.branch,
+            &self.file,
+            &self.internal,
+            &self.port,
+            &self.domain,
+        ]
+        .into_iter()
+        .chain(self.variables.iter().flat_map(|v| [&v.key, &v.value]));
+        let mut before = 0;
+        let mut on_issue = false;
+        for field in fields {
+            let input = field.read(cx);
+            let focus = if self.kind == Kind::Yaml && field == &self.source {
+                &self.yaml_focus
+            } else {
+                &input.focus
+            };
+            let issue = hints.targets.get(before) == Some(focus);
+            if focus.is_focused(w) {
+                if input.composing() {
+                    return;
+                }
+                on_issue = issue;
+                break;
+            }
+            before += usize::from(issue);
+        }
+        let Some(next) = issue_position(before, on_issue, hints.count(), reverse) else {
+            return;
+        };
+        self.reveal_focus.set(true);
+        w.focus(&hints.targets[next], cx);
+        cx.notify();
+    }
+
     fn request(&self, cx: &App) -> Result<Request, &'static str> {
         let name = text(&self.name, cx);
         validation::project_name(&name)?;
@@ -238,6 +282,15 @@ impl Editor {
     }
 }
 
+fn issue_position(before: usize, on_issue: bool, count: usize, reverse: bool) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    Some(if reverse {
+        before.checked_sub(1).unwrap_or(last)
+    } else {
+        (before + usize::from(on_issue)) % count
+    })
+}
+
 fn next_field(current: Option<usize>, len: usize, reverse: bool) -> Option<usize> {
     let last = len.checked_sub(1)?;
     Some(match (reverse, current) {
@@ -255,8 +308,9 @@ fn show_field(scroll: gpui::ScrollHandle, issue: bool) -> impl IntoElement {
             let view = scroll.bounds();
             let top = view.top() + px(8.) - bounds.top();
             // 포트와 도메인처럼 한 행에 안내가 여러 개 붙을 수 있다.
-            let shift = if issue && bounds.bottom() + px(110.) > view.bottom() {
-                top
+            let shift = if issue && (top > px(0.) || bounds.bottom() + px(110.) > view.bottom()) {
+                // 긴 양식에서 돌아올 때 앞쪽 버튼이나 직전 변수도 함께 볼 수 있게 한다.
+                top + ((view.size.height - bounds.size.height - px(126.)) * 0.5).max(px(0.))
             } else {
                 top.max(px(0.)) + (view.bottom() - px(8.) - bounds.bottom()).min(px(0.))
             };
@@ -406,10 +460,7 @@ impl Dashboard {
         let hints = validation::Hints::read(e, cx, e.reviewed);
         let reveal = e.reveal_focus.take();
         let reveal_field = |focus: &gpui::FocusHandle| {
-            show_field(
-                self.projects.scroll.clone(),
-                e.reviewed && hints.first.as_ref() == Some(focus),
-            )
+            show_field(self.projects.scroll.clone(), hints.targets.contains(focus))
         };
         let focused = |field: &Entity<Input>| reveal && field.read(cx).focus.is_focused(w);
         let field = |title: &'static str, input: &Entity<Input>| {
@@ -426,6 +477,34 @@ impl Dashboard {
         // 변경 확인을 취소하면 마지막으로 편집하던 입력 칸에 돌아가야 한다.
         let keep_focus =
             |_: &gpui::MouseDownEvent, w: &mut Window, _: &mut App| w.prevent_default();
+        let issue_controls = |position: &'static str| {
+            let n = hints.count();
+            let caption = hints
+                .targets
+                .iter()
+                .position(|target| target.is_focused(w))
+                .map_or_else(
+                    || format!("입력 오류 {n}개"),
+                    |i| format!("입력 오류  {} / {n}", i + 1),
+                );
+            row()
+                .gap(px(7.))
+                .flex_wrap()
+                .child(label(caption, 12., ORANGE).min_w(px(106.)))
+                .children([(true, "이전  ⇧⌘G"), (false, "다음  ⌘G")].into_iter().map(
+                    |(back, title)| {
+                        control((position, usize::from(back)), title, false)
+                            .on_mouse_down(gpui::MouseButton::Left, keep_focus)
+                            .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                                if event.click_count() == 1
+                                    && let Some(edit) = &this.projects.edit
+                                {
+                                    edit.jump_issue(back, w, cx);
+                                }
+                            }))
+                    },
+                ))
+        };
         let mut form = card()
             .p(px(16.))
             .gap(px(12.))
@@ -451,6 +530,9 @@ impl Dashboard {
                             })),
                     ),
             )
+            .when(hints.count() > 1, |r| {
+                r.child(issue_controls("issues-above"))
+            })
             .when(!e.existing, |r| r.child(field("프로젝트 이름", &e.name)))
             .when_some(hints.name, validation::hint)
             .child(
@@ -668,15 +750,10 @@ impl Dashboard {
                     ),
             );
         }
-        if hints.count() > 0 {
-            form = form.child(label(
-                format!(
-                    "표시된 항목 {}개를 수정한 뒤 배포를 검토하세요.",
-                    hints.count()
-                ),
-                13.,
-                ORANGE,
-            ));
+        if hints.count() > 1 {
+            form = form.child(issue_controls("issues-below"));
+        } else if hints.count() == 1 {
+            form = form.child(label("입력 오류 1개  ·  ⌘G로 이동", 12., ORANGE));
         }
         form.child(
             row()
@@ -693,10 +770,12 @@ impl Dashboard {
                         .on_click(cx.listener(move |this, _, w, cx| {
                             if let Some(edit) = &mut this.projects.edit {
                                 edit.reviewed = true;
-                                if let Some(field) = validation::Hints::read(edit, cx, true).first {
+                                if let Some(field) =
+                                    validation::Hints::read(edit, cx, true).targets.first()
+                                {
                                     edit.reveal_focus.set(true);
                                     this.projects.reset_info();
-                                    w.focus(&field, cx);
+                                    w.focus(field, cx);
                                     cx.notify();
                                     return;
                                 }
