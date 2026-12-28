@@ -197,7 +197,7 @@ impl HistoryCursor {
 }
 
 // 키를 누른 직후 한 번만 보이게 하여 이후의 수동 스크롤을 방해하지 않는다.
-fn reveal_entry(scroll: gpui::ScrollHandle) -> impl IntoElement {
+pub(super) fn reveal_entry(scroll: gpui::ScrollHandle) -> impl IntoElement {
     gpui::canvas(
         move |item, w, _| {
             let view = scroll.bounds();
