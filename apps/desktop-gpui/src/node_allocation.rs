@@ -432,6 +432,92 @@ mod tests {
         assert_eq!((missing.cpu.total, empty.ram.total), (0, 0));
     }
 
+    fn scenario() -> (Preview, Vec<Item>) {
+        let items: Vec<Item> = serde_json::from_value(serde_json::json!([
+            {"type":"qemu","vmid":1,"node":"lab","status":"running","maxcpu":4,"maxmem":4096},
+            {"type":"lxc","vmid":2,"node":"lab","status":"stopped","maxcpu":2,"maxmem":512},
+            {"type":"qemu","vmid":3,"node":"lab","status":"stopped","maxcpu":1},
+            {"type":"qemu","vmid":4,"node":"west","status":"stopped","maxcpu":12},
+            {"type":"qemu","vmid":5,"node":"lab","status":"unknown","maxcpu":12},
+            {"type":"storage","vmid":6,"node":"lab","status":"stopped"}
+        ]))
+        .unwrap();
+        let preview = Preview {
+            node: "lab".into(),
+            client: Weak::new(),
+            page: 0,
+            chosen: items[1..3]
+                .iter()
+                .map(|item| (item.guest.vmid, item.guest.clone()))
+                .collect(),
+        };
+        (preview, items)
+    }
+
+    #[test]
+    fn previews_current_limits_and_keeps_incomplete_ram_distinct_from_cpu() {
+        let (mut preview, mut items) = scenario();
+        items[1].maxcpu = Some(6);
+        preview.reconcile(&items);
+        let (running, _) = groups(&items, "lab");
+        let options = stopped(&items, "lab").collect::<Vec<_>>();
+        assert_eq!(options.len(), 2);
+        let (total, added) = preview.projected(&running, &options);
+        assert_eq!(
+            (running.vms, running.containers, running.cpu.total),
+            (1, 0, 4)
+        );
+        assert_eq!(
+            (
+                total.vms,
+                total.containers,
+                total.cpu.total,
+                total.ram.total,
+                total.ram.unknown
+            ),
+            (2, 1, 11, 4608, 1)
+        );
+        assert_eq!(
+            (added.cpu.total, added.ram.total, added.ram.unknown),
+            (7, 512, 1)
+        );
+    }
+
+    #[test]
+    fn starting_a_choice_never_counts_it_twice_or_restores_it_on_stop() {
+        let (mut preview, mut items) = scenario();
+        items[1].guest.status = "running".into();
+        let current = |preview: &Preview, items: &[Item]| {
+            preview
+                .projected(
+                    &groups(items, "lab").0,
+                    &stopped(items, "lab").collect::<Vec<_>>(),
+                )
+                .0
+                .cpu
+                .total
+        };
+        assert_eq!(current(&preview, &items), 7);
+        preview.reconcile(&items);
+        assert_eq!(current(&preview, &items), 7);
+        items[1].guest.status = "stopped".into();
+        preview.reconcile(&items);
+        assert_eq!(current(&preview, &items), 5);
+    }
+
+    #[test]
+    fn removing_or_reusing_an_id_discards_the_choice_and_clamps_the_last_page() {
+        let (mut preview, mut items) = scenario();
+        preview.page = 2;
+        items[1].guest.name = "replacement".into();
+        items.remove(2);
+        preview.reconcile(&items);
+        assert!(preview.chosen.is_empty());
+        assert_eq!(preview.page, 0);
+        preview.reconcile(&[]);
+        assert_eq!(preview.page, 0);
+    }
+
     #[test]
     fn reports_known_lower_bound_and_omits_partial_ratios() {
         let mut ram = Resource::default();
