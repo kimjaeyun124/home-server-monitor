@@ -1458,6 +1458,9 @@ impl Dashboard {
                 body = body.child(label(note.clone(), 13., INK))
             }
             if settings || p.client.is_none() {
+                if settings {
+                    body = body.child(self.connection_card(m, cx));
+                }
                 body = body.child(self.pve_connection(p, cx));
                 if settings {
                     body = body.child(self.preferences(m, cx));

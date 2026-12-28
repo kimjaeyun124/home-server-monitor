@@ -31,20 +31,32 @@ pub(super) struct State {
     restore_failed: bool,
     check: Option<gpui::Task<()>>,
     retry: Option<(u32, u64)>,
-    last_check: Option<String>,
+    pub(super) last_check: Option<time::OffsetDateTime>,
     error: Option<&'static str>,
     pub(super) notice: Option<(String, u32)>,
 }
 
 impl State {
     fn checked(&mut self) {
-        let time = crate::ubuntu::clock(time::OffsetDateTime::now_utc());
-        let storage = if keychain::available() {
-            "키체인에 저장됨  ·  "
+        self.last_check = Some(time::OffsetDateTime::now_utc());
+    }
+
+    // 저장한 토큰을 읽은 시점에는 아직 도메인 조회가 성공하지 않았을 수 있다.
+    pub(super) fn lookup_summary(&self) -> (&'static str, Option<u32>) {
+        let status = if self.busy.is_some() {
+            "처리 중"
+        } else if self.retry.is_some() {
+            "재연결 대기"
+        } else if self.restore_failed {
+            "자동 연결 실패"
+        } else if self.error.is_some() {
+            "요청 실패"
+        } else if self.zones.is_some() {
+            "조회 완료"
         } else {
-            ""
+            "미연결"
         };
-        self.last_check = Some(format!("{storage}마지막 조회 {time}"));
+        (status, self.zones.as_ref().map(|z| z.info.total_count))
     }
 
     pub(super) fn writable(&self) -> bool {
@@ -437,8 +449,14 @@ impl Dashboard {
                             .gap(px(3.))
                             .child(bold("Cloudflare", 15.))
                             .child(label(status, 12., color))
-                            .when_some(state.last_check.as_ref(), |v, detail| {
-                                v.child(label(detail.clone(), 11., MUTED))
+                            .when_some(state.last_check, |v, at| {
+                                let storage = if keychain::available() {
+                                    "키체인에 저장됨  ·  "
+                                } else {
+                                    ""
+                                };
+                                let time = crate::ubuntu::clock(at);
+                                v.child(label(format!("{storage}마지막 조회 {time}"), 11., MUTED))
                             }),
                     )
                     .child(
