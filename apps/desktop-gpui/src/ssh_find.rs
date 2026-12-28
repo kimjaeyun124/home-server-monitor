@@ -468,6 +468,55 @@ mod tests {
     }
 
     #[test]
+    fn log_markers_count_occurrences_without_matching_parts_of_english_keys() {
+        let mut engine = new_engine(true);
+        engine.process_output(
+            concat!(
+                "[ERROR] err: failure CRIT FaTaL failed\r\n",
+                "error_rate warning_code terror warned exceptions\r\n",
+                "{\"level\":\"warning\",\"note\":\"ok\"}\r\n",
+                "오류가 발생했습니다. 연결 실패\r\n",
+                "WARN 경고 warnings\r\n"
+            )
+            .as_bytes(),
+        );
+        let options = Options {
+            regex: true,
+            case_sensitive: false,
+        };
+        let errors = options.search(&engine, LogMark::Error.pattern()).unwrap();
+        assert_eq!(errors.matches.len(), 8);
+        assert_eq!(
+            options
+                .search(&engine, LogMark::Warning.pattern())
+                .unwrap()
+                .matches
+                .len(),
+            4
+        );
+    }
+
+    #[test]
+    fn markers_follow_new_log_output_without_changing_literal_find() {
+        let mut engine = new_engine(true);
+        let options = Options {
+            regex: true,
+            ..Default::default()
+        };
+        let pattern = LogMark::Error.pattern();
+        assert!(options.search(&engine, pattern).unwrap().matches.is_empty());
+        engine.process_output(b"info\r\n[panic] exception\r\n");
+        assert_eq!(options.search(&engine, pattern).unwrap().matches.len(), 2);
+        assert!(
+            Options::default()
+                .search(&engine, pattern)
+                .unwrap()
+                .matches
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn identical_literal_queries_respect_each_log_buffers_own_matches() {
         let mut api = new_engine(true);
         let mut worker = new_engine(true);
