@@ -1,5 +1,4 @@
 //! 저장 공간에서 사용하는 파일 목록과 전송 확인 화면.
-use super::storage_sort::regular_bytes;
 use super::*;
 use crate::dashboard::console::ToolLabel;
 use time::{OffsetDateTime, UtcOffset};
@@ -18,7 +17,7 @@ fn control(id: impl Into<gpui::ElementId>, label: &'static str, active: bool) ->
         .border_color(rgb(if active { 0xc7d9ff } else { LINE }))
 }
 
-fn size_label(size: u64) -> String {
+pub(super) fn size_label(size: u64) -> String {
     if size < 1024 {
         return format!("{size} B");
     }
@@ -309,18 +308,21 @@ impl Dashboard {
     fn folder_rows(&self, list: &Listing, active: bool, cx: &Context<Self>) -> Div {
         let f = &self.files;
         let filter = &f.search.read(cx).text;
-        let items = f.view.items(list, &f.mode, filter);
-        let count = items.len();
+        let mut items = f.view.items(list, &f.mode, filter);
         let browsing = matches!(f.mode, Mode::Browse);
+        let usage = f.usage.as_ref().filter(|_| browsing).map(|panel| {
+            let chart = self.file_usage(panel, &items, !filter.trim().is_empty(), cx);
+            panel.filter(&mut items);
+            chart
+        });
+        let count = items.len();
         let mut summary =
             row()
                 .flex_wrap()
                 .gap(px(6.))
                 .child(label(format!("{count}개 항목"), 12., MUTED));
         if browsing && items.iter().any(|i| i.kind == Kind::File) {
-            let size = regular_bytes(&items)
-                .map(size_label)
-                .unwrap_or_else(|| "합계 범위 초과".into());
+            let size = usage::file_total(&items);
             summary = summary.child(label(format!("  ·  파일 합계 {size}"), 12., INK));
         }
         if list.skipped > 0 {
@@ -336,6 +338,7 @@ impl Dashboard {
             .when(browsing, |v| {
                 v.child(self.file_filters(!filter.is_empty(), cx))
             })
+            .when_some(usage, |v, chart| v.child(chart))
             .child(summary)
             .child(
                 row()
@@ -360,7 +363,10 @@ impl Dashboard {
                     .child(div().w(px(135.))),
             )
             .when(count == 0, |r| {
-                let hint = if !filter.trim().is_empty() || (browsing && f.view.scope != Scope::All)
+                let hint = if !filter.trim().is_empty()
+                    || (browsing
+                        && (f.view.scope != Scope::All
+                            || f.usage.as_ref().is_some_and(|u| u.selected.is_some())))
                 {
                     "검색 결과가 없습니다."
                 } else if matches!(f.mode, Mode::Move { .. }) {
@@ -403,19 +409,34 @@ impl Dashboard {
                 button(("file-type", id), title, self.files.view.scope == scope).on_click(
                     cx.listener(move |this, _, _, cx| {
                         this.files.view.scope = scope;
+                        this.files.usage = None;
                         this.files.page = 0;
                         cx.notify();
                     }),
                 ),
             );
         }
-        tabs.when(searching || self.files.view != View::default(), |v| {
-            v.child(
-                button("file-reset", "초기화", false)
-                    .ml_auto()
-                    .on_click(cx.listener(|this, _, _, cx| this.files.reset_view(cx))),
-            )
-        })
+        if matches!(self.files.view.scope, Scope::All | Scope::Files) {
+            tabs = tabs.child(
+                control("file-usage", "확장자별 용량", self.files.usage.is_some()).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.files.usage = this.files.usage.is_none().then(usage::Panel::default);
+                        this.files.page = 0;
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        tabs.when(
+            searching || self.files.view != View::default() || self.files.usage.is_some(),
+            |v| {
+                v.child(
+                    button("file-reset", "초기화", false)
+                        .ml_auto()
+                        .on_click(cx.listener(|this, _, _, cx| this.files.reset_view(cx))),
+                )
+            },
+        )
     }
 
     fn file_column(

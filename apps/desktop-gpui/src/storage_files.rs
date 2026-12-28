@@ -15,6 +15,8 @@ use std::{
 mod list;
 #[path = "storage_sort.rs"]
 mod storage_sort;
+#[path = "storage_usage.rs"]
+mod usage;
 use storage_sort::{Column, Scope, View};
 
 enum Mode {
@@ -41,6 +43,7 @@ pub(super) struct State {
     name: Entity<Input>,
     search: Entity<Input>,
     view: View,
+    usage: Option<usage::Panel>,
     path_anchor: gpui::ScrollAnchor,
     page: usize,
     busy: Option<&'static str>,
@@ -54,6 +57,9 @@ impl State {
         let search = Input::new(cx, "현재 폴더 검색", "", false);
         cx.observe(&search, |this, _, cx| {
             this.files.page = 0;
+            if let Some(panel) = &mut this.files.usage {
+                panel.page = 0;
+            }
             cx.notify();
         })
         .detach();
@@ -62,6 +68,7 @@ impl State {
             path_anchor: gpui::ScrollAnchor::for_handle(scroll.clone()),
             scroll,
             view: View::default(),
+            usage: None,
             owner: Arc::new(()),
             session: None,
             listing: None,
@@ -125,6 +132,16 @@ impl State {
                 self.search.update(cx, |i, cx| i.set(String::new(), cx));
                 return true;
             }
+            if matches!(self.mode, Mode::Browse)
+                && let Some(panel) = &mut self.usage
+            {
+                if panel.selected.take().is_none() {
+                    self.usage = None;
+                }
+                self.page = 0;
+                cx.notify();
+                return true;
+            }
             if matches!(self.mode, Mode::Browse) && self.view != View::default() {
                 self.reset_view(cx);
                 return true;
@@ -142,6 +159,7 @@ impl State {
 
     fn reset_view(&mut self, cx: &mut Context<Dashboard>) {
         self.view = View::default();
+        self.usage = None;
         self.page = 0;
         self.search.update(cx, |i, cx| i.set(String::new(), cx));
         cx.notify();
@@ -157,6 +175,7 @@ impl State {
     }
 
     fn first_page(&mut self) {
+        self.usage = None;
         self.page = 0;
         self.scroll.set_offset(Default::default());
     }
