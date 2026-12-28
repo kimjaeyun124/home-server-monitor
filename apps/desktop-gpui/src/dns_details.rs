@@ -146,3 +146,37 @@ pub(super) fn view(record: &Arc<cf::Record>, cx: &Context<Dashboard>) -> Div {
             ))
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn name_and_content_retain_quotes_spaces_and_unicode_independently() {
+        let payload = format!("  \"{}\" \"{}\"  ", "한글".repeat(150), "check ".repeat(35));
+        let mut fields = cf::Fields {
+            kind: "TXT".into(),
+            name: "_verify.example.com.".into(),
+            content: payload.clone(),
+            ttl: 1,
+            proxied: None,
+            priority: None,
+        };
+        assert_eq!(Part::Name.text(&fields), "_verify.example.com.");
+        assert_eq!(Part::Content.text(&fields), payload);
+        fields.content.clear();
+        assert!(Part::Content.text(&fields).is_empty());
+    }
+
+    #[test]
+    fn last_change_crosses_the_korean_year_boundary_and_skips_unknown_times() {
+        for input in ["2026-12-31T15:01:02.120Z", "2027-01-01T00:01:02+09:00"] {
+            assert_eq!(
+                modified(Some(input)).as_deref(),
+                Some("2027.01.01  00:01:02 KST")
+            );
+        }
+        assert_eq!(modified(None), None);
+        assert_eq!(modified(Some("not a timestamp")), None);
+    }
+}
