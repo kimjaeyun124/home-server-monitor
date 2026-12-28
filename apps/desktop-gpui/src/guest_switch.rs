@@ -391,6 +391,22 @@ mod tests {
     }
 
     #[test]
+    fn new_risks_require_review_even_when_the_number_of_warnings_stays_the_same() {
+        let shown = ["배포 진행 중".into(), "SSH 종료".into()];
+        assert!(has_new_warnings(
+            &shown,
+            &["결과 미확인".into(), "SSH 종료".into()]
+        ));
+        assert!(has_new_warnings(&[], &shown));
+        assert!(!has_new_warnings(
+            &shown,
+            &["SSH 종료".into(), "배포 진행 중".into()]
+        ));
+        assert!(!has_new_warnings(&shown, &["SSH 종료".into()]));
+        assert!(!has_new_warnings(&shown, &[]));
+    }
+
+    #[test]
     fn changing_vm_address_requires_the_same_session_guest_and_endpoint() {
         let active = Arc::new(());
         let other = Arc::new(());
