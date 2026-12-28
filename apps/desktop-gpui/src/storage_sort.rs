@@ -91,11 +91,11 @@ impl View {
     }
 }
 
-pub(super) fn regular_bytes(items: &[&Entry]) -> Option<u64> {
+pub(super) fn regular_bytes(items: &[&Entry]) -> Option<u128> {
     items
         .iter()
         .filter(|i| i.kind == Kind::File)
-        .try_fold(0_u64, |sum, i| sum.checked_add(i.size))
+        .try_fold(0_u128, |sum, i| sum.checked_add(u128::from(i.size)))
 }
 
 #[cfg(test)]
