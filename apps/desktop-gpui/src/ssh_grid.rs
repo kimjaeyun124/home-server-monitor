@@ -1,6 +1,6 @@
 //! Kerminal의 셀 좌표를 기준으로 그려서 리사이즈와 복사 위치를 PTY에 맞춘다.
 use super::*;
-use gpui::{TextAlign, TextRun, fill};
+use gpui::{CursorStyle, DispatchPhase, Hitbox, MouseUpEvent, TextAlign, TextRun, fill};
 use kerminal_terminal::{TerminalColor, snapshot::TerminalCursorShape};
 
 pub(super) fn metrics(size: u8) -> (f32, f32, f32) {
@@ -21,8 +21,127 @@ fn log_position(height: f32, rows: u16, history: usize, offset: usize) -> Option
     Some((top, thumb))
 }
 
+// 본문 오른쪽의 기존 여백 안에서만 손잡이를 잡을 수 있다.
+pub(super) fn rail_area(bounds: Bounds<Pixels>, w: &mut Window) -> Hitbox {
+    w.insert_hitbox(
+        Bounds::new(
+            point(bounds.right(), bounds.top()),
+            size(px(8.), bounds.size.height),
+        ),
+        gpui::HitboxBehavior::Normal,
+    )
+}
+
+#[derive(Clone, Copy)]
+struct Rail {
+    start: f32,
+    height: f32,
+    top: f32,
+    thumb: f32,
+    history: usize,
+}
+
+impl Rail {
+    fn grip(self, pointer: f32) -> f32 {
+        let fraction = (pointer - self.start - self.top) / self.thumb;
+        if (0.0..=1.0).contains(&fraction) {
+            fraction
+        } else {
+            0.5
+        }
+    }
+
+    fn offset(self, pointer: f32, grip: f32) -> usize {
+        let travel = self.height - self.thumb;
+        if travel <= 0. {
+            return 0;
+        }
+        let fraction = ((pointer - self.start - grip * self.thumb) / travel).clamp(0., 1.);
+        ((1. - fraction) * self.history as f32).round() as usize
+    }
+}
+
 impl Pane {
-    pub(super) fn paint(&self, b: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
+    fn seek_log(&mut self, rail: Rail, position: Pixels, grip: f32, cx: &mut Context<Self>) {
+        self.wheel = 0.;
+        self.engine
+            .get_mut()
+            .scroll_to_offset(rail.offset(position.into(), grip));
+        cx.notify();
+    }
+
+    fn handle_rail(&self, rail: Rail, hit: Hitbox, w: &mut Window, cx: &mut Context<Self>) {
+        w.set_cursor_style(
+            if self.log_grip.is_some() {
+                CursorStyle::ClosedHand
+            } else {
+                CursorStyle::OpenHand
+            },
+            &hit,
+        );
+        let pane = cx.entity();
+        w.on_mouse_event(move |e: &MouseDownEvent, phase, w, cx| {
+            // 끄는 도중 가려졌다가 다시 열린 패널에는 이전 놓기 이벤트가 도착하지 않을 수 있다.
+            if phase == DispatchPhase::Capture
+                && e.button == MouseButton::Left
+                && pane.read(cx).log_grip.is_some()
+            {
+                pane.update(cx, |p, cx| {
+                    p.log_grip = None;
+                    cx.notify();
+                });
+            }
+            if phase == DispatchPhase::Bubble && e.button == MouseButton::Left && hit.is_hovered(w)
+            {
+                pane.update(cx, |p, cx| {
+                    let grip = rail.grip(e.position.y.into());
+                    p.log_grip = Some(grip);
+                    w.focus(&p.input_focus(cx), cx);
+                    p.seek_log(rail, e.position.y, grip, cx);
+                    cx.stop_propagation();
+                });
+            }
+        });
+        // 포인터가 셸이나 다른 패널 위로 넘어가도 처음 잡은 로그만 움직인다.
+        let pane = cx.entity();
+        w.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture
+                && let Some(grip) = pane.read(cx).log_grip
+            {
+                pane.update(cx, |p, cx| {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        p.seek_log(rail, e.position.y, grip, cx);
+                        cx.stop_propagation();
+                    } else {
+                        p.log_grip = None;
+                        cx.notify();
+                    }
+                });
+            }
+        });
+        let pane = cx.entity();
+        w.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture
+                && e.button == MouseButton::Left
+                && pane.read(cx).log_grip.is_some()
+            {
+                pane.update(cx, |p, cx| {
+                    if let Some(grip) = p.log_grip.take() {
+                        p.seek_log(rail, e.position.y, grip, cx);
+                        cx.stop_propagation();
+                    }
+                });
+            }
+        });
+    }
+
+    pub(super) fn paint(
+        &mut self,
+        b: Bounds<Pixels>,
+        rail: Option<Hitbox>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let log = self.target.read_only();
         let colors = terminal_theme::colors(w, cx);
         let (cw, ch, font) = metrics(self.font_size);
@@ -147,7 +266,7 @@ impl Pane {
                 }
             }
         }
-        if log
+        if let Some(area) = rail
             && let Some((y, h)) = log_position(
                 f32::from(b.size.height),
                 rows,
@@ -155,9 +274,14 @@ impl Pane {
                 frame.scrollback_offset,
             )
         {
-            let x = b.right() + px(3.);
-            let rail = Bounds::new(point(x, b.origin.y), size(px(3.), b.size.height));
-            let thumb = Bounds::new(point(x, b.origin.y + px(y)), size(px(3.), px(h)));
+            let width = if area.is_hovered(w) || self.log_grip.is_some() {
+                6.
+            } else {
+                3.
+            };
+            let x = b.right() + px((8. - width) * 0.5);
+            let rail = Bounds::new(point(x, b.origin.y), size(px(width), b.size.height));
+            let thumb = Bounds::new(point(x, b.origin.y + px(y)), size(px(width), px(h)));
             w.paint_quad(fill(rail, rgb(colors.rule).alpha(0.65)));
             let tint = if frame.scrollback_offset == 0 {
                 colors.muted
@@ -165,6 +289,24 @@ impl Pane {
                 colors.accent
             };
             w.paint_quad(fill(thumb, rgb(tint).alpha(0.8)));
+            if h < f32::from(b.size.height) {
+                self.handle_rail(
+                    Rail {
+                        start: b.origin.y.into(),
+                        height: b.size.height.into(),
+                        top: y,
+                        thumb: h,
+                        history: frame.history_size,
+                    },
+                    area,
+                    w,
+                    cx,
+                );
+            } else {
+                self.log_grip = None;
+            }
+        } else {
+            self.log_grip = None;
         }
         let cur = frame.cursor;
         if !log && self.ready && cur.visible && frame.scrollback_offset == 0 {
