@@ -1693,6 +1693,57 @@ mod target_tests {
     }
 
     #[test]
+    fn power_review_requires_the_same_guest_and_action_at_click_time() {
+        let selected: Item = serde_json::from_str(
+            r#"{"type":"qemu","node":"lab-1","vmid":711,"name":"api","status":"running"}"#,
+        )
+        .unwrap();
+        let selected = Item {
+            power: true,
+            ..selected
+        };
+        let shown = (&selected.guest, Power::Shutdown);
+        assert!(power_review_matches(shown, Some(shown), Some(&selected)));
+        assert!(!power_review_matches(shown, None, Some(&selected)));
+        assert!(!power_review_matches(shown, Some(shown), None));
+        assert!(!power_review_matches(
+            shown,
+            Some((&selected.guest, Power::Reboot)),
+            Some(&selected)
+        ));
+        for other in [sample("qemu", "new-api"), sample("lxc", "api")] {
+            assert!(!power_review_matches(
+                shown,
+                Some((&other, Power::Shutdown)),
+                Some(&selected)
+            ));
+            let replaced = Item {
+                guest: other,
+                ..selected.clone()
+            };
+            assert!(!power_review_matches(shown, Some(shown), Some(&replaced)));
+        }
+    }
+
+    #[test]
+    fn power_review_requires_available_controls_even_if_the_id_is_unchanged() {
+        let mut item: Item = serde_json::from_str(
+            r#"{"type":"lxc","node":"lab-1","vmid":711,"name":"job","status":"stopped"}"#,
+        )
+        .unwrap();
+        let guest = item.guest.clone();
+        let shown = (&guest, Power::Start);
+        assert!(!power_review_matches(shown, Some(shown), Some(&item)));
+        item.power = true;
+        assert!(power_review_matches(shown, Some(shown), Some(&item)));
+        item.lock = Some("snapshot".into());
+        assert!(!power_review_matches(shown, Some(shown), Some(&item)));
+        item.lock = None;
+        item.guest.status = "running".into();
+        assert!(!power_review_matches(shown, Some(shown), Some(&item)));
+    }
+
+    #[test]
     fn memory_caption_distinguishes_nearly_full_from_full_and_stopped() {
         let gib = 1u64 << 30;
         let mut item: Item = serde_json::from_value(serde_json::json!({
