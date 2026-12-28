@@ -50,12 +50,15 @@ const HELP: &[Section] = &[
     ),
     (
         "검색·로그",
-        "Aa는 대소문자 구분, .*는 정규식 검색입니다. 검색은 패널별로 적용되며 로그 이동 키는 검색창을 닫고 사용하세요.",
+        "Aa는 대소문자 구분, .*는 정규식입니다. 로그 검색 중 ↻는 새 출력을 뜻합니다. 본문 이동은 검색을 닫은 뒤 사용하세요.",
         &[
-            ("셸 또는 로그 본문 검색", "⌘F"),
+            ("셸·로그 본문 또는 로그 목록 검색", "⌘F"),
+            ("로그 목록에서 선택 후 열기", "↑  /  ↓  /  Enter"),
             ("두 로그에서 함께 찾기", "⇧⌘F"),
             ("로그 오류·경고 찾기와 전환", "⇧⌘E"),
             ("다음·이전 검색 결과", "Enter  /  ⇧Enter"),
+            ("다음·이전 결과로 반복 이동", "⌘G  /  ⇧⌘G"),
+            ("로그 검색 중 최신 일치 항목 찾기", "⌥Enter"),
             ("검색 닫기 또는 확대 화면에서 복귀", "Esc"),
             ("로그 크게 보기·원래 배치로 복귀", "⌘Enter"),
             ("로그 한 줄씩 이동", "↑  /  ↓"),
@@ -73,34 +76,72 @@ pub(super) struct Guide {
 }
 
 fn normalize(text: &str) -> String {
-    text.to_lowercase()
+    let text = text
+        .trim()
+        .to_lowercase()
+        .replace("커맨드", "⌘")
+        .replace("옵션", "⌥")
+        .replace("시프트", "⇧")
+        .replace("컨트롤", "⌃")
+        .replace("백스페이스", "backspace")
+        .replace("엔터", "enter")
+        .replace("리턴", "enter")
+        .replace("return", "enter")
         .replace("command", "⌘")
         .replace("cmd", "⌘")
         .replace("option", "⌥")
         .replace("alt", "⌥")
         .replace("shift", "⇧")
         .replace("control", "⌃")
-        .replace("ctrl", "⌃")
-        .replace('-', "−")
+        .replace("ctrl", "⌃");
+    // cmd-shift-d의 구분자와 cmd -의 축소 키를 구별한다.
+    if let Some(base) = text.strip_suffix('-') {
+        format!("{} −", base.replace('-', " "))
+    } else {
+        text.replace('-', " ")
+    }
 }
 
 fn matches(query: &str, group: &str, title: &str, key: &str) -> bool {
-    let line = format!("{group} {title} {key}").to_lowercase();
-    // 조합 사이의 +는 구분자이고 마지막 + 자체는 글자 확대 키다.
-    if query.trim_end().ends_with('+') && !key.contains('+') {
-        return false;
-    }
-    query
-        .split(|c: char| c.is_whitespace() || c == '+')
+    let line = format!("{group} {title}").to_lowercase();
+    let modifiers = ['⌘', '⌥', '⇧', '⌃'];
+    let words: Vec<_> = query
+        .split(|c: char| c.is_whitespace() || c == '+' || modifiers.contains(&c))
         .filter(|s| !s.is_empty())
-        .all(|s| {
-            if s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic() {
-                key.split(|c: char| !c.is_ascii_alphabetic())
-                    .any(|part| part.eq_ignore_ascii_case(s))
+        .collect();
+    // 보조 키만 찾을 때는 모든 조합을 보여 준다. 키까지 지정하면 ⌘D와 ⇧⌘D를 구분한다.
+    let plus = query.trim_end().ends_with('+');
+    let exact = query.contains(modifiers)
+        && (plus
+            || words
+                .iter()
+                .any(|w| w.is_ascii() || matches!(*w, "−" | "←" | "→" | "↑" | "↓" | "방향키")));
+    // ⌘↑ / Home처럼 한 줄에 나란히 적은 조합에서 서로 다른 키를 섞지 않는다.
+    key.split('/').map(str::trim).any(|chord| {
+        if (plus && !chord.contains('+'))
+            || modifiers.iter().any(|&m| {
+                if query.contains(m) {
+                    !chord.contains(m)
+                } else {
+                    exact && chord.contains(m)
+                }
+            })
+        {
+            return false;
+        }
+        let chord = chord.to_lowercase();
+        words.iter().all(|&s| {
+            if matches!(s.as_bytes(), [b'1'..=b'8']) && chord == "⌘1~8" {
+                true
+            } else if s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic() {
+                chord
+                    .split(|c: char| !c.is_ascii_alphabetic())
+                    .any(|part| part == s)
             } else {
-                line.contains(s)
+                line.contains(s) || chord.contains(s)
             }
         })
+    })
 }
 
 impl Dashboard {
