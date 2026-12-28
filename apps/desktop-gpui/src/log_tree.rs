@@ -952,6 +952,59 @@ mod tests {
         assert!(!keep_log(&Target::Host, &original, true));
     }
 
+    fn row_with_id(id: u32, name: &str, project: Option<&str>, state: &str) -> Container {
+        let snapshot = serde_json::from_value(serde_json::json!({
+            "id": format!("{id:064x}"), "name":name,"image":"redis","state":state
+        }))
+        .unwrap();
+        let mut c = Container::from_snapshot(&snapshot).unwrap();
+        c.project = project.map(str::to_owned);
+        c
+    }
+
+    #[test]
+    fn keyboard_follows_the_visible_group_order_and_stops_at_either_end() {
+        let mut filter = Filter::default();
+        let items = [
+            row_with_id(1, "db", None, "running"),
+            row_with_id(2, "jobs", Some("beta"), "running"),
+            row_with_id(3, "api", Some("alpha"), "running"),
+            row_with_id(4, "old", None, "exited"),
+        ];
+        let step = |f: &Filter, from: Option<usize>, up: bool| {
+            f.step(&items, from.map(|i| items[i].identifier()), up)
+                .map(|c| c.name.as_str())
+        };
+        assert_eq!(step(&filter, None, false), Some("api"));
+        assert_eq!(step(&filter, Some(2), true), Some("api"));
+        assert_eq!(step(&filter, Some(2), false), Some("jobs"));
+        assert_eq!(step(&filter, None, true), Some("old"));
+        assert_eq!(step(&filter, Some(3), false), Some("old"));
+        filter.folds().insert(Group::of(&items[1]));
+        assert_eq!(step(&filter, Some(2), false), Some("db"));
+        assert_eq!(step(&filter, Some(0), true), Some("api"));
+        assert!(filter.chosen(&items, Some(items[1].identifier())).is_none());
+        filter.change("not-found", Scope::All);
+        assert_eq!(step(&filter, None, false), None);
+        assert_eq!(step(&filter, None, true), None);
+    }
+
+    #[test]
+    fn explicit_choice_does_not_fall_back_to_a_sole_replacement_or_a_hidden_match() {
+        let mut filter = Filter::default();
+        filter.change("web", Scope::Running);
+        let before = row_with_id(1, "web", Some("shop"), "running");
+        let items = [row_with_id(2, "web", Some("shop"), "running")];
+        assert!(filter.chosen(&items, None).is_some());
+        assert!(filter.chosen(&items, Some(before.identifier())).is_none());
+        assert!(filter.chosen(&items, Some(items[0].identifier())).is_some());
+        filter.folds().insert(Group::of(&items[0]));
+        assert!(filter.chosen(&items, Some(items[0].identifier())).is_none());
+        assert!(filter.step(&items, None, true).is_none());
+        filter.change("web", Scope::Other);
+        assert!(filter.chosen(&items, Some(items[0].identifier())).is_none());
+    }
+
     #[test]
     fn id_search_requires_four_leading_digits_and_combines_with_the_other_fields() {
         let mut filter = Filter::default();
