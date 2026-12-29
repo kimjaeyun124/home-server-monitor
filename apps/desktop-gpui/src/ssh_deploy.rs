@@ -108,6 +108,35 @@ fn exchange(
         drop(input);
         let bytes = line(&mut output, 4 * 1024 * 1024)?;
         let result: Response = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+        // 조회 결과에 다른 작업의 응답이 섞이면 현재 프로젝트 목록과 옵션을 유지한다.
+        if let Request::DeletePreview {
+            name,
+            generation,
+            last_event,
+        } = &req
+        {
+            if result.projects.is_some()
+                || result.branches.is_some()
+                || result.docker_sudo
+                || !result.message.is_empty()
+                || !result.log.is_empty()
+            {
+                return Err(INVALID);
+            }
+            return match &result.delete_preview {
+                Some(preview)
+                    if result.error.is_empty()
+                        && preview.valid_for(name, generation, last_event) =>
+                {
+                    Ok(result)
+                }
+                None if !result.error.is_empty() => Ok(result),
+                _ => Err(INVALID),
+            };
+        }
+        if result.delete_preview.is_some() {
+            return Err(INVALID);
+        }
         if !result.error.is_empty() {
             return Ok(result);
         }

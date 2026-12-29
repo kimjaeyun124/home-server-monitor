@@ -167,6 +167,11 @@ pub enum Request {
         name: String,
         generation: String,
     },
+    DeletePreview {
+        name: String,
+        generation: String,
+        last_event: String,
+    },
     Delete {
         name: String,
         generation: String,
@@ -192,11 +197,68 @@ impl Request {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceNames {
+    pub total: usize,
+    pub names: Vec<String>,
+}
+
+impl ResourceNames {
+    fn valid(&self, volume_prefix: Option<&str>) -> bool {
+        self.names.len() == self.total.min(12)
+            && self.names.windows(2).all(|pair| pair[0] < pair[1])
+            && self.names.iter().all(|name| {
+                (1..=255).contains(&name.len())
+                    && name.bytes().all(|b| {
+                        b.is_ascii_alphanumeric()
+                            || b"._-".contains(&b)
+                            || (volume_prefix.is_none() && b"/:".contains(&b))
+                    })
+                    && match volume_prefix {
+                        Some(prefix) => name.starts_with(prefix) && name.len() > prefix.len(),
+                        None => {
+                            name.as_bytes()[0].is_ascii_alphanumeric()
+                                && name.rsplit('/').next().is_some_and(|s| s.contains(':'))
+                        }
+                    }
+            })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeletePreview {
+    pub name: String,
+    pub generation: String,
+    pub last_event: String,
+    pub containers: usize,
+    pub networks: usize,
+    pub tags: usize,
+    // null은 조회할 수 없는 옵션이다. 해당 자원이 0개라는 의미로 표시하지 않는다.
+    pub volumes: Option<ResourceNames>,
+    pub images: Option<ResourceNames>,
+}
+
+impl DeletePreview {
+    pub fn valid_for(&self, name: &str, generation: &str, last_event: &str) -> bool {
+        self.name == name
+            && self.generation == generation
+            && self.last_event == last_event
+            && self
+                .volumes
+                .as_ref()
+                .is_none_or(|v| v.valid(Some(&format!("hsp-{name}_"))))
+            && self.images.as_ref().is_none_or(|i| i.valid(None))
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct Response {
     pub error: String,
     pub message: String,
+    pub delete_preview: Option<DeletePreview>,
     pub projects: Option<Vec<Project>>,
     pub docker_sudo: bool,
     pub branches: Option<Vec<String>>,
@@ -209,6 +271,7 @@ pub fn send(profile: &Profile, req: Request) -> Result<Response, &'static str> {
         Request::Start { .. }
             | Request::Stop { .. }
             | Request::Redeploy { .. }
+            | Request::DeletePreview { .. }
             | Request::Delete { .. }
     ) {
         return Err("게스트 전용 작업입니다. 배포 대상을 다시 선택하세요.");
