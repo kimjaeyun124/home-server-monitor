@@ -219,11 +219,93 @@ pub fn tasks(route: GuestRoute, id: &str) -> Result<Vec<Task>> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Health, Target};
     use super::*;
+
+    impl Catalog {
+        pub(crate) fn from_test_snapshot(data: &[u8]) -> Self {
+            parse(data).unwrap()
+        }
+    }
 
     fn container(n: char, project: &str, swarm: &str) -> String {
         let id = n.to_string().repeat(64);
         format!(r#"["{id}","web-{n}","demo","running","now","{project}","{swarm}",""]"#)
+    }
+
+    fn with_status(row: String, status: &str) -> String {
+        let mut fields: Vec<String> = serde_json::from_str(&row).unwrap();
+        fields.push(status.into());
+        serde_json::to_string(&fields).unwrap()
+    }
+
+    #[test]
+    fn health_follows_the_full_id_into_logs_for_mixed_row_formats() {
+        assert!(INVENTORY.contains("{{json .Status}}]"));
+        let a = "a".repeat(64);
+        let b = "a".repeat(63) + "b";
+        let rows = [
+            with_status(container('a', "web", ""), "Up 1 hour (healthy)"),
+            with_status(
+                container('a', "", "").replace(&a, &b),
+                "Up 1 hour (unhealthy)",
+            ),
+            with_status(container('c', "", ""), "Up 5 seconds (health: starting)"),
+            container('d', "", ""),
+        ]
+        .join("\n");
+        let catalog = parse(format!("{rows}\n\x1einactive").as_bytes()).unwrap();
+        assert_eq!(catalog.health(&a[..12]), None);
+        for (project, id, expected) in [
+            (Some("web"), a, Some(Health::Healthy)),
+            (None, b, Some(Health::Unhealthy)),
+            (None, "c".repeat(64), Some(Health::Starting)),
+            (None, "d".repeat(64), None),
+        ] {
+            assert_eq!(catalog.health(&id), expected);
+            let Some(Target::Logs(target)) = catalog.log_target(project, &id) else {
+                panic!("로그 대상을 찾을 수 없습니다");
+            };
+            assert_eq!(target.id, id);
+            assert_eq!(target.health, expected);
+        }
+    }
+
+    #[test]
+    fn excludes_stopped_ambiguous_and_deduplicated_swarm_health() {
+        let sid = "s".repeat(25);
+        let rows = [
+            with_status(
+                container('a', "", "").replace("running", "exited"),
+                "Up 1 hour (healthy)",
+            ),
+            with_status(container('b', "", ""), "Up 1 hour (healthy) (unhealthy)"),
+            with_status(container('c', "", &sid), "Up 1 hour (unhealthy)"),
+        ]
+        .join("\n");
+        let data = format!(
+            "{rows}\n\x1emanager\n[\"{}\",\"site\",\"demo\",\"1/1\"]",
+            &sid[..12]
+        );
+        let catalog = parse(data.as_bytes()).unwrap();
+        assert_eq!(catalog.local.len(), 2);
+        for id in ["a", "b", "c"] {
+            assert_eq!(catalog.health(&id.repeat(64)), None);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_status_fields_and_duplicate_container_ids() {
+        let row = with_status(container('a', "web", ""), "Up 1 hour (healthy)");
+        for invalid in [
+            with_status(row.clone(), "extra"),
+            with_status(container('b', "", ""), "Up 1 hour\n(healthy)"),
+            with_status(container('b', "", ""), &"x".repeat(1025)),
+            format!("{row}\n{}", container('a', "", "")),
+            format!("{row}\n{}", container('A', "", "")),
+        ] {
+            assert!(parse(format!("{invalid}\n\x1einactive").as_bytes()).is_err());
+        }
     }
 
     #[test]

@@ -163,6 +163,50 @@ mod tests {
     }
 
     #[test]
+    fn health_search_respects_scope_identity_and_replica_counts() {
+        let mut rows = String::new();
+        for (key, project, marker) in [
+            ('a', "hsp-api", "Up 5 minutes (unhealthy)"),
+            ('b', "hsp-api", "Up 1 minute (health: starting)"),
+            ('c', "hsp-api-old", "Up 2 minutes (unhealthy)"),
+            ('d', "", "Up 3 hours (healthy)"),
+            ('e', "", "Up 3 hours"),
+        ] {
+            let id = key.to_string().repeat(64);
+            rows += &format!(
+                "[\"{id}\",\"web-{key}\",\"db:16\",\"running\",\"now\",\"{project}\",\"\",\"\",\"{marker}\"]\n"
+            );
+        }
+        rows += "\x1emanager\n[\"abcdef012345\",\"db-svc\",\"db:16\",\"0/1\"]\n";
+        let catalog = Catalog::from_test_snapshot(rows.as_bytes());
+        let all = Filter::default();
+        let failures = all.select(&catalog, "DB:16 검사:실패");
+        assert_eq!((failures.count, failures.attention), (2, 0));
+        assert!(failures.services.is_empty());
+        assert_eq!(all.select(&catalog, "검사:정상").local[0].name, "web-d");
+        assert_eq!(all.select(&catalog, "검사:정상").count, 1);
+        assert_eq!(all.select(&catalog, "검사:정상 검사:실패").count, 0);
+        assert_eq!(all.select(&catalog, "db:16").attention, 1);
+        let project = Filter::for_project("api");
+        let matches = project.select(&catalog, "web 검사:실패");
+        assert_eq!(matches.count, 1);
+        assert_eq!(matches.compose["hsp-api"][0].id, "a".repeat(64));
+        assert_eq!(project.select(&catalog, "BBBB 검사:진행").count, 1);
+        assert_eq!(project.select(&catalog, "AAAA 검사:진행").count, 0);
+    }
+
+    #[test]
+    fn failure_shortcut_only_replaces_explicit_health_terms() {
+        let query = "DB:16  검사:진행 web 검사:정상 cafe";
+        let failed = with_failures(query, true);
+        assert_eq!(failed, "DB:16 web cafe 검사:실패");
+        assert_eq!(with_failures(&failed, true), failed);
+        assert_eq!(with_failures(&failed, false), "DB:16 web cafe");
+        assert_eq!(with_failures("검사:실패중", false), "검사:실패중");
+        assert_eq!(with_failures(FAILED, false), "");
+    }
+
+    #[test]
     fn container_queries_require_a_prefix_and_preserve_the_original_id() {
         let mut data = Catalog::default();
         let mut preview = container("web", "running");
