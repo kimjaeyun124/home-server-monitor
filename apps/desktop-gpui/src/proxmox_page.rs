@@ -727,7 +727,9 @@ impl Dashboard {
     }
 
     fn pve_list(&self, m: &Monitor, w: &Window, cx: &Context<Self>) -> Div {
-        if let Some(choice) = &self.pve.switch {
+        if let Some(choice) = &self.pve.switch
+            && !choice.is_overlay()
+        {
             return choice.view(cx);
         }
         let p = &m.pve;
@@ -1539,6 +1541,18 @@ impl Dashboard {
             .text_size(px(13.))
             .text_color(rgb(INK))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                if this
+                    .pve
+                    .switch
+                    .as_ref()
+                    .is_some_and(|review| review.is_overlay())
+                {
+                    if e.keystroke.key == "escape" && !e.is_held {
+                        this.cancel_guest_switch(w, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.guest_jump_key(e, w, cx) {
                     return;
                 }
@@ -1678,6 +1692,13 @@ impl Dashboard {
             .when_some(self.pve.jump.as_ref(), |r, jump| {
                 r.child(jump.view(m, self.pve.current(m), w, cx))
             })
+            .when_some(
+                self.pve
+                    .switch
+                    .as_ref()
+                    .filter(|review| review.is_overlay()),
+                |r, review| r.child(review.overlay(cx)),
+            )
             .when_some(self.pve.vm_change.as_ref(), |r, change| {
                 r.child(change.view(cx))
             })

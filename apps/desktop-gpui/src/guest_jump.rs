@@ -5,7 +5,7 @@ pub(super) struct Jump {
     client: std::sync::Weak<Client>,
     search: Entity<Input>,
     list: GuestList,
-    previous: Option<FocusHandle>,
+    pub(super) previous: Option<FocusHandle>,
     scroll: gpui::ScrollHandle,
     reveal: std::cell::Cell<bool>,
 }
@@ -154,7 +154,7 @@ impl Dashboard {
         {
             return;
         }
-        self.navigate(Page::Hosts, cx);
+        // 전환 확인을 취소할 수 있도록 기존 탭과 입력 상태를 유지한다.
         self.choose_guest(target, w, cx);
     }
 
