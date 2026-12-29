@@ -366,6 +366,52 @@ mod tests {
     }
 
     #[test]
+    fn load_fluctuations_do_not_reopen_a_lost_page_or_point_at_another_guest() {
+        let mut items = vec![inventory()[0].clone(); PAGE_SIZE + 2];
+        for (n, i) in items.iter_mut().enumerate() {
+            i.guest.vmid = 100 + n as u32;
+            i.cpu = Some(0.8);
+        }
+        items[0].tags = None;
+        let query = "NODE:first tag:prod";
+        let mut list = GuestList {
+            page: 1,
+            kind: "lxc",
+            state: StatusFilter::Running,
+            usage: Some(UsageFilter::INITIAL),
+            cursor: Some(items[1 + PAGE_SIZE].guest.clone()),
+            ..Default::default()
+        };
+        assert!(!list.clamp_after_refresh(&items, query));
+        assert_eq!(list.pointed(&list.select(&items, query)), Some(PAGE_SIZE));
+        items[1].cpu = Some(0.79);
+        assert!(list.clamp_after_refresh(&items, query));
+        assert_eq!(list.page, 0);
+        assert!(list.cursor.is_none());
+        items[1].cpu = Some(0.8);
+        assert!(!list.clamp_after_refresh(&items, query));
+        assert_eq!(list.range(list.select(&items, query).len()), 0..PAGE_SIZE);
+        assert!(list.cursor.is_none());
+    }
+
+    #[test]
+    fn refresh_keeps_the_nearest_surviving_page_including_an_empty_inventory() {
+        let items = vec![inventory()[1].clone(); PAGE_SIZE * 2 + 1];
+        let mut list = GuestList {
+            page: 2,
+            ..Default::default()
+        };
+        assert!(list.clamp_after_refresh(&items[..PAGE_SIZE * 2], ""));
+        assert_eq!(list.page, 1);
+        assert!(!list.clamp_after_refresh(&items, ""));
+        assert_eq!(list.page, 1);
+        list.page = 2;
+        assert!(list.clamp_after_refresh(&[], ""));
+        assert!(!list.clamp_after_refresh(&items, ""));
+        assert_eq!(list.page, 0);
+    }
+
+    #[test]
     fn page_bounds_cover_each_guest_once_and_clamp_after_refresh() {
         let mut list = GuestList::default();
         assert_eq!(list.range(0), 0..0);
