@@ -295,11 +295,12 @@ impl DeleteAttempt {
     }
 }
 
+// 이번 삭제가 일부만 처리됐을 수 있으면 새 목록을 받기 전까지 이전 상태로 조작하지 않는다.
 fn update_delete_warnings(
     warnings: &mut Vec<DeleteAttempt>,
     attempt: Option<DeleteAttempt>,
     reply: &Result<Response, &'static str>,
-) {
+) -> bool {
     match reply {
         Ok(report) if report.error.is_empty() => {
             if let Some(list) = &report.projects {
@@ -311,10 +312,12 @@ fn update_delete_warnings(
             if let Some(attempt) = attempt {
                 warnings.retain(|w| w.name != attempt.name);
                 warnings.push(attempt);
+                return true;
             }
         }
         Err(_) => {}
     }
+    false
 }
 
 #[derive(Clone, Copy)]
@@ -565,7 +568,10 @@ impl Dashboard {
                     this.projects = State::new(cx);
                     this.projects.error = "연결이 변경됐습니다. 프로젝트를 다시 불러오세요.".into();
                 } else {
-                    update_delete_warnings(&mut this.projects.delete_warnings, deletion, &reply);
+                    if update_delete_warnings(&mut this.projects.delete_warnings, deletion, &reply)
+                    {
+                        this.projects.unconfirmed = true;
+                    }
                     match reply {
                         Ok(report) => this.projects.show(report, history, cx),
                         Err(crate::ssh::deploy::UNKNOWN) => {
@@ -748,9 +754,9 @@ impl Dashboard {
                 .p(px(16.))
                 .gap(px(8.))
                 .child(bold(format!("{}  /  {name}", self.project_target(cx)), 14.))
-                .child(bold("실행 결과를 확인하지 못했습니다", 16.).text_color(rgb(ORANGE)))
+                .child(bold("작업 후 상태를 다시 확인하세요", 16.).text_color(rgb(ORANGE)))
                 .child(label(
-                    "작업이 이미 끝났을 수 있습니다. 최근 이력과 컨테이너 상태를 확인하세요.",
+                    "작업의 일부 또는 전부가 처리됐을 수 있습니다. 다시 실행하기 전에 최근 이력과 컨테이너 상태를 확인하세요.",
                     13.,
                     INK,
                 ));
