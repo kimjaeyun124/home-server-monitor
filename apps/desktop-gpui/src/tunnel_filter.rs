@@ -283,6 +283,86 @@ mod tests {
     }
 
     #[test]
+    fn access_lists_addresses_once_within_the_selected_zone() {
+        let app = json!({
+            "name": "매장",
+            "domain": "Shop.Example.com.",
+            "self_hosted_domains": [
+                "shop.example.com", "Shop.Example.com./Cart", "*.example.com", "other.test", null
+            ],
+            "destinations": [
+                {"uri":"shop.example.com/Cart"}, {"uri":"shop.example.com/cart"},
+                {"uri":"pos.example.com"}, {"uri":"example.com.other.test"}, {"uri":"badexample.com"},
+                {"uri":"hidden.example.com/test?key=private"}, {"uri":"user@secret.example.com"},
+                {"uri":"hidden.example.com#private"}, {"uri":"hidden.example.com/ctrl\nline"},
+                {"uri":"hidden.example.com\\wrong"}, {"uri":"https://hidden.example.com"},
+                {"address":"hidden.example.com"}
+            ],
+            "policies": [{"name":"secret-policy"}]
+        });
+        let row = access_row("EXAMPLE.com.", &app).unwrap();
+        assert_eq!(
+            row.addresses,
+            [
+                "shop.example.com",
+                "shop.example.com/Cart",
+                "*.example.com",
+                "shop.example.com/cart",
+                "pos.example.com"
+            ]
+        );
+        assert!(row.matches("매장 pos.example.com"));
+        for q in [
+            "other.test",
+            "badexample.com",
+            "hidden",
+            "private",
+            "secret",
+            "user@",
+        ] {
+            assert!(!row.matches(q), "{q}");
+        }
+    }
+
+    #[test]
+    fn only_an_exact_original_primary_keeps_the_policy_action() {
+        let zone = Zone {
+            id: "z".into(),
+            name: "example.com".into(),
+            status: "active".into(),
+            account: None,
+        };
+        let primary = "shop.example.com";
+        for domain in [
+            None,
+            Some("outside.test"),
+            Some("SHOP.example.com"),
+            Some("shop.example.com."),
+            Some("shop.example.com/Cart"),
+            Some("*.example.com"),
+        ] {
+            let app = json!({"domain":domain, "name": format!("Home Server · {primary}"),
+                "destinations":[{"uri":primary}]});
+            let row = access_row(&zone.name, &app).unwrap();
+            assert!(row.matches(primary));
+            assert!(row.policy_target(&zone).is_none(), "{domain:?}");
+        }
+        let app = json!({"domain":primary, "name":format!("Home Server · {primary}"),
+            "self_hosted_domains":[primary]});
+        assert_eq!(
+            access_row(&zone.name, &app).unwrap().policy_target(&zone),
+            Some(primary)
+        );
+
+        let app = json!({"domain":"outside.test","name":"Home Server · outside.test",
+            "self_hosted_domains":[primary]});
+        let row = access_row(&zone.name, &app).unwrap();
+        assert_eq!(row.addresses, [primary]);
+        assert!(!row.matches("outside"));
+        assert!(row.policy_target(&zone).is_none());
+    }
+
+    #[test]
     fn access_uses_the_domain_boundary_before_showing_or_counting_results() {
         for host in [
             "example.com",
