@@ -80,13 +80,38 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 impl LocalFile {
-    // 대기열에서 같은 이름의 원본을 구별한다. 로컬 경로는 직렬화 대상에서 제외한다.
+    // 표시할 수 없는 폴더를 건너뛰면 실제 경로와 다른 이름이 되므로 거기서 멈춘다.
+    fn source_folders(&self) -> impl Iterator<Item = &str> {
+        self.path.ancestors().skip(1).map_while(|folder| {
+            folder
+                .file_name()?
+                .to_str()
+                .filter(|s| !s.chars().any(char::is_control))
+        })
+    }
+
     pub fn source_folder(&self) -> Option<&str> {
-        self.path
-            .parent()?
-            .file_name()?
-            .to_str()
-            .filter(|s| !s.chars().any(char::is_control))
+        self.source_folders().next()
+    }
+
+    pub fn source_folder_label<'a>(&self, files: impl Iterator<Item = &'a Self>) -> Option<String> {
+        let mut folders = self.source_folders();
+        let first = folders.next()?;
+        // 다른 페이지의 동명 파일까지 비교해 가장 긴 공통 끝부분보다 한 단계만 더 표시한다.
+        let shared = files
+            .filter(|other| other.name == self.name && other.path != self.path)
+            .map(|other| {
+                self.source_folders()
+                    .zip(other.source_folders())
+                    .take_while(|(a, b)| a == b)
+                    .count()
+            })
+            .max()
+            .unwrap_or(0);
+        let mut label = vec![first];
+        label.extend(folders.take(shared));
+        label.reverse();
+        Some(label.join("/"))
     }
 
     pub fn same_selection(&self, other: &Self) -> bool {
