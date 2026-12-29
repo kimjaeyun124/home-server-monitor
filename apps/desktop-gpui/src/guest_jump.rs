@@ -259,6 +259,14 @@ impl Jump {
             }))
     }
 
+    pub(super) fn sync_page(&mut self, items: &[Item], cx: &gpui::App) {
+        let input = self.search.read(cx);
+        if !input.composing() && self.list.clamp_after_refresh(items, &input.text) {
+            self.scroll.set_offset(Default::default());
+            self.reveal.set(false);
+        }
+    }
+
     fn page(&self, title: &'static str, page: usize, cx: &Context<Dashboard>) -> Stateful<Div> {
         button(title, title, false).on_click(cx.listener(move |this, _, w, cx| {
             if let Some(jump) = &mut this.pve.jump {

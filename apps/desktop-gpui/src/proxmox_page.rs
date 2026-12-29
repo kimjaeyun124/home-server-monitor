@@ -122,6 +122,21 @@ impl Panel {
         })
     }
 
+    pub fn sync_list_pages(&mut self, m: &Monitor, cx: &gpui::App) {
+        let p = &m.pve;
+        if !p.active || m.paused || p.client.is_none() || p.updated.is_none() || p.error.is_some() {
+            return;
+        }
+        let input = self.search.read(cx);
+        if !input.composing() && self.list.clamp_after_refresh(&p.items, &input.text) {
+            self.list_scroll.set_offset(Default::default());
+            self.reveal_cursor.set(false);
+        }
+        if let Some(jump) = &mut self.jump {
+            jump.sync_page(&p.items, cx);
+        }
+    }
+
     // 끊긴 뒤 같은 ID와 상태가 돌아와도 이전 확인을 되살리지 않는다.
     pub fn check_pending(&mut self, m: &Monitor) {
         self.check_switch(m);

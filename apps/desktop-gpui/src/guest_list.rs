@@ -183,18 +183,38 @@ impl GuestList {
         start..count.min(start.saturating_add(PAGE_SIZE))
     }
 
+    fn includes(&self, i: &Item, terms: &[&str]) -> bool {
+        (self.kind.is_empty() || i.guest.kind == self.kind)
+            && self.state.matches(i)
+            && self.usage.is_none_or(|f| f.matches(i))
+            && matches(i, terms)
+    }
+
+    // 마지막 쪽이 사라진 뒤 결과가 늘어도 읽던 쪽을 유지한다. 정렬 없이 첫 행까지만 센다.
+    pub fn clamp_after_refresh(&mut self, items: &[Item], query: &str) -> bool {
+        if self.page == 0 {
+            return false;
+        }
+        let query = query.trim().to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
+        let count = items
+            .iter()
+            .filter(|i| self.includes(i, &terms))
+            .take(self.page.saturating_mul(PAGE_SIZE).saturating_add(1))
+            .count();
+        let page = self.range(count).start / PAGE_SIZE;
+        if self.page == page {
+            return false;
+        }
+        self.page = page;
+        self.cursor = None;
+        true
+    }
+
     pub fn select<'a>(&self, items: &'a [Item], query: &str) -> Vec<&'a Item> {
         let query = query.trim().to_lowercase();
         let terms: Vec<_> = query.split_whitespace().collect();
-        let mut shown: Vec<_> = items
-            .iter()
-            .filter(|i| {
-                (self.kind.is_empty() || i.guest.kind == self.kind)
-                    && self.state.matches(i)
-                    && self.usage.is_none_or(|f| f.matches(i))
-                    && matches(i, &terms)
-            })
-            .collect();
+        let mut shown: Vec<_> = items.iter().filter(|i| self.includes(i, &terms)).collect();
         // 실제 0과 미측정을 구분하고, 갱신 시 동률인 행이 뒤섞이지 않도록 한다.
         shown.sort_unstable_by(|a, b| {
             match self.order {

@@ -297,6 +297,7 @@ impl Dashboard {
                 report = None;
             }
             this.pve.check_pending(state);
+            this.pve.sync_list_pages(state, cx);
             this.node_guests.sync_allocation(state);
             if this.pve.sync_guest(state) {
                 this.reset_inside(cx);
