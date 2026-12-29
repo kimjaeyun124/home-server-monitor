@@ -209,3 +209,35 @@ impl Dashboard {
         v
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_container_scoped_picker_closes_before_showing_all_ports() {
+        let mut state = State::default();
+        assert!(!state.docker_picker_open());
+        state.set_docker("container".into());
+        assert!(state.docker_picker_open());
+        state.toggle_docker_picker();
+        assert!(state.picker == Picker::Off && state.docker.is_none());
+        assert!(!state.docker_picker_open());
+        state.toggle_docker_picker();
+        assert!(state.docker_picker_open() && state.docker.is_none());
+        state.toggle_docker_picker();
+        assert!(!state.docker_picker_open());
+    }
+
+    #[test]
+    fn switching_from_proxmox_opens_the_unfiltered_docker_picker() {
+        let mut state = State {
+            picker: Picker::Proxmox,
+            docker: Some("old".into()),
+            ..Default::default()
+        };
+        assert!(!state.docker_picker_open());
+        state.toggle_docker_picker();
+        assert!(state.docker_picker_open() && state.docker.is_none());
+    }
+}
