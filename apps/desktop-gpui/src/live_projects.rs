@@ -1436,7 +1436,11 @@ mod tests {
         DeleteResource::Images.toggle(&mut request);
         let attempt = || DeleteAttempt::for_request(&request);
         let mut warnings = Vec::new();
-        update_delete_warnings(&mut warnings, attempt(), &Err("승인 전 연결 실패"));
+        assert!(!update_delete_warnings(
+            &mut warnings,
+            attempt(),
+            &Err("승인 전 연결 실패")
+        ));
         assert!(warnings.is_empty());
 
         let failure = Ok(Response {
@@ -1444,8 +1448,10 @@ mod tests {
             projects: Some(vec![]),
             ..Default::default()
         });
-        update_delete_warnings(&mut warnings, attempt(), &failure);
-        update_delete_warnings(&mut warnings, None, &failure);
+        assert!(update_delete_warnings(&mut warnings, attempt(), &failure));
+        assert!(!update_delete_warnings(&mut warnings, None, &failure));
+        assert!(!allowed_during_recovery(&request, false));
+        assert!(allowed_during_recovery(&Request::List, false));
         let mut refreshed = delete_project("web");
         refreshed.runtime = Some(Runtime::Missing);
         refreshed.history[0].id = "older".into();
@@ -1465,6 +1471,38 @@ mod tests {
     }
 
     #[test]
+    fn only_an_actual_delete_error_requires_rechecking_the_previous_resources() {
+        let project = delete_project("web");
+        let delete = project.delete_request().unwrap();
+        let preview = super::project_delete_preview::request(&delete).unwrap();
+        let mut warnings = Vec::new();
+        let reply = Ok(Response {
+            error: "네트워크 정리 실패".into(),
+            ..Default::default()
+        });
+        for request in [&preview, &Request::List] {
+            assert!(!update_delete_warnings(
+                &mut warnings,
+                DeleteAttempt::for_request(request),
+                &reply
+            ));
+        }
+        assert!(warnings.is_empty());
+        assert!(update_delete_warnings(
+            &mut warnings,
+            DeleteAttempt::for_request(&delete),
+            &reply
+        ));
+        assert!(warnings[0].matches(&project));
+        assert!(!update_delete_warnings(
+            &mut warnings,
+            DeleteAttempt::for_request(&delete),
+            &list_reply(vec![])
+        ));
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
     fn lost_delete_replies_are_tracked_per_project_until_replaced_or_removed() {
         let mut warnings = Vec::new();
         let mut web = delete_project("web");
@@ -1472,7 +1510,11 @@ mod tests {
         let attempt = |p: &Project| DeleteAttempt::for_request(&p.delete_request().unwrap());
         let lost = Err(crate::ssh::deploy::UNKNOWN);
         for project in [&web, &api, &web] {
-            update_delete_warnings(&mut warnings, attempt(project), &lost);
+            assert!(update_delete_warnings(
+                &mut warnings,
+                attempt(project),
+                &lost
+            ));
         }
         assert_eq!(warnings.len(), 2);
         web.config.as_mut().unwrap().generation = "new".into();
