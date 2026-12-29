@@ -258,6 +258,32 @@ mod tests {
     }
 
     #[test]
+    fn failed_health_stays_in_running_and_filters_by_project_without_stats() {
+        use crate::ssh::Health;
+        let mut docker = inventory();
+        docker.items[0].health = Some(Health::Unhealthy);
+        docker.items[1].health = Some(Health::Starting);
+        docker.items[2].health = Some(Health::Healthy);
+        docker.items[3].health = Some(Health::Unhealthy);
+        // 실행을 멈춘 컨테이너의 오래된 결과는 사용하지 않는다.
+        docker.items[4].health = Some(Health::Unhealthy);
+        let mut list = List {
+            scope: Scope::Running,
+            order: Order::Default,
+        };
+        assert_eq!(ids(list.select(&docker, "")), "Abcd");
+        list.scope = Scope::Unhealthy;
+        list.order = Order::Cpu;
+        assert_eq!(ids(list.select(&docker, "")), "Ad");
+        assert_eq!(ids(list.select(&docker, "STAGING web")), "d");
+        assert_eq!(ids(list.select(&docker, "shop")), "A");
+        docker.items[0].health = Some(Health::Healthy);
+        assert!(list.select(&docker, "shop").is_empty());
+        docker.items[3].health = None;
+        assert!(list.select(&docker, "").is_empty());
+    }
+
+    #[test]
     fn headroom_sorts_by_signed_bytes_and_keeps_unknowns_last() {
         let mut docker = inventory();
         for (id, value) in [

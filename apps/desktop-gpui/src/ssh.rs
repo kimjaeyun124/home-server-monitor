@@ -636,6 +636,77 @@ timeout() {
     }
 
     #[test]
+    fn list_accepts_only_one_explicit_docker_health_marker() {
+        let id = "a".repeat(64);
+        for (status, expected) in [
+            ("Up 3 minutes (healthy)", Some(Health::Healthy)),
+            ("Up 4 seconds (health: starting)", Some(Health::Starting)),
+            ("Up About an hour (unhealthy)", Some(Health::Unhealthy)),
+            ("Up 3 minutes", None),
+            ("Up 3 minutes (unknown)", None),
+            ("Up 3 minutes (healthy) (unhealthy)", None),
+            ("Exited (unhealthy)", None),
+        ] {
+            let line = format!(r#"{id}|api|running|demo|["shop","{status}"]"#);
+            let list = parse_list(line.as_bytes()).unwrap();
+            assert_eq!(list[0].project.as_deref(), Some("shop"));
+            assert_eq!(list[0].health, expected, "{status}");
+        }
+    }
+
+    #[test]
+    fn legacy_and_damaged_labels_cannot_supply_health_markers() {
+        let id = "b".repeat(64);
+        for (suffix, project, health) in [
+            ("", None, None),
+            (r#"|demo|"shop""#, Some("shop"), None),
+            (r#"|demo|"Up 1 hour (unhealthy)""#, None, None),
+            (r#"|demo|["shop","Up 1 hour (healthy)""#, None, None),
+            (
+                r#"|demo|["shop|api (healthy)","Up 1 hour (unhealthy)"]"#,
+                None,
+                Some(Health::Unhealthy),
+            ),
+        ] {
+            let line = format!("{id}|api|running{suffix}");
+            let list = parse_list(line.as_bytes()).unwrap();
+            assert_eq!(list[0].project.as_deref(), project, "{suffix}");
+            assert_eq!(list[0].health, health, "{suffix}");
+        }
+    }
+
+    #[test]
+    fn health_changes_preserve_session_identity_and_state_based_controls() {
+        use ops::Action;
+        let id = "c".repeat(64);
+        let snapshot = serde_json::from_value(serde_json::json!({
+            "id": id, "name": "api", "image": "demo", "state": "running", "health": "healthy"
+        }))
+        .unwrap();
+        let original = Container::from_snapshot(&snapshot).unwrap();
+        assert_eq!(original.health, Some(Health::Healthy));
+        for (state, health, running) in [
+            ("running", Some(Health::Unhealthy), true),
+            ("exited", None, false),
+        ] {
+            let line = format!(r#"{id}|api|{state}|demo|["","Up 1 hour (unhealthy)"]"#);
+            let list = parse_list(line.as_bytes()).unwrap();
+            let c = &list[0];
+            assert_eq!(c.health, health);
+            assert_eq!(c.running(), running);
+            assert_eq!(c.label(), if running { "실행 중" } else { "정지" });
+            assert_eq!(
+                Target::Logs(original.clone()) == Target::Logs(c.clone()),
+                running
+            );
+            assert_eq!(Target::Shell(c.clone()).command().is_ok(), running);
+            assert_eq!(Action::Start.allowed(c), !running);
+            assert_eq!(Action::Stop.allowed(c), running);
+            assert_eq!(Action::Restart.allowed(c), running);
+        }
+    }
+
+    #[test]
     fn only_complete_container_ids_reach_ssh_commands() {
         let id = "abcd".repeat(16);
         let mut list = parse_list(format!("{id}|api-1|running\n").as_bytes()).unwrap();
