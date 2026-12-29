@@ -957,6 +957,73 @@ mod tests {
     }
 
     #[test]
+    fn conflicting_bindings_use_all_names_before_search_and_count_a_project_once() {
+        let project = |name: &str, domain: &str, port: u16, state| {
+            let mut p = item(name, Some(state), "", "성공");
+            p.config = Some(Spec {
+                domain: domain.into(),
+                port,
+                internal: 8080,
+                ..Default::default()
+            });
+            p
+        };
+        let all = [
+            project("api", "API.example.test", 8080, Runtime::Running),
+            project("other", "api.example.test", 8888, Runtime::Stopped),
+            project("db", "db.example.test", 8080, Runtime::Partial),
+            project("free", "dev.api.example.test", 0, Runtime::Running),
+            project("none", "", 0, Runtime::Running),
+            project("empty", "", 0, Runtime::Running),
+        ];
+        let overlaps = routes::Overlaps::collect(&all);
+        assert_eq!(overlaps.len(), 3);
+        assert_eq!(overlaps.label(&all[0]), Some("도메인·포트 겹침"));
+        assert_eq!(overlaps.label(&all[1]), Some("도메인 겹침"));
+        assert_eq!(overlaps.label(&all[2]), Some("포트 겹침"));
+        for single in &all[3..] {
+            assert_eq!(overlaps.label(single), None);
+        }
+        let filter = Filter {
+            scope: Scope::Overlaps,
+            ..Default::default()
+        };
+        let names = |q: &str| {
+            filter
+                .rows(&all, q, OffsetDateTime::UNIX_EPOCH)
+                .into_iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(""), ["api", "db", "other"]);
+        assert_eq!(names("other port:8888"), ["other"]);
+        assert_eq!(names("domain:api.example.test"), ["api", "other"]);
+        assert!(names("dev.api").is_empty());
+    }
+
+    #[test]
+    fn a_missing_config_or_repeated_name_does_not_create_another_owner() {
+        let mut all = [
+            item("api", None, "", ""),
+            item("api", None, "", ""),
+            item("missing", None, "", ""),
+        ];
+        for p in &mut all[..2] {
+            p.config = Some(Spec {
+                domain: "demo.example.test".into(),
+                port: 9000,
+                ..Default::default()
+            });
+        }
+        all[2].config = None;
+        assert_eq!(routes::Overlaps::collect(&all).len(), 0);
+        all[1].name = "worker".into();
+        assert_eq!(routes::Overlaps::collect(&all).len(), 2);
+        all[1].config = None;
+        assert_eq!(routes::Overlaps::collect(&all).len(), 0);
+    }
+
+    #[test]
     fn routes_include_stopped_projects_but_match_only_configured_host_ports() {
         let mut all = [
             item("api", Some(Runtime::Running), "", "성공"),
