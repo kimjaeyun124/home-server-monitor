@@ -15,6 +15,14 @@ pub(super) struct Cursor {
 }
 
 impl Cursor {
+    // 실행 현황은 첫 Docker 응답 전에 검색어를 설정한다. 정확한 ID만 먼저
+    // 기억하고 실제 열기는 position에서 현재 목록의 일치 여부를 확인한다.
+    fn requested_container(query: &str) -> Option<Entry> {
+        let (key, id) = query.trim().split_once(':')?;
+        (key.eq_ignore_ascii_case("id") && crate::ssh::valid_id(id))
+            .then(|| Entry::Container(id.to_ascii_lowercase()))
+    }
+
     fn position(&self, entries: &[Entry]) -> Option<usize> {
         let current = self.current.as_ref()?;
         let mut hits = entries
@@ -82,12 +90,14 @@ impl Tools {
         self.cursor = Cursor::default();
         let field = self.search.read(cx);
         // 유일한 검색 결과도 입력 시점에 고정한다. 다음 조회로 교체되면 Enter로 열 수 없다.
-        if !field.composing()
-            && !field.text.trim().is_empty()
-            && let [only] = self.entries(cx).as_slice()
-        {
-            self.cursor.current = Some(only.clone());
+        if field.composing() || field.text.trim().is_empty() {
+            return;
         }
+        self.cursor.current = match self.entries(cx).as_slice() {
+            [only] => Some(only.clone()),
+            [] if self.view == View::Containers => Cursor::requested_container(&field.text),
+            _ => None,
+        };
     }
 
     pub(super) fn navigate_results(&mut self, e: &KeyDownEvent, cx: &mut Context<Dashboard>) {
