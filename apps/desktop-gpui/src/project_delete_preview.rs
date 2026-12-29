@@ -258,6 +258,41 @@ mod tests {
     }
 
     #[test]
+    fn pages_show_every_name_once_and_clamp_stale_positions() {
+        for total in [0_usize, 1, 11, 12, 13, 24, 25, 4096] {
+            let last = total.saturating_sub(1) / 12;
+            let rows: Vec<_> = (0..=last)
+                .flat_map(|page| page_range(page, total))
+                .collect();
+            assert_eq!(rows, (0..total).collect::<Vec<_>>());
+            assert_eq!(page_range(usize::MAX, total), page_range(last, total));
+            assert!(page_range(last, total).len() <= 12);
+        }
+    }
+
+    #[test]
+    fn rejects_more_names_than_the_guest_can_send_in_a_single_group() {
+        let mut preview = DeletePreview {
+            name: "web".into(),
+            generation: "v1".into(),
+            last_event: "event".into(),
+            containers: 0,
+            networks: 0,
+            tags: 0,
+            volumes: None,
+            images: Some(ResourceNames {
+                total: 4096,
+                names: (0..4096).map(|i| format!("app:{i:04}")).collect(),
+            }),
+        };
+        assert!(allows(Some(&preview), &pending(false, true)));
+        let group = preview.images.as_mut().unwrap();
+        group.total += 1;
+        group.names.push("app:4096".into());
+        assert!(!allows(Some(&preview), &pending(false, true)));
+    }
+
+    #[test]
     fn incomplete_or_foreign_names_never_appear_as_the_projects_resources() {
         let mut preview = DeletePreview {
             name: "web".into(),
@@ -268,7 +303,7 @@ mod tests {
             tags: 0,
             volumes: Some(ResourceNames {
                 total: 25,
-                names: (0..12).map(|i| format!("hsp-web_{i:02}")).collect(),
+                names: (0..25).map(|i| format!("hsp-web_{i:02}")).collect(),
             }),
             images: Some(ResourceNames {
                 total: 1,
@@ -277,6 +312,9 @@ mod tests {
         };
         let safe = pending(false, false);
         assert!(allows(Some(&preview), &safe));
+        preview.volumes.as_mut().unwrap().names[24] = "hsp-other_24".into();
+        assert!(!allows(Some(&preview), &safe));
+        preview.volumes.as_mut().unwrap().names[24] = "hsp-web_24".into();
         for name in [
             "hsp-other_00",
             "hsp-web_01",
@@ -289,6 +327,8 @@ mod tests {
         }
         preview.volumes.as_mut().unwrap().names[0] = "hsp-web_00".into();
         preview.volumes.as_mut().unwrap().names.pop();
+        assert!(!allows(Some(&preview), &safe));
+        preview.volumes.as_mut().unwrap().names.truncate(12);
         assert!(!allows(Some(&preview), &safe));
         preview.volumes = None;
         for name in [

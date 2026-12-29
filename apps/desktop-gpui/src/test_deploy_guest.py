@@ -680,7 +680,7 @@ class GuestDeploy(unittest.TestCase):
         self.assertEqual(self.destructive_docker_calls(), [])
         self.assertTrue(self.base.exists())
 
-    def test_guest_delete_preview_limits_sorted_unique_names_but_counts_all_candidates(self):
+    def test_guest_delete_preview_returns_all_sorted_unique_names_across_pages(self):
         req = self.publish_for_preview()
         folder = self.base / self.current()["release"]
         volumes = [f"hsp-web_data{i:02}" for i in range(15)]
@@ -692,8 +692,31 @@ class GuestDeploy(unittest.TestCase):
         self.g["write"](folder / "ids.json", dict.fromkeys(config["images"], self.image))
         with patch.dict(self.g, guest_delete_volumes=lambda *_: dict.fromkeys(reversed(volumes))):
             preview = self.call(req)["delete_preview"]
-        self.assertEqual(preview["volumes"], dict(total=15, names=volumes[:12]))
-        self.assertEqual(preview["images"], dict(total=15, names=tags[:12]))
+        self.assertEqual(preview["volumes"], dict(total=15, names=volumes))
+        self.assertEqual(preview["images"], dict(total=15, names=tags))
+
+    def test_guest_preview_largest_groups_fit_one_response_and_overflow_is_not_truncated(self):
+        req = self.publish_for_preview()
+        volumes = {f"hsp-web_{i:04}-" + "x" * 242: "created" for i in range(4096)}
+        tags = {"example/" + "x" * 242 + f":{i:04}": {self.image} for i in range(4096)}
+        self.assertTrue(all(len(n) == 255 for n in [*volumes, *tags]))
+        with patch.dict(self.g, guest_delete_volumes=lambda *_: volumes,
+                        guest_source_images=lambda *_: tags):
+            result = self.call(req)
+            preview = result["delete_preview"]
+            self.assertLess(len(json.dumps(result).encode()) + 1, 4 * 1024 * 1024)
+            self.assertEqual(preview["volumes"]["names"], sorted(volumes))
+            self.assertEqual(preview["images"]["names"], sorted(tags))
+            volumes["hsp-web_more"] = "created"
+            preview = self.call(req)["delete_preview"]
+            self.assertIsNone(preview["volumes"])
+            self.assertEqual(preview["images"]["total"], 4096)
+            del volumes["hsp-web_more"]
+            tags["example/more:edge"] = {self.image}
+            preview = self.call(req)["delete_preview"]
+            self.assertIsNone(preview["images"])
+            self.assertEqual(preview["volumes"]["total"], 4096)
+        self.assertEqual(self.destructive_docker_calls(), [])
 
     def test_guest_delete_preview_keeps_shared_or_invalid_options_separate(self):
         req = self.publish_for_preview()
