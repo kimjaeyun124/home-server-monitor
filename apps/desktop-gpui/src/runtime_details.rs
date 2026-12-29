@@ -38,6 +38,20 @@ impl Selection {
         true
     }
 
+    pub(super) fn restore_log(
+        &mut self,
+        filter: &mut Filter,
+        catalog: &Catalog,
+        query: &str,
+        origin: LogOrigin,
+    ) {
+        let rows = filter.select_with_origin(catalog, query, Some(&origin));
+        filter.page = rows
+            .origin_page
+            .unwrap_or_else(|| origin.page.min(rows.count.saturating_sub(1) / PAGE));
+        self.set(rows.origin_page.map(|_| origin.id));
+    }
+
     pub(super) fn step(&mut self, filter: &mut Filter, catalog: &Catalog, query: &str, up: bool) {
         let rows = filter.select(catalog, query);
         let ids = page_ids(&rows);
