@@ -148,7 +148,6 @@ impl Browser {
         if self.time_open {
             w.focus(&self.at.read(cx).focus.clone(), cx);
         } else {
-            self.at.update(cx, |i, c| i.set(String::new(), c));
             w.focus(&self.search.read(cx).focus.clone(), cx);
         }
         cx.notify();
