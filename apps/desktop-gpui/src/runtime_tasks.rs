@@ -1,6 +1,6 @@
 //! Swarm이 보낸 실행 순서와 현재 복제본 현황을 구분한다.
 use super::*;
-use std::collections::BTreeMap;
+use std::{cell::Cell, collections::BTreeMap};
 
 const ROWS: usize = 5;
 
@@ -100,6 +100,7 @@ pub(super) struct History {
     node: Option<String>,
     page: usize,
     expanded: Option<usize>,
+    reveal: Cell<bool>,
 }
 
 impl History {
@@ -107,6 +108,7 @@ impl History {
         self.kind = kind;
         self.page = page;
         self.expanded = None;
+        self.reveal.set(false);
     }
 
     fn select_node(&mut self, node: Option<String>) {
@@ -131,6 +133,33 @@ impl History {
         self.matching(tasks, self.kind)
             .skip(self.page * ROWS)
             .take(ROWS)
+    }
+
+    pub(super) fn has_rows(&self, tasks: &[Task]) -> bool {
+        self.rows(tasks).next().is_some()
+    }
+
+    pub(super) fn step(&mut self, tasks: &[Task], up: bool) -> bool {
+        // 페이지는 필터 결과 순서로 계산하고 펼친 행은 원본 기록의 인덱스로 구분한다.
+        let indices: Vec<_> = self.matching(tasks, self.kind).map(|(i, _)| i).collect();
+        let first = self.page * ROWS;
+        let end = (first + ROWS).min(indices.len());
+        if first >= end {
+            return false;
+        }
+        let current = indices[first..end]
+            .iter()
+            .position(|&i| self.expanded == Some(i));
+        let next = match current {
+            None if up => end - 1,
+            None => first,
+            Some(i) if up => (first + i).saturating_sub(1),
+            Some(i) => (first + i + 1).min(indices.len() - 1),
+        };
+        self.page = next / ROWS;
+        self.expanded = Some(indices[next]);
+        self.reveal.set(true);
+        true
     }
 
     fn nodes(&self, tasks: &[Task], cx: &Context<Dashboard>) -> Div {
@@ -357,11 +386,17 @@ impl History {
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.delivery.history.expanded = (!expanded).then_some(index);
+                this.delivery.history.reveal.set(false);
                 cx.notify();
             }))
     }
 
-    pub(super) fn view(&self, tasks: &[Task], cx: &Context<Dashboard>) -> Div {
+    pub(super) fn view(
+        &self,
+        tasks: &[Task],
+        scroll: &gpui::ScrollHandle,
+        cx: &Context<Dashboard>,
+    ) -> Div {
         if tasks.is_empty() {
             return label("저장된 실행 기록이 없습니다.", 12., MUTED);
         }
@@ -389,7 +424,12 @@ impl History {
             ));
         }
         for (i, item) in rows {
-            body = body.child(self.task(i, item, cx));
+            body = body.child(
+                self.task(i, item, cx)
+                    .when(self.expanded == Some(i) && self.reveal.take(), |r| {
+                        r.relative().child(proxmox_page::reveal_row(scroll.clone()))
+                    }),
+            );
         }
         body
     }
