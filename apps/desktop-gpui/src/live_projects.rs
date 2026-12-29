@@ -434,6 +434,44 @@ impl Dashboard {
         if let Some(request) = &p.pending {
             return area.child(self.project_confirmation(request, cx));
         }
+        // 직접 배포의 사전 검사가 실패해도 기존 서비스는 별도로 조회할 수 있다.
+        if s.is_none() && p.list.is_none() && !p.error.is_empty() && !p.unconfirmed {
+            return area.child(
+                card()
+                    .gap(px(12.))
+                    .p(px(17.))
+                    .child(bold("직접 배포를 준비할 수 없습니다", 15.))
+                    .child(label(p.error.clone(), 13., ORANGE))
+                    .child(label(
+                        "직접 배포하려면 SSH 계정으로 Docker와 Compose를 실행할 수 있어야 합니다.",
+                        13.,
+                        INK,
+                    ))
+                    .child(label(
+                        "기존 Dokploy 서비스와 컨테이너는 실행 현황에서 별도로 조회할 수 있습니다.",
+                        13.,
+                        MUTED,
+                    ))
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(control("show-runtime", "실행 현황 보기", true).on_click(
+                                cx.listener(|this, _, w, cx| this.show_guest_runtime(w, cx)),
+                            ))
+                            .child(self.project_button(
+                                "load-projects",
+                                "직접 배포 다시 확인",
+                                Request::List,
+                                cx,
+                            ))
+                            .child(control("guest-settings", "연결 설정", false).on_click(
+                                cx.listener(|this, _, w, cx| {
+                                    this.guest_navigate(Page::Overview, w, cx)
+                                }),
+                            )),
+                    ),
+            );
+        }
         if !p.error.is_empty() {
             area = area.child(label(p.error.clone(), 13., ORANGE));
         }

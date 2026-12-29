@@ -234,6 +234,16 @@ fn container_line(
 }
 
 impl Dashboard {
+    pub(super) fn show_guest_runtime(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Deployments || !self.delivery.native() || self.delivery.busy {
+            return;
+        }
+        self.delivery.reset(cx);
+        self.delivery.tab = Tab::Runtime;
+        self.open_guest_deployments(cx);
+        w.focus(&self.focus, cx);
+    }
+
     pub(super) fn view_project_containers(
         &mut self,
         name: &str,
