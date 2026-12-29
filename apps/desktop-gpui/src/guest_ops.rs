@@ -220,6 +220,28 @@ mod tests {
     }
 
     #[test]
+    fn retains_distinct_mount_names_and_discards_invalid_paths() {
+        let list = volumes(
+            b"fs blocks used available percent mount\n\
+            /dev/a    512\t100   400  20%   /mnt/Media Disk\n\
+            /dev/b\t512 100\t400  20%\t/mnt/Media  Disk\n\
+            /dev/c 512 100 400 20% /mnt/Media Disk  \n\
+            /dev/d 512 100 400 20% /mnt/Media\tDisk\n\
+            /dev/e 512 100 400 20% /mnt/Media\x1bDisk\n\
+            /dev/f 512 100 400 20%    \n\
+            /dev/g 512 100 400 20% relative\n\
+            tmpfs 512 100 400 20% /dev/shm\n",
+        )
+        .unwrap();
+        let paths = list.iter().map(|v| v.mount.as_str()).collect::<Vec<_>>();
+        assert_eq!(
+            paths,
+            ["/mnt/Media Disk", "/mnt/Media  Disk", "/mnt/Media Disk  "]
+        );
+        assert!(list.iter().all(|v| v.available == Some(400 * 1024)));
+    }
+
+    #[test]
     fn reads_root_and_disks_in_kib_but_not_tmpfs() {
         let list=volumes(b"Filesystem blocks used avail percent mount\nrootfs 8192 1024 7168 12% /\ntmpfs 1024 0 1024 0% /tmp\n/dev/vdb 256 4 252 2% /media/My Disk\n").unwrap();
         assert_eq!(list.len(), 2);
