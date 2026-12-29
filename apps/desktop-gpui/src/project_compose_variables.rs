@@ -394,6 +394,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn missing_names_keep_original_indices_and_first_matching_form_row() {
+        let mut view = Inspector::open("${A}\n${B}\n${C}\n${D}\n${DOCKER_HOST}\n${E}\n${F}");
+        let keys = [" B ", "D", "B", " C", "a"];
+        let all = view.page_for(keys.into_iter());
+        assert_eq!(
+            all.rows,
+            [(0, None), (1, Some(0)), (2, Some(3)), (3, Some(1))]
+        );
+        assert_eq!((all.missing, all.page, all.pages), (4, 0, 2));
+        view.page.set(1);
+        view.select_filter(true);
+        let missing = view.page_for(keys.into_iter());
+        assert_eq!((missing.missing, missing.page, missing.pages), (4, 0, 1));
+        assert_eq!(missing.rows, [(0, None), (4, None), (5, None), (6, None)]);
+        assert_eq!(view.rows[missing.rows[1].0].name, "DOCKER_HOST");
+        view.select_filter(false);
+        assert_eq!(view.page_for(keys.into_iter()).rows, all.rows);
+    }
+
+    #[test]
+    fn filling_the_last_missing_name_clamps_the_page_even_if_names_return() {
+        let mut view = Inspector::open("${A}\n${B}\n${C}\n${D}\n${E}\n${F}");
+        view.select_filter(true);
+        view.page.set(1);
+        view.select_filter(true);
+        let tail = view.page_for(["A"].into_iter());
+        assert_eq!((tail.page, tail.pages, tail.missing), (1, 2, 5));
+        assert_eq!(tail.rows, [(5, None)]);
+        let first = view.page_for(["A", "F"].into_iter());
+        assert_eq!((first.page, first.pages, first.missing), (0, 1, 4));
+        assert_eq!(view.page_for(["A"].into_iter()).page, 0);
+        let done = view.page_for(["A", "B", "C", "D", "E", "F"].into_iter());
+        assert_eq!((done.page, done.pages, done.missing), (0, 0, 0));
+        assert!(done.rows.is_empty());
+        view.select_filter(false);
+        assert_eq!(view.page_for(std::iter::empty()).rows.len(), PAGE);
+    }
+
+    #[test]
     fn keeps_only_the_name_and_combines_uses_including_nested_expressions() {
         let yaml = "이미지: ${TAG:-default-private}\n\
                     value: ${TAG}\n\
