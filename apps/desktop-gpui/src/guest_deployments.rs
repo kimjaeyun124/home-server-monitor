@@ -441,12 +441,7 @@ impl Dashboard {
 
     fn runtime_filters(&self, results: &Results<'_>, cx: &Context<Self>) -> Div {
         let p = &self.delivery;
-        let failed = p
-            .search
-            .read(cx)
-            .text
-            .split_whitespace()
-            .any(|term| term == runtime_filter::FAILED);
+        let failed = runtime_filter::filters_failures(&p.search.read(cx).text);
         let mut line = row().gap(px(5.)).flex_wrap();
         if let Some(group) = &p.filter.group {
             line = line
@@ -515,7 +510,8 @@ impl Dashboard {
                                     if input.composing() {
                                         return;
                                     }
-                                    let text = runtime_filter::with_failures(&input.text, !failed);
+                                    let enabled = !runtime_filter::filters_failures(&input.text);
+                                    let text = runtime_filter::with_failures(&input.text, enabled);
                                     let focus = input.focus.clone();
                                     search.update(cx, |f, c| f.set(text, c));
                                     w.focus(&focus, cx);

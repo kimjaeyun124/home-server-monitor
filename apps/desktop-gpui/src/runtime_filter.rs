@@ -48,7 +48,11 @@ fn inactive(c: &Container) -> bool {
     )
 }
 
-pub(super) const FAILED: &str = "검사:실패";
+const FAILED: &str = "검사:실패";
+
+pub(super) fn filters_failures(query: &str) -> bool {
+    query.split_whitespace().any(|term| term == FAILED)
+}
 
 fn health_term(word: &str) -> Option<Health> {
     match word {
