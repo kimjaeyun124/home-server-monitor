@@ -290,6 +290,9 @@ def guest_delete_tags(name, base):
     tagged = {}
     for path in base.glob("*/ids.json"):
         for index, image in enumerate(read(path).values()):
+            if image is None:  # 중간에 실패한 준비에서 생성이 확인되지 않은 서비스
+                continue
+            require(isinstance(image, str) and re.fullmatch("sha256:[0-9a-f]{64}", image), CONFLICT)
             tagged[f"hsp-{name}-s{index}:{path.parent.name}"] = image
     if not tagged:
         return []

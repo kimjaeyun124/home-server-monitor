@@ -202,7 +202,7 @@ def compose(name, folder):
             "--env-file", str(folder / "vars.env"), "-f", str(folder / "frozen.json")]
 
 
-def prepare(name, spec, folder, log):
+def prepare(name, spec, folder, log, tagged):
     src = folder / "src"
     kind = spec["kind"]
     if kind in ("git", "compose"):
@@ -276,7 +276,11 @@ def prepare(name, spec, folder, log):
             run(["docker", "pull", image], "이미지 가져오기 · " + service, log, 300)
             detail = json.loads(run(["docker", "image", "inspect", image, "--format",
                 '{"id":{{json .Id}},"refs":{{json .RepoDigests}}}'], "이미지 버전 확인"))
+            if GUEST_HOST:
+                require(re.fullmatch(r"sha256:[0-9a-f]{64}", detail["id"]), "이미지 ID를 확인할 수 없습니다.")
             run(["docker", "tag", detail["id"], tag], "배포 버전 고정")
+            if GUEST_HOST:
+                tagged[index] = detail["id"]
             spec["images"][service] = dict(image=image, digests=detail["refs"] or [])
         item["image"] = tag
         item["pull_policy"] = "never"
@@ -473,9 +477,10 @@ def publish(req, prev, engine):
     log = [event["time"] + "  " + name + "  " + event["action"]]
     write(folder / "event.json", event)
     swapped = routed = scheduled = False
+    tagged = {}
     try:
         if not rollback:
-            prepare(name, spec, folder, log)
+            prepare(name, spec, folder, log, tagged)
         if spec.get("commit"):
             event["version"] = spec["branch"] + " · " + spec["commit"][:12]
         elif spec.get("images"):
@@ -526,6 +531,10 @@ def publish(req, prev, engine):
             shutil.rmtree(folder / "src", ignore_errors=True)
             for file in ("vars.env", "frozen.json", "spec.json"):
                 (folder / file).unlink(missing_ok=True)
+            if tagged and not (folder / "ids.json").exists():
+                # 첫 준비 도중 실패해도 고정이 끝난 전용 태그만 다음 정리 대상에 넣는다.
+                # 앞 서비스가 빌드 대상이면 빈 자리를 두어 sN 번호가 당겨지지 않게 한다.
+                write(folder / "ids.json", {f"s{i}": tagged.get(i) for i in range(max(tagged) + 1)})
     finally:
         write(folder / "log.json", redact(log, list(spec["env"].values())))
         write(folder / "event.json", event)
