@@ -532,6 +532,56 @@ mod tests {
     }
 
     #[test]
+    fn only_values_contribute_to_a_block_mapping_candidate() {
+        let yaml = r###"labels:
+  "com.example.${ONLY_KEY:?unused}": "${VALUE:-on}"
+  com.example.${VALUE:?unused}: echo
+  'it''s: ${KEY}': ${VALUE}
+  "escaped \"${ANOTHER}\"": ${USER:-${FALLBACK}} # ${IGNORE}
+  ${EMPTY}:
+items:
+  - "${MAPPED}": ${OTHER}"###;
+        let rows = candidates(yaml);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.name.as_str(), r.first, r.count, r.expression))
+                .collect::<Vec<_>>(),
+            [
+                ("VALUE", 2, 2, Expression::Direct),
+                ("OTHER", 8, 1, Expression::Direct),
+                ("USER", 5, 1, Expression::Default),
+                ("FALLBACK", 5, 1, Expression::Nested),
+            ]
+        );
+    }
+
+    #[test]
+    fn list_items_urls_tags_and_colons_in_multiline_values_keep_references() {
+        let yaml = r###"labels:
+  - "com.${PART}=${VALUE}: text"
+  - plain.${NAME}=${HOST:-https://example.invalid:8080}
+image: registry.invalid:5000/api:${TAG:-stable}
+command: |
+  ${LITERAL}: keep ${ALSO}
+note: "start
+  ${WRAPPED}: ${END}"
+links:
+  - ["${ONE}", {"key": "${TWO}"}]"###;
+        let names = candidates(yaml)
+            .into_iter()
+            .map(|r| r.name)
+            .collect::<BTreeSet<_>>();
+        let expected = [
+            "PART", "VALUE", "NAME", "HOST", "TAG", "LITERAL", "ALSO", "WRAPPED", "END", "ONE",
+            "TWO",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<BTreeSet<_>>();
+        assert_eq!(names, expected);
+    }
+
+    #[test]
     fn trailing_yaml_comments_cannot_create_or_promote_missing_names() {
         let yaml = "services:\r\n  app:\r\n    image: web:${TAG:-latest} # ${IGNORED:?demo}\r\n    restart: always\t# ${TAG:?example}\r\n    # ${OFF}\r\n    command: ${RUN} # ${RUN} ${TAG}\r\n";
         let mut inspector = Inspector::open(yaml);
