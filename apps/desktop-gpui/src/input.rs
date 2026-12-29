@@ -96,6 +96,12 @@ impl Input {
         w.notify_text_input_changed(&self.focus);
         cx.notify();
     }
+    fn delete_selection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // 검색어 경계에서 지울 문자가 없으면 목록에 변경을 알리지 않는다.
+        if self.secret || self.terminal || !self.selection.is_empty() {
+            self.replace(None, "", false, w, cx);
+        }
+    }
     fn selection_changed(&self, w: &mut Window, cx: &mut Context<Self>) {
         w.notify_text_selection_changed(&self.focus);
         if self.secret || self.terminal {
@@ -148,7 +154,7 @@ impl Input {
             if s.is_empty() {
                 self.selection = dest.min(head)..dest.max(head);
             }
-            self.replace(None, "", false, w, cx);
+            self.delete_selection(w, cx);
         } else if m.shift {
             (self.selection, self.reversed) = extend_selection(&s, self.reversed, dest);
         } else {
@@ -203,7 +209,7 @@ impl Input {
                         s.start..next
                     };
                 }
-                self.replace(None, "", false, w, cx);
+                self.delete_selection(w, cx);
             }
             (_, "left" | "right" | "home" | "end") => {
                 let i = match key {
