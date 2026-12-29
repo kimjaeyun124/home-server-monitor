@@ -186,6 +186,54 @@ mod tests {
     }
 
     #[test]
+    fn only_vm_discovery_can_select_sudo_and_bind_it_to_the_timer() {
+        let session = Arc::new(());
+        let target = Arc::downgrade(&session);
+        let isolated = r#"import os,socket,subprocess,tempfile
+home = tempfile.TemporaryDirectory()
+os.environ["HOME"] = home.name
+socket.gethostname = lambda: "fixture"
+def fake(cmd, **kwargs):
+    if cmd[0] == "docker":
+        return subprocess.CompletedProcess(cmd, 1, stderr=b"dial unix /var/run/docker.sock: connect: permission denied")
+    assert cmd[:5] == ["/usr/bin/sudo", "-n", "/usr/bin/docker", "--context", "default"]
+    return subprocess.CompletedProcess(cmd, 0)
+subprocess.run = fake
+"#;
+        let list = |mode| {
+            let source = program("fixture", mode).unwrap();
+            let mut cmd = python(&format!("{isolated}{source}"));
+            exchange(&mut cmd, &target, &source, Request::List).unwrap()
+        };
+        let lxc = list(None);
+        assert!(!lxc.error.is_empty() && !lxc.docker_sudo);
+        let vm = list(Some(false));
+        assert!(vm.error.is_empty() && vm.docker_sudo);
+        let engine = program("fixture", Some(vm.docker_sudo)).unwrap();
+        let mut remote = python(
+            r#"import json
+print("HSM-DEPLOY/1", flush=True)
+request = json.loads(input())
+assert request["engine"].splitlines()[:2] == ['GUEST_HOST = "fixture"', 'VM_SUDO = True']
+assert "docker_sudo" not in request["spec"]
+print("CONFIRM", flush=True)
+assert input() == "OK"
+print(json.dumps(dict(projects=[], docker_sudo=True)))
+"#,
+        );
+        let req = Request::Publish {
+            name: "web".into(),
+            generation: String::new(),
+            spec: Box::default(),
+        };
+        assert!(
+            exchange(&mut remote, &target, &engine, req)
+                .unwrap()
+                .docker_sudo
+        );
+    }
+
+    #[test]
     fn only_confirmed_actions_receive_permission_and_lost_results_are_not_replayed() {
         let session = Arc::new(());
         let target = Arc::downgrade(&session);
