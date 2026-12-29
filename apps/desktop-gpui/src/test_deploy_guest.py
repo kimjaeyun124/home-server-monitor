@@ -805,6 +805,47 @@ class GuestDeploy(unittest.TestCase):
             with self.subTest(ref=ref):
                 self.assertIsNone(local(ref))
 
+    def preview_origins(self, refs):
+        req = self.publish_for_preview()
+        folder = self.base / self.current()["release"]
+        config = self.g["read"](folder / "spec.json")
+        config["images"] = {str(i): dict(image=ref) for i, ref in enumerate(refs)}
+        self.g["write"](folder / "spec.json", config)
+        self.g["write"](folder / "ids.json", dict.fromkeys(config["images"], self.image))
+        return req, self.call(req)["delete_preview"]["images"]
+
+    def test_digest_only_project_does_not_report_an_unverified_tag(self):
+        digest = "example/web@" + self.image
+        req, preview = self.preview_origins([digest, digest])
+        self.assertEqual(preview, dict(total=0, names=[]))
+        result = self.call(dict(req, op="delete", delete_images=True))
+        self.assertIn("로컬 원본 이미지 0개 삭제", result["message"])
+        self.assertIn("정리 대상이 아닌 원본 참조 1개", result["message"])
+        self.assertNotIn("미확인", result["message"])
+        self.assertFalse(self.source_image_removed)
+        self.assertFalse(any(digest in call for call in self.destructive_docker_calls()))
+
+    def test_source_counts_separate_removed_unverified_and_non_tag_references(self):
+        req, preview = self.preview_origins([
+            self.source_image_tag, "docker.io/" + self.source_image_tag, "example/old:gone",
+            "example/web@" + self.image, self.image,
+        ])
+        self.assertEqual(preview, dict(total=2, names=["example/old:gone", self.source_image_tag]))
+        result = self.call(dict(req, op="delete", delete_images=True))
+        self.assertIn("로컬 원본 이미지 1개 삭제", result["message"])
+        self.assertIn("미확인된 원본 1개 제외", result["message"])
+        self.assertIn("정리 대상이 아닌 원본 참조 2개", result["message"])
+        self.assertTrue(self.source_image_removed)
+
+    def test_unselected_sources_are_not_scanned_or_counted_on_delete(self):
+        project = self.change("publish", spec=spec())
+        self.configure_delete_resources()
+        with patch.dict(self.g, guest_source_images=lambda *_: self.fail("unexpected source lookup")):
+            result = self.delete_project(project)
+        self.assertIn("원본 이미지 유지", result["message"])
+        self.assertNotIn("원본 참조", result["message"])
+        self.assertFalse(self.source_image_removed)
+
     def test_guest_delete_data_options_are_independent(self):
         for delete_volumes, delete_images in ((False, False), (True, False), (False, True), (True, True)):
             with self.subTest(delete_volumes=delete_volumes, delete_images=delete_images):
