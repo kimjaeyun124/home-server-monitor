@@ -1251,6 +1251,8 @@ mod tests {
             let title = delete_title(*delete_volumes, *delete_images);
             assert_eq!(title.contains("볼륨"), volumes);
             assert_eq!(title.contains("로컬 태그"), images);
+            assert!(title.contains("영구 삭제"));
+            assert_eq!(title.ends_with("로컬 태그 정리"), images);
             let payload = serde_json::to_value(request).unwrap();
             assert_eq!(payload["delete_volumes"], volumes);
             assert_eq!(payload["delete_images"], images);
