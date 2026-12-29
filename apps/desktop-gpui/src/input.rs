@@ -529,6 +529,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn double_click_selects_one_word_or_gap_without_splitting_utf8() {
+        let mut line = String::new();
+        let parts = [
+            "  ",
+            "서버",
+            "\u{3000} ",
+            "db.example:5432",
+            " ",
+            "검색-2",
+            "  ",
+            "👩‍💻",
+            " ",
+            "한",
+        ];
+        for part in parts {
+            line.push_str(part);
+        }
+        let mut start = 0;
+        for part in parts {
+            let end = start + part.len();
+            for index in start..end {
+                assert_eq!(word_range_at(&line, index), start..end);
+            }
+            start = end;
+        }
+        for index in [line.len(), usize::MAX] {
+            assert_eq!(word_range_at(&line, index), line.len()..line.len());
+        }
+        assert_eq!(word_range_at("", 1), 0..0);
+    }
+
+    #[test]
     fn keyboard_and_pointer_selection_share_the_anchor_across_direction_changes() {
         let text = "api 한글🚀";
         let anchor = "api 한글".len();
