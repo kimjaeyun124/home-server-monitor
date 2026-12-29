@@ -1,5 +1,6 @@
 //! 실행 현황은 Compose 컨테이너와 Swarm 서비스, 개별 컨테이너를 한 항목씩 센다.
 use super::{Catalog, Container};
+use crate::ssh::Health;
 use crate::ssh::inventory::Service;
 use std::collections::BTreeMap;
 
@@ -47,6 +48,27 @@ fn inactive(c: &Container) -> bool {
     )
 }
 
+pub(super) const FAILED: &str = "검사:실패";
+
+fn health_term(word: &str) -> Option<Health> {
+    match word {
+        FAILED => Some(Health::Unhealthy),
+        "검사:정상" => Some(Health::Healthy),
+        "검사:진행" => Some(Health::Starting),
+        _ => None,
+    }
+}
+
+// 빠른 필터는 검사 조건만 교체한다. 이름, 이미지 태그와 ID 조건은 유지한다.
+pub(super) fn with_failures(query: &str, enabled: bool) -> String {
+    query
+        .split_whitespace()
+        .filter(|term| health_term(term).is_none())
+        .chain(enabled.then_some(FAILED))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl Filter {
     pub(super) fn for_project(name: &str) -> Self {
         // 직접 배포에서 쓰는 Compose -p 값이다. 소유권 또는 버전 판정에는 사용하지 않는다.
@@ -66,6 +88,9 @@ impl Filter {
             }
             let fields = format!("{group} {name} {image}").to_lowercase();
             query.split_whitespace().all(|word| {
+                if let Some(health) = health_term(word) {
+                    return c.health(id) == Some(health);
+                }
                 fields.contains(word)
                     || (word.len() >= 4
                         && id
