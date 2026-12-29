@@ -175,6 +175,21 @@ mod tests {
     }
 
     #[test]
+    fn returning_to_a_project_follows_its_name_and_requests_one_visibility_check() {
+        for selected in [Some("shop".to_string()), None] {
+            let mut c = Cursor::default();
+            c.back_to(selected.clone());
+            let requested = Entry::Group(selected);
+            let neighbor = Entry::Group(Some("lab".into()));
+            assert_eq!(c.position(&[neighbor.clone(), requested.clone()]), Some(1));
+            assert_eq!(c.position(&[requested, neighbor.clone()]), Some(0));
+            assert!(c.reveal());
+            assert!(!c.reveal());
+            assert_eq!(c.position(&[neighbor]), None);
+        }
+    }
+
+    #[test]
     fn keyboard_steps_stop_at_edges_and_request_one_scroll() {
         let rows = [
             Entry::Group(Some("a".into())),
