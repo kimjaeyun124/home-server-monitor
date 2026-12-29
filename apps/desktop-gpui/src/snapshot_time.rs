@@ -18,17 +18,18 @@ fn local(point: &Point) -> Option<OffsetDateTime> {
         .checked_to_offset(kst())
 }
 
-pub(super) fn recent(points: &[Point]) -> Vec<Date> {
-    // API 응답에서 먼저 정렬한 최신순 목록을 사용한다.
+pub(super) fn recent<'a>(points: impl IntoIterator<Item = &'a Point>) -> Vec<Date> {
+    // 현재 기준 경로는 생성일 순서가 아니므로 끝까지 확인하고 최근 세 날짜만 보관한다.
     let mut days = Vec::new();
     for point in points {
-        if let Some(t) = local(point)
-            && days.last() != Some(&t.date())
+        let Some(date) = local(point).map(|t| t.date()) else {
+            continue;
+        };
+        if let Err(index) = days.binary_search_by(|other| date.cmp(other))
+            && index < 3
         {
-            days.push(t.date());
-            if days.len() == 3 {
-                break;
-            }
+            days.insert(index, date);
+            days.truncate(3);
         }
     }
     days
@@ -86,6 +87,14 @@ impl Target {
     }
 
     pub(super) fn apply(self, rows: &mut Vec<&Point>) -> String {
+        let note = self.apply_in_order(rows);
+        if matches!(self, Self::At(_)) {
+            rows.sort_by_key(|p| p.time);
+        }
+        note
+    }
+
+    pub(super) fn apply_in_order(self, rows: &mut Vec<&Point>) -> String {
         let original = rows.len();
         rows.retain(|p| local(p).is_some());
         let skipped = original - rows.len();
@@ -107,7 +116,6 @@ impl Target {
                     .filter(|n| *n >= target)
                     .min();
                 rows.retain(|p| p.time == before || p.time == after);
-                rows.sort_by_key(|p| p.time);
                 let earlier = rows.iter().filter(|p| p.time == before).count();
                 let later = rows.len() - earlier;
                 let title = if after == Some(target) {

@@ -15,7 +15,6 @@ enum Scope {
     Path,
     Branches,
     Ram,
-    Time,
 }
 
 fn current_path<'a>(
@@ -49,7 +48,7 @@ fn select<'a>(
 ) -> (Vec<&'a Point>, Option<&'static str>) {
     let (mut rows, warning) = match scope {
         Scope::Path => current_path(points, current),
-        Scope::All | Scope::Branches | Scope::Time => (points.iter().collect(), None),
+        Scope::All | Scope::Branches => (points.iter().collect(), None),
         Scope::Ram => (points.iter().filter(|p| p.ram).collect(), None),
     };
     let query = query.to_lowercase();
@@ -68,9 +67,39 @@ fn select<'a>(
     (rows, warning)
 }
 
+struct TimeSearch {
+    days: Vec<time::Date>,
+    target: Option<snapshot_time::Target>,
+    note: String,
+    invalid: bool,
+}
+
+fn search_time(scope: Scope, points: &mut Vec<&Point>, input: &str) -> TimeSearch {
+    // 날짜를 고른 뒤에도 같은 범위와 검색어에 맞는 다른 날짜로 바로 이동할 수 있다.
+    let days = snapshot_time::recent(points.iter().copied());
+    let target = snapshot_time::Target::parse(input);
+    let invalid = target.is_none() && !input.trim().is_empty();
+    let note = match target {
+        Some(t) if matches!(scope, Scope::Path | Scope::Branches) => t.apply_in_order(points),
+        Some(t) => t.apply(points),
+        None if invalid => {
+            points.clear();
+            "날짜와 시각을 확인하세요. 예) 2026-12-27 14:30 또는 2026-12-27 14:30:20".into()
+        }
+        None => "날짜를 고르거나 시각까지 입력하세요. 해당 시각 직전과 그 시각 이후의 가장 가까운 스냅샷을 찾습니다.".into(),
+    };
+    TimeSearch {
+        days,
+        target,
+        note,
+        invalid,
+    }
+}
+
 pub(super) struct Browser {
     search: Entity<Input>,
     at: Entity<Input>,
+    time_open: bool,
     scope: Scope,
     expanded: Option<String>,
     collapsed: HashSet<String>,
@@ -86,9 +115,7 @@ impl Browser {
                 if let Some(s) = &mut this.pve.selected
                     && (s.recovery.browser.search == input || s.recovery.browser.at == input)
                 {
-                    let b = &mut s.recovery.browser;
-                    b.page = 0;
-                    b.expanded = None;
+                    s.recovery.browser.reset_page();
                     cx.notify();
                 }
             })
@@ -97,6 +124,7 @@ impl Browser {
         Self {
             search,
             at,
+            time_open: false,
             scope: Scope::All,
             expanded: None,
             collapsed: HashSet::new(),
@@ -106,13 +134,30 @@ impl Browser {
 
     pub(super) fn first_page(&mut self) {
         self.collapsed.clear();
+        self.reset_page();
+    }
+
+    fn reset_page(&mut self) {
         self.page = 0;
         self.expanded = None;
+    }
+
+    fn toggle_time(&mut self, w: &mut Window, cx: &mut Context<Dashboard>) {
+        self.time_open = !self.time_open;
+        self.reset_page();
+        if self.time_open {
+            w.focus(&self.at.read(cx).focus.clone(), cx);
+        } else {
+            self.at.update(cx, |i, c| i.set(String::new(), c));
+            w.focus(&self.search.read(cx).focus.clone(), cx);
+        }
+        cx.notify();
     }
 
     fn reset(&mut self, cx: &mut Context<Dashboard>) {
         self.first_page();
         self.scope = Scope::All;
+        self.time_open = false;
         self.search.update(cx, |i, c| i.set(String::new(), c));
         self.at.update(cx, |i, c| i.set(String::new(), c));
         cx.notify();
@@ -133,14 +178,13 @@ impl Browser {
         let query = &self.search.read(cx).text;
         let current = tree.parent.as_deref();
         let (mut points, warning) = select(&tree.points, current, self.scope, query);
-        let target = if self.scope == Scope::Time {
-            snapshot_time::Target::parse(&self.at.read(cx).text)
-        } else {
-            None
-        };
-        let note = target.map(|filter| filter.apply(&mut points));
-        let searching = !query.trim().is_empty();
-        let branches = (self.scope == Scope::Branches).then(|| {
+        let time = self
+            .time_open
+            .then(|| search_time(self.scope, &mut points, &self.at.read(cx).text));
+        let target = time.as_ref().and_then(|t| t.target);
+        let invalid = time.as_ref().is_some_and(|t| t.invalid);
+        let searching = !query.trim().is_empty() || target.is_some();
+        let branches = (self.scope == Scope::Branches && !invalid).then(|| {
             hierarchy::layout(
                 &tree.points,
                 current,
@@ -148,9 +192,6 @@ impl Browser {
                 &self.collapsed,
             )
         });
-        if self.scope == Scope::Time && target.is_none() {
-            points.clear();
-        }
         let total = branches.as_ref().map_or(points.len(), |b| b.rows.len());
         let pages = total.div_ceil(PAGE_SIZE);
         let page = self.page.min(pages.saturating_sub(1));
@@ -165,14 +206,11 @@ impl Browser {
                 continue;
             }
             filters = filters.child(button(id, title, self.scope == scope).on_click(cx.listener(
-                move |this, _, w, cx| {
+                move |this, _, _, cx| {
                     if let Some(s) = &mut this.pve.selected {
                         let b = &mut s.recovery.browser;
                         b.scope = scope;
-                        b.first_page();
-                        if b.at.read(cx).focus.is_focused(w) {
-                            w.focus(&b.search.read(cx).focus.clone(), cx);
-                        }
+                        b.reset_page();
                         cx.notify();
                     }
                 },
@@ -187,17 +225,16 @@ impl Browser {
                 }
             }))
         };
-        let summary =
-            if matches!(self.scope, Scope::All | Scope::Branches) && query.trim().is_empty() {
-                current.map_or_else(
-                    || "기준 없음".into(),
-                    |name| format!("현재 기준  ·  {name}"),
-                )
-            } else if self.scope == Scope::Time {
-                String::new()
-            } else {
-                format!("{}개", points.len())
-            };
+        let summary = if invalid {
+            String::new()
+        } else if matches!(self.scope, Scope::All | Scope::Branches) && !searching {
+            current.map_or_else(
+                || "기준 없음".into(),
+                |name| format!("현재 기준  ·  {name}"),
+            )
+        } else {
+            format!("{}개", points.len())
+        };
         let mut list = col()
             .gap(px(8.))
             .child(
@@ -209,16 +246,22 @@ impl Browser {
                             .text_right()
                             .truncate(),
                     )
-                    .when(self.scope != Scope::All || !query.is_empty(), |v| {
-                        v.child(button("snap-reset", "초기화", false).on_click(cx.listener(
-                            |this, _, w, cx| {
-                                if let Some(s) = &mut this.pve.selected {
-                                    s.recovery.browser.reset(cx);
-                                    w.focus(&s.recovery.browser.search.read(cx).focus.clone(), cx);
-                                }
-                            },
-                        )))
-                    }),
+                    .when(
+                        self.scope != Scope::All || !query.is_empty() || self.time_open,
+                        |v| {
+                            v.child(button("snap-reset", "초기화", false).on_click(cx.listener(
+                                |this, _, w, cx| {
+                                    if let Some(s) = &mut this.pve.selected {
+                                        s.recovery.browser.reset(cx);
+                                        w.focus(
+                                            &s.recovery.browser.search.read(cx).focus.clone(),
+                                            cx,
+                                        );
+                                    }
+                                },
+                            )))
+                        },
+                    ),
             )
             .child(
                 row()
@@ -245,25 +288,16 @@ impl Browser {
                     .child(
                         button(
                             "snap-time",
-                            if self.scope == Scope::Time {
+                            if self.time_open {
                                 "시각 닫기"
                             } else {
                                 "시각 찾기"
                             },
-                            self.scope == Scope::Time,
+                            self.time_open,
                         )
                         .on_click(cx.listener(|this, _, w, cx| {
                             if let Some(s) = &mut this.pve.selected {
-                                let b = &mut s.recovery.browser;
-                                b.first_page();
-                                if b.scope == Scope::Time {
-                                    b.scope = Scope::All;
-                                    w.focus(&b.search.read(cx).focus.clone(), cx);
-                                } else {
-                                    b.scope = Scope::Time;
-                                    w.focus(&b.at.read(cx).focus.clone(), cx);
-                                }
-                                cx.notify();
+                                s.recovery.browser.toggle_time(w, cx);
                             }
                         })),
                     )
@@ -276,16 +310,8 @@ impl Browser {
                     }),
             )
             .when_some(warning, |v, msg| v.child(label(msg, 12., ORANGE)));
-        if self.scope == Scope::Time {
-            let hint = if self.at.read(cx).text.trim().is_empty() {
-                "날짜를 고르거나 시각까지 입력하세요. 해당 시각 직전과 직후의 스냅샷을 찾습니다."
-            } else {
-                "날짜와 시각을 확인하세요. 예) 2026-12-27 14:30 또는 2026-12-27 14:30:20"
-            };
-            list = list.child(self.time_bar(tree, note.as_deref().unwrap_or(hint), cx));
-            if target.is_none() {
-                return list;
-            }
+        if let Some(time) = time {
+            list = list.child(self.time_bar(time, cx));
         }
         if let Some(layout) = &branches {
             list = list.child(self.branch_tools(layout, current, searching, points.len(), cx));
@@ -293,12 +319,15 @@ impl Browser {
         if self.scope == Scope::Path && current.is_none() {
             return list.child(label("현재 기준으로 지정된 스냅샷이 없습니다.", 13., MUTED));
         }
-        if points.is_empty() && (!query.trim().is_empty() || warning.is_none()) {
+        if invalid {
+            return list;
+        }
+        if points.is_empty() && (searching || warning.is_none()) {
             return list.child(label("조건에 맞는 스냅샷이 없습니다.", 13., MUTED));
         }
         if self.scope == Scope::Path && points.len() > 1 {
             list = list.child(label(
-                if query.trim().is_empty() {
+                if !searching {
                     "현재 기준에서 부모 방향으로 표시합니다."
                 } else {
                     "현재 기준에서 부모 방향으로 검색 결과만 표시합니다."
@@ -315,7 +344,7 @@ impl Browser {
                 .take(PAGE_SIZE)
                 .enumerate()
             {
-                list = list.child(self.branch(branch, current, searching, index == 0, cx));
+                list = list.child(self.branch(branch, current, searching, target, index == 0, cx));
             }
             return list;
         }
@@ -325,9 +354,7 @@ impl Browser {
         list
     }
 
-    fn time_bar(&self, tree: &Tree, note: &str, cx: &Context<Dashboard>) -> Div {
-        let raw = self.at.read(cx).text.trim();
-        let days = snapshot_time::recent(&tree.points);
+    fn time_bar(&self, time: TimeSearch, cx: &Context<Dashboard>) -> Div {
         let field = div()
             .min_w_0()
             .flex_1()
@@ -342,11 +369,8 @@ impl Browser {
                         cx.stop_propagation();
                         return;
                     }
-                    if b.at.read(cx).text.is_empty() {
-                        b.scope = Scope::All;
-                        b.first_page();
-                        w.focus(&b.search.read(cx).focus.clone(), cx);
-                        cx.notify();
+                    if b.at.read(cx).text.trim().is_empty() {
+                        b.toggle_time(w, cx);
                     } else {
                         b.at.update(cx, |f, c| f.set(String::new(), c));
                     }
@@ -363,7 +387,7 @@ impl Browser {
                     .gap(px(9.))
                     .child(bold("한국 시각", 12.))
                     .child(field)
-                    .when(!raw.is_empty(), |r| {
+                    .when(!self.at.read(cx).text.is_empty(), |r| {
                         r.child(
                             button("snap-at-clear", "지우기", false).on_click(cx.listener(
                                 |this, _, w, cx| {
@@ -377,12 +401,12 @@ impl Browser {
                         )
                     }),
             );
-        if !days.is_empty() {
+        if !time.days.is_empty() {
             let mut dates = row()
                 .gap(px(5.))
                 .flex_wrap()
                 .child(label("최근 생성일", 12., MUTED));
-            for (ix, day) in days.into_iter().enumerate() {
+            for (ix, day) in time.days.into_iter().enumerate() {
                 let date = day.to_string();
                 dates = dates.child(
                     row()
@@ -393,7 +417,13 @@ impl Browser {
                         .px(px(8.))
                         .h(px(25.))
                         .rounded(px(6.))
-                        .bg(rgb(if raw == date { BLUE_BG } else { 0xffffff }))
+                        .bg(rgb(
+                            if time.target == Some(snapshot_time::Target::Day(day)) {
+                                BLUE_BG
+                            } else {
+                                0xffffff
+                            },
+                        ))
                         .hover(|r| r.bg(rgb(BLUE_BG)))
                         .child(label(date.clone(), 12., CPU))
                         .on_click(cx.listener(move |this, _, w, cx| {
@@ -407,11 +437,10 @@ impl Browser {
             }
             panel = panel.child(dates);
         }
-        let invalid = !raw.is_empty() && snapshot_time::Target::parse(raw).is_none();
         panel.child(label(
-            note.to_owned(),
+            time.note,
             12.,
-            if invalid { ORANGE } else { MUTED },
+            if time.invalid { ORANGE } else { MUTED },
         ))
     }
 
@@ -473,6 +502,7 @@ impl Browser {
         branch: &hierarchy::Branch<'_>,
         current: Option<&str>,
         searching: bool,
+        target: Option<snapshot_time::Target>,
         first: bool,
         cx: &Context<Dashboard>,
     ) -> Div {
@@ -507,7 +537,8 @@ impl Browser {
                 .truncate(),
             );
         }
-        item = item.child(self.snapshot(point, active, None, cx));
+        let target = target.filter(|_| !branch.context);
+        item = item.child(self.snapshot(point, active, target, cx));
         let mut side = row().w(px(43.)).flex_shrink_0().justify_center().mt(px(4.));
         if branch.children > 0 && !searching {
             let name = point.name.clone();
