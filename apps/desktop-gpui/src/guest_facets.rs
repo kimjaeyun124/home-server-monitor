@@ -258,6 +258,31 @@ mod tests {
     }
 
     #[test]
+    fn choosing_a_tag_completes_only_incomplete_terms_of_that_kind() {
+        let all = inventory();
+        let list = GuestList::default();
+        assert!(list.select(&all, "tag:").is_empty());
+        let q = toggle("tag:", Some((Kind::Tag, "demo")));
+        assert_eq!(q, "tag:demo");
+        assert_eq!(list.select(&all, &q).len(), 2);
+        let q = toggle(
+            "웹 TAG:Demo tag: NODE:west Tag: #20",
+            Some((Kind::Tag, "한글")),
+        );
+        assert_eq!(q, "웹 TAG:Demo NODE:west #20 tag:한글");
+        assert_eq!(list.select(&all, &q)[0].guest.vmid, 20);
+        assert_eq!(toggle("tag:demo Tag:", Some((Kind::Tag, "demo"))), "");
+        assert_eq!(
+            toggle("tag: node: tag:test", Some((Kind::Node, "lab"))),
+            "tag: tag:test node:lab"
+        );
+        assert_eq!(
+            toggle("node: tag:", Some((Kind::Tag, "demo"))),
+            "node: tag:demo"
+        );
+    }
+
+    #[test]
     fn multiple_tags_intersect_and_preserve_other_terms() {
         let set = inventory();
         let list = GuestList::default();
