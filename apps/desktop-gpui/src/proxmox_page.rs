@@ -235,6 +235,19 @@ pub(super) fn target_hint(host: &str, guest: Option<&Guest>) -> String {
     }
 }
 
+fn target_status_color(p: &State, node: bool, paused: bool) -> u32 {
+    if paused || p.error.is_some() || (node && p.node.error.is_some()) {
+        ORANGE
+    } else if p.updated.is_none() {
+        MUTED
+    } else if node && p.node.latest.is_none() {
+        // 서버 목록을 먼저 받아도 본체의 첫 SSH 측정은 아직 진행 중일 수 있다.
+        CPU
+    } else {
+        GREEN
+    }
+}
+
 fn target_status(host: &str, guest: Option<&Guest>, status: &'static str, color: u32) -> Div {
     let tip = target_hint(host, guest);
     // 포인터가 고정돼 있어도 이전 대상의 툴팁을 새 대상에 재사용하지 않는다.
@@ -1310,19 +1323,12 @@ impl Dashboard {
             content = content.child(bold("도메인 · DNS", 21.));
             body = body.child(self.dns_page(m, cx));
         } else {
-            let ssh_error = node && !m.paused && p.error.is_none() && p.node.error.is_some();
             let status = if node {
                 p.node_status(m.paused)
             } else {
                 p.status(m.paused)
             };
-            let color = if p.error.is_some() || m.paused || ssh_error {
-                ORANGE
-            } else if p.updated.is_some() {
-                GREEN
-            } else {
-                MUTED
-            };
+            let color = target_status_color(p, node, m.paused);
             content =
                 content.child(
                     row()
