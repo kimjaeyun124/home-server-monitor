@@ -63,6 +63,50 @@ fn upload_order<'a>(
     )
 }
 
+// Mac에서 고른 파일끼리만 중복된 이름은 사용자가 원본 폴더를 보고 고른다.
+struct ExistingUploads {
+    folder: Folder,
+    items: Vec<(usize, LocalFile)>,
+}
+
+impl ExistingUploads {
+    fn collect(list: &Listing, files: &VecDeque<LocalFile>) -> Option<Self> {
+        let names: HashSet<_> = list.entries.iter().map(|e| e.name.as_str()).collect();
+        let items: Vec<_> = files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| names.contains(file.name.as_str()))
+            .map(|(i, file)| (i, file.clone()))
+            .collect();
+        (items.len() > 1).then(|| Self {
+            folder: list.folder.clone(),
+            items,
+        })
+    }
+
+    fn exclude(&self, list: &Listing, files: &mut VecDeque<LocalFile>) -> bool {
+        if list.folder != self.folder {
+            return false;
+        }
+        // 이전 화면에 남은 클릭으로 새롭게 추가된 동명 파일이 빠지지 않도록 대상을 확인한다.
+        let Some(current) = Self::collect(list, files) else {
+            return false;
+        };
+        if self.items.len() != current.items.len()
+            || self
+                .items
+                .iter()
+                .zip(&current.items)
+                .any(|((i, a), (j, b))| i != j || a.name != b.name || !a.same_selection(b))
+        {
+            return false;
+        }
+        let names: HashSet<_> = self.items.iter().map(|(_, f)| f.name.as_str()).collect();
+        files.retain(|file| !names.contains(file.name.as_str()));
+        true
+    }
+}
+
 fn modified(seconds: i64) -> String {
     let Ok(t) = OffsetDateTime::from_unix_timestamp(seconds) else {
         return "—".into();
@@ -568,6 +612,34 @@ impl Dashboard {
             .child(actions)
     }
 
+    fn exclude_existing_uploads(
+        &mut self,
+        existing: &ExistingUploads,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &mut self.files;
+        let (Some(list), Mode::Upload { files, done: 0 }) = (&state.listing, &mut state.mode)
+        else {
+            return;
+        };
+        if state.busy.is_some() || !existing.exclude(list, files) {
+            return;
+        }
+        let empty = files.is_empty();
+        state.first_page();
+        if empty {
+            self.cancel_files(w, cx);
+        } else {
+            state.path_anchor.scroll_to(w, cx);
+        }
+        self.files.notice = format!(
+            "서버와 이름이 같은 파일 {}개를 대기열에서 제외했습니다.",
+            existing.items.len()
+        );
+        cx.notify();
+    }
+
     fn upload_review(
         &self,
         files: &VecDeque<LocalFile>,
@@ -618,8 +690,11 @@ impl Dashboard {
                 })
                 .when(idle && ready && conflicts.is_empty(), |r| {
                     r.child(control("upload-send", "업로드", true).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            if this.files.upload_conflicts().is_empty() {
+                        |this, event: &ClickEvent, _, cx| {
+                            if event.click_count() == 1
+                                && this.files.busy.is_none()
+                                && this.files.upload_conflicts().is_empty()
+                            {
                                 this.files.first_page();
                                 this.upload_next(cx);
                             }
@@ -633,6 +708,36 @@ impl Dashboard {
                 12.,
                 ORANGE,
             ));
+            if done == 0
+                && let Some(existing) = f
+                    .listing
+                    .as_ref()
+                    .and_then(|list| ExistingUploads::collect(list, files))
+            {
+                let count = existing.items.len();
+                let owner = Arc::downgrade(&f.owner);
+                view = view.child(
+                    row()
+                        .gap(px(8.))
+                        .flex_wrap()
+                        .child(label(
+                            format!("전체 대기열 중 서버와 이름이 같은 파일 {count}개"),
+                            12.,
+                            MUTED,
+                        ))
+                        .child(
+                            control("exclude-existing", "서버 중복 모두 제외", false).on_click(
+                                cx.listener(move |this, event: &ClickEvent, w, cx| {
+                                    if event.click_count() == 1
+                                        && owner.ptr_eq(&Arc::downgrade(&this.files.owner))
+                                    {
+                                        this.exclude_existing_uploads(&existing, w, cx);
+                                    }
+                                }),
+                            ),
+                        ),
+                );
+            }
         }
         if !idle && let Some(file) = files.front() {
             let bytes = f.progress.load(Ordering::Relaxed);
