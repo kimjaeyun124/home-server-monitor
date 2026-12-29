@@ -212,10 +212,53 @@ pub fn inventory() -> Result<Vec<Container>> {
     inventory_on(&Destination::Ubuntu)
 }
 pub fn inventory_on(destination: &Destination) -> Result<Vec<Container>> {
-    parse_list(&run_query(destination, LIST)?)
+    parse_list(&read_docker(destination, LIST)?)
 }
 
-const LIST: &str = r#"command -v docker >/dev/null 2>&1 || exit 78; timeout 12 docker ps -a --no-trunc --format '{{.ID}}|{{.Names}}|{{.State}}|{{.Image}}|{{json (.Label "com.docker.compose.project")}}'"#;
+const LIST: &str = r#"docker_read 12 ps -a --no-trunc --format '{{.ID}}|{{.Names}}|{{.State}}|{{.Image}}|{{json (.Label "com.docker.compose.project")}}'"#;
+
+// VM에서만 고정 조회를 재시도한다. 명령별로 표준 출력을 보류해 실패한 시도의 일부가
+// 목록에 섞이지 않게 하고, 소켓 권한 판별에는 표준 오류만 사용한다.
+const VM_DOCKER_READ: &str = r#"
+docker_attempt() {
+    error=$(LC_ALL=C timeout "$@" 2>&1 >&3) && return 0
+    case "$error" in
+        *"permission denied while trying to connect "*"unix:///var/run/docker.sock"|\
+        *"permission denied while trying to connect "*"unix:///var/run/docker.sock:"*|\
+        *"dial unix /var/run/docker.sock: connect: permission denied"*) return 80 ;;
+        *"sudo:"*) if [ "$2" = sudo ]; then return 80; fi ;;
+        *"No such service"*|*"service "*" not found"*) return 77 ;;
+    esac
+    return 81
+} 3>&1
+docker_read() {
+    seconds=$1
+    shift
+    output=$(docker_attempt "$seconds" docker "$@") || {
+        code=$?
+        [ "$code" = 80 ] || return "$code"
+        case "$1 $2" in
+            "ps -a"|"stats --no-stream"|"info --format"|"service ls"|"service ps") ;;
+            "service inspect") [ "$#" = 5 ] && [ "$3" = --format ] && [ "$4" = '{{.ID}}' ] || return 80 ;;
+            *) return 80 ;;
+        esac
+        command -v sudo >/dev/null 2>&1 || return 80
+        output=$(docker_attempt "$seconds" sudo -n /usr/bin/docker --context default "$@") || return $?
+    }
+    if [ -n "$output" ]; then printf '%s\n' "$output"; fi
+}"#;
+
+fn read_docker(destination: &Destination, command: &str) -> Result<Vec<u8>> {
+    let reader = match destination {
+        Destination::Guest(route) if route.guest.kind == "qemu" && route.vm.is_some() => {
+            VM_DOCKER_READ
+        }
+        _ => r#"docker_read() { seconds=$1; shift; timeout "$seconds" docker "$@"; }"#,
+    };
+    let script = format!("command -v docker >/dev/null 2>&1 || exit 78\n{reader}\n{command}");
+    run_query(destination, &script)
+}
+
 fn run_query(destination: &Destination, command: &str) -> Result<Vec<u8>> {
     query_args(
         destination.args(false, command)?,
@@ -259,6 +302,10 @@ fn query_args(args: Vec<String>, failure: &'static str) -> Result<Vec<u8>> {
         Some(77) => Err("컨테이너의 이름이나 상태가 바뀌었습니다. 다시 조회하세요."),
         Some(78) => Err("Docker 명령을 찾을 수 없습니다. 설치 여부와 실행 경로를 확인하세요."),
         Some(79) => Err("선택한 대상과 호스트 이름이 일치하지 않습니다."),
+        Some(80) => Err(
+            "VM의 Docker 조회 권한이 없습니다. 소켓 접근 권한과 비대화식 sudo 허용 여부를 확인하세요.",
+        ),
+        Some(81) => Err("VM의 Docker 조회에 실패했습니다. Docker 엔진의 실행 상태를 확인하세요."),
         Some(255) => Err(CONNECTION),
         _ => Err(failure),
     }
@@ -498,6 +545,56 @@ fn receive(mut reader: impl Read, tx: &Sender<Event>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vm_retries_only_socket_denied_docker_reads_and_discards_failed_output() {
+        // 실제 바이너리를 찾을 수 없게 하고, 시도 순서는 Docker의 표준 오류와 분리한다.
+        const MOCK: &str = r#"
+exec 4>&2
+sudo() { return 99; }
+timeout() {
+    printf '%s ' "$2" >&4
+    if [ "$2" = docker ]; then
+        failure=$direct
+    else
+        [ "$2 $3 $4 $5 $6 $7 $8" = "sudo -n /usr/bin/docker --context default ps -a" ] || return 1
+        failure=$retry
+    fi
+    if [ -n "$failure" ]; then
+        echo partial
+        echo "$failure" >&2
+        return 1
+    fi
+    echo complete
+}"#;
+        let socket = "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock";
+        let engine = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock";
+        let denied = "sudo: a password is required";
+        let inspect = "docker_read 5 service inspect web";
+        for (query, direct, retry, code, stdout, calls) in [
+            (LIST, "", "", 0, "complete\n", "docker "),
+            (LIST, socket, "", 0, "complete\n", "docker sudo "),
+            (LIST, socket, denied, 80, "", "docker sudo "),
+            (LIST, socket, engine, 81, "", "docker sudo "),
+            (LIST, engine, "", 81, "", "docker "),
+            (LIST, "permission denied", "", 81, "", "docker "),
+            ("docker_read 5 stop web", socket, "", 80, "", "docker "),
+            (inspect, socket, "", 80, "", "docker "),
+        ] {
+            let out = Command::new("/bin/sh")
+                .env_clear()
+                .env("PATH", "/dev/null")
+                .env("direct", direct)
+                .env("retry", retry)
+                .args(["-c", &format!("{MOCK}\n{VM_DOCKER_READ}\n{query}")])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(code), "{query} {direct} {retry}");
+            assert_eq!(out.stdout, stdout.as_bytes(), "{query}");
+            assert_eq!(out.stderr, calls.as_bytes(), "{query}");
+        }
+    }
+
     #[test]
     fn only_complete_container_ids_reach_ssh_commands() {
         let id = "abcd".repeat(16);

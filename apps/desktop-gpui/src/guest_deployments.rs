@@ -234,6 +234,16 @@ fn container_line(
 }
 
 impl Dashboard {
+    pub(super) fn show_guest_runtime(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Deployments || !self.delivery.native() || self.delivery.busy {
+            return;
+        }
+        self.delivery.reset(cx);
+        self.delivery.tab = Tab::Runtime;
+        self.open_guest_deployments(cx);
+        w.focus(&self.focus, cx);
+    }
+
     pub(super) fn view_project_containers(
         &mut self,
         name: &str,
@@ -409,7 +419,9 @@ impl Dashboard {
         };
         row()
             .gap(px(5.))
-            .child(label(format!("{count}개 항목"), 12., MUTED))
+            .when(count > 0, |r| {
+                r.child(label(format!("{count}개 항목"), 12., MUTED))
+            })
             .when(pages > 1, |r| {
                 r.when(page > 0, |v| {
                     v.child(turn("runtime-prev", "이전", page - 1))
@@ -496,13 +508,19 @@ impl Dashboard {
         let p = &self.delivery;
         let mut area = col().gap(px(12.)).flex_shrink_0();
         let overview = p.catalog.as_ref().map_or_else(
-            || "기존 서비스를 조회합니다. 빌드 이력은 각 배포 도구에서 확인하세요.".to_owned(),
+            || "빌드 이력은 각 배포 도구에서 확인하세요.".to_owned(),
             |c| {
                 if p.filter.group.is_some() {
                     "Compose 이름으로 찾은 결과입니다. 이 목록에서는 소유자와 배포 버전을 확인하지 않습니다.".to_owned()
                 } else if p.filter.attention {
                     "실행 중이 아닌 컨테이너와 복제본 수가 목표보다 적은 서비스를 표시합니다."
                         .to_owned()
+                } else if c.partial {
+                    format!(
+                        "Compose 프로젝트 {}개   ·   Swarm 서비스 미확인   ·   기타 컨테이너 {}개",
+                        c.compose.len(),
+                        c.local.len()
+                    )
                 } else {
                     format!(
                         "Compose 프로젝트 {}개   ·   Swarm 서비스 {}개   ·   기타 컨테이너 {}개",
@@ -513,19 +531,30 @@ impl Dashboard {
                 }
             },
         );
-        let mut header = card()
-            .p(px(16.))
-            .gap(px(10.))
-            .child(
-                row()
-                    .gap(px(9.))
-                    .child(icon(BOX, CPU, 19.))
-                    .child(bold("Docker 실행 현황", 16.))
-                    .child(label("SSH  ·  조회 전용", 12., MUTED).ml_auto()),
-            )
-            .child(label(overview, 12., MUTED));
+        let mut header =
+            card()
+                .p(px(16.))
+                .gap(px(10.))
+                .child(
+                    row()
+                        .gap(px(9.))
+                        .child(icon(BOX, CPU, 19.))
+                        .child(bold("Docker 실행 현황", 16.))
+                        .child(label("SSH  ·  조회 전용", 12., MUTED).ml_auto())
+                        .when(!p.busy && p.error.is_some() && p.catalog.is_none(), |r| {
+                            r.child(button("retry-runtime", "다시 조회", true).on_click(
+                                cx.listener(|this, _, _, cx| this.read_runtime(None, cx)),
+                            ))
+                        }),
+                )
+                .child(label(overview, 12., MUTED));
         if let Some(error) = p.error {
-            header = header.child(label(error, 13., ORANGE));
+            let title = if p.catalog.is_some() {
+                "서비스 실행 기록을 불러오지 못했습니다"
+            } else {
+                "Docker 실행 현황을 불러오지 못했습니다"
+            };
+            header = header.child(guest_tools::docker_read_error(title, error));
         }
         if p.busy {
             header = header.child(label("실행 정보를 조회하고 있습니다.", 13., CPU));
@@ -640,6 +669,8 @@ impl Dashboard {
             area = area.child(card().p(px(18.)).child(label(
                 if p.filter.group.as_ref().is_some_and(|name| !c.compose.contains_key(name)) {
                     "이름이 일치하는 Compose 컨테이너가 없습니다. 전체 현황에서 다른 서비스를 확인하세요."
+                } else if c.partial {
+                    "확인된 컨테이너 중 현재 조건에 맞는 항목이 없습니다."
                 } else if c.compose.is_empty() && c.services.is_empty() && c.local.is_empty() {
                     "등록된 Docker 서비스가 없습니다."
                 } else {
