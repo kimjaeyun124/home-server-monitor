@@ -352,14 +352,20 @@ impl Dashboard {
         let rows = ranking.for_node(items, &node.node);
         let count = rows.len();
         let root = ranking.metric == Metric::Root;
+        let vcpu = ranking.metric == Metric::Vcpu;
         let ranked = if count > 3 && !ranking.expanded {
             format!("{count}대 중 상위 3대")
         } else {
             format!("{count}대")
         };
-        let caption = if root {
+        let caption = if root || vcpu {
             let running = items.iter().filter(|i| running_on(i, &node.node)).count();
-            format!("전체 {running}대  ·  루트 측정 LXC {ranked}")
+            let scope = if root {
+                "루트 측정 LXC"
+            } else {
+                "환산 가능"
+            };
+            format!("전체 {running}대  ·  {scope} {ranked}")
         } else {
             ranked
         };
@@ -419,6 +425,7 @@ impl Dashboard {
                             (Metric::Memory, "메모리 사용량"),
                             (Metric::Ratio, "메모리 사용률"),
                             (Metric::Root, "LXC 루트 사용률"),
+                            (Metric::Vcpu, "vCPU 환산 사용량"),
                         ]
                         .into_iter()
                         .enumerate()
@@ -455,6 +462,8 @@ impl Dashboard {
         if count == 0 {
             let message = if root {
                 "이 노드에서 루트 사용량과 한도가 확인된 실행 중 LXC가 없습니다."
+            } else if vcpu {
+                "이 노드에서 CPU 사용률과 할당 vCPU 수가 확인된 실행 중인 게스트가 없습니다."
             } else {
                 "이 노드에서 실행 중인 게스트가 없습니다."
             };
@@ -470,7 +479,31 @@ impl Dashboard {
             };
             let cpu = Metric::Cpu.read(item);
             let ratio = Metric::Ratio.read(item);
-            let cpu_text = cpu.map_or_else(|| "—".into(), |c| format!("{:.1}%", c * 100.));
+            let cpu_text = match cpu {
+                Some(c) if vcpu && c > 0. && c < 0.001 => "<0.1%".into(),
+                Some(c) if vcpu && c >= 1e6 => format!("{c:.2e}배"),
+                Some(c) => format!("{:.1}%", c.abs() * 100.),
+                None => "—".into(),
+            };
+            let detail = if root {
+                Some(guest_root_line(item))
+            } else if vcpu
+                && let (Some(used), Some(allocated)) = (Metric::Vcpu.read(item), item.maxcpu)
+            {
+                Some(
+                    row()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .child(bold(format!("추정 {}", vcpu_text(used)), 13.))
+                        .child(label(
+                            format!("CPU {cpu_text} × 할당 {allocated} vCPU"),
+                            12.,
+                            MUTED,
+                        )),
+                )
+            } else {
+                None
+            };
             let mem_text = item.mem.map(memory).unwrap_or_else(|| "—".into());
             let ram = match (item.maxmem, ratio) {
                 (Some(max), Some(r)) => {
@@ -509,8 +542,8 @@ impl Dashboard {
                                 .child(bold(name, 13.).truncate())
                                 .child(label(format!("{kind}  {}", guest.vmid), 11., MUTED)),
                         )
-                        .child(if root {
-                            col().gap(px(5.)).child(guest_root_line(item)).child(gauges)
+                        .child(if let Some(detail) = detail {
+                            col().gap(px(5.)).child(detail).child(gauges)
                         } else {
                             gauges
                         })
@@ -525,6 +558,16 @@ impl Dashboard {
             12.,
             MUTED,
         ))
+    }
+}
+
+fn vcpu_text(used: f64) -> String {
+    if used > 0. && used < 0.01 {
+        "0.01 vCPU 미만".into()
+    } else if used >= 1e10 {
+        format!("{used:.2e} vCPU")
+    } else {
+        format!("{:.2} vCPU", used.abs())
     }
 }
 
@@ -562,6 +605,7 @@ enum Metric {
     Memory,
     Ratio,
     Root,
+    Vcpu,
 }
 
 impl Metric {
@@ -573,6 +617,11 @@ impl Metric {
             Self::Root => {
                 let (used, total) = guest_root(item)?;
                 Some(used as f64 / total as f64)
+            }
+            Self::Vcpu => {
+                let allocated = item.maxcpu.filter(|n| *n > 0)?;
+                let used = Self::Cpu.read(item)? * f64::from(allocated);
+                used.is_finite().then_some(used)
             }
         }
     }
@@ -602,7 +651,9 @@ impl Ranking {
         let mut rows: Vec<_> = items
             .iter()
             .filter(|i| running_on(i, node))
-            .filter(|i| self.metric != Metric::Root || self.metric.read(i).is_some())
+            .filter(|i| {
+                !matches!(self.metric, Metric::Root | Metric::Vcpu) || self.metric.read(i).is_some()
+            })
             .collect();
         rows.sort_unstable_by(|a, b| {
             // 서버 목록처럼 표시용 반올림이나 부동소수점 정밀도에 영향을 받지 않게 비교한다.
