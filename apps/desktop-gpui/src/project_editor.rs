@@ -24,7 +24,7 @@ impl Variable {
     fn new(key: &str, cx: &mut App) -> Self {
         Self {
             key: Input::new(cx, "환경 변수 이름", key, false),
-            value: Input::secret(
+            value: Input::strict_secret(
                 cx,
                 if key.is_empty() {
                     "값"
@@ -406,7 +406,11 @@ impl Editor {
         }
         for var in &self.variables {
             let key = text(&var.key, cx);
-            let val = &var.value.read(cx).text;
+            let value = var.value.read(cx);
+            if let Some(issue) = value.rejection() {
+                return Err(issue);
+            }
+            let val = &value.text;
             if key.is_empty() || spec.env.contains_key(&key) {
                 return Err("환경 변수 이름은 비워 두거나 중복할 수 없습니다.");
             }
@@ -1006,7 +1010,8 @@ impl Dashboard {
                     row()
                         .id(("variable-check", i))
                         .when(focused(&v.key) || focused(&v.value), |r| {
-                            r.relative().child(reveal_field(&v.key.read(cx).focus))
+                            let target = if focused(&v.value) { &v.value } else { &v.key };
+                            r.relative().child(reveal_field(&target.read(cx).focus))
                         })
                         .gap(px(7.))
                         .child(
@@ -1027,6 +1032,43 @@ impl Dashboard {
                         ),
                 )
                 .when_some(hints.keys[i], validation::hint);
+            if let Some(issue) = v.value.read(cx).rejection() {
+                let field = v.value.clone();
+                let keep = if !field.read(cx).text.is_empty() {
+                    "기존 입력 유지"
+                } else if v.saved {
+                    "저장값 유지"
+                } else {
+                    "빈 값 유지"
+                };
+                form = form.child(
+                    row()
+                        .gap(px(8.))
+                        .flex_wrap()
+                        .child(label(issue, 12., ORANGE))
+                        .child(
+                            control(("keep-variable-input", i), keep, false)
+                                .role(gpui::Role::Button)
+                                .on_mouse_down(gpui::MouseButton::Left, keep_focus)
+                                .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                                    let current = this
+                                        .projects
+                                        .edit
+                                        .as_ref()
+                                        .and_then(|e| e.variables.get(i));
+                                    if event.click_count() != 1
+                                        || current.is_none_or(|v| v.value != field)
+                                    {
+                                        return;
+                                    }
+                                    let focus = field.read(cx).focus.clone();
+                                    field.update(cx, |v, c| v.keep_text(c));
+                                    w.focus(&focus, cx);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
         }
         if self.projects.unconfirmed {
             return form.child(

@@ -13,11 +13,27 @@ pub struct Input {
     hint: &'static str,
     terminal: bool,
     secret: bool,
+    strict_ascii: bool,
+    rejection: Option<&'static str>,
     selection: Range<usize>,
     reversed: bool,
     dragging: bool,
     marked: Option<Range<usize>>,
     layout: RefCell<Option<(Pixels, ShapedLine)>>,
+}
+
+const MAX_INPUT_BYTES: usize = 768;
+
+fn strict_input_issue(kept: usize, text: &str) -> Option<&'static str> {
+    if !text.is_ascii() {
+        Some("입력하지 않았습니다. 영문·숫자·공백·ASCII 기호만 사용할 수 있습니다.")
+    } else if kept.saturating_add(text.len()) > MAX_INPUT_BYTES {
+        Some("입력하지 않았습니다. 값은 최대 768자입니다.")
+    } else if text.bytes().any(|b| b.is_ascii_control()) {
+        Some("입력하지 않았습니다. 탭·줄바꿈·제어 문자를 제거하세요.")
+    } else {
+        None
+    }
 }
 
 impl Input {
@@ -29,6 +45,8 @@ impl Input {
             hint,
             terminal,
             secret: false,
+            strict_ascii: false,
+            rejection: None,
             selection: end..end,
             reversed: false,
             dragging: false,
@@ -41,7 +59,20 @@ impl Input {
         field.update(cx, |f, _| f.secret = true);
         field
     }
+    pub fn strict_secret(cx: &mut App, hint: &'static str) -> Entity<Self> {
+        let field = Self::secret(cx, hint);
+        field.update(cx, |f, _| f.strict_ascii = true);
+        field
+    }
+    pub fn rejection(&self) -> Option<&'static str> {
+        self.rejection
+    }
+    pub fn keep_text(&mut self, cx: &mut Context<Self>) {
+        self.rejection = None;
+        cx.notify();
+    }
     pub fn set(&mut self, text: String, cx: &mut Context<Self>) {
+        self.rejection = None;
         self.dragging = false;
         self.selection = text.len()..text.len();
         self.reversed = false;
@@ -80,11 +111,27 @@ impl Input {
             .map(|r| self.bytes(r))
             .or_else(|| self.marked.clone())
             .unwrap_or(self.selection.clone());
+        // 가려진 값은 일부 문자만 빠져도 사용자가 변경을 알아차리기 어렵다.
+        if self.strict_ascii {
+            if let Some(issue) = strict_input_issue(self.text.len() - r.len(), text) {
+                self.rejection = Some(issue);
+                cx.notify();
+                w.refresh();
+                return;
+            }
+            if (!r.is_empty() || !text.is_empty()) && self.rejection.take().is_some() {
+                w.refresh();
+            }
+        }
         if self.secret && !text.is_ascii() {
             return;
         }
-        let clean: String = text.chars().filter(|c| !c.is_control()).take(769).collect();
-        if self.text.len() - r.len() + clean.len() > 768 {
+        let clean: String = text
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_INPUT_BYTES + 1)
+            .collect();
+        if self.text.len() - r.len() + clean.len() > MAX_INPUT_BYTES {
             return;
         }
         let end = r.start + clean.len();
