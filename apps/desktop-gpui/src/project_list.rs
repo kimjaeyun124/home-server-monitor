@@ -194,6 +194,11 @@ fn display_source(spec: &Spec) -> String {
     project_review::source(spec)
 }
 
+fn commit_id(spec: &Spec) -> Option<&str> {
+    let id = spec.commit.as_str();
+    (matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
+}
+
 fn repository_info(spec: &Spec) -> Vec<(&'static str, String)> {
     if !spec.kind.repository() {
         return Vec::new();
@@ -212,10 +217,135 @@ fn repository_info(spec: &Spec) -> Vec<(&'static str, String)> {
             spec.file.clone(),
         ));
     }
-    if matches!(spec.commit.len(), 40 | 64) && spec.commit.bytes().all(|b| b.is_ascii_hexdigit()) {
-        info.push(("커밋", spec.commit[..10].to_owned()));
+    if let Some(id) = commit_id(spec) {
+        info.push(("커밋", id[..10].to_owned()));
     }
     info
+}
+
+#[derive(Debug, PartialEq)]
+enum RevisionMatch {
+    Same,
+    Different,
+    Unknown,
+}
+
+struct RevisionPeer<'a> {
+    name: &'a str,
+    commit: Option<&'a str>,
+    comparison: RevisionMatch,
+    runtime: Option<Runtime>,
+}
+
+fn revision_peers<'a>(
+    selected: &str,
+    spec: &Spec,
+    projects: &'a [Project],
+) -> Vec<RevisionPeer<'a>> {
+    if !spec.kind.repository() || spec.branch.is_empty() || spec.file.is_empty() {
+        return Vec::new();
+    }
+    let Some(path) = editor::github_path(&spec.source) else {
+        return Vec::new();
+    };
+    let current = commit_id(spec);
+    projects
+        .iter()
+        .filter(|p| p.name != selected)
+        .filter_map(|p| {
+            let other = p.config.as_ref()?;
+            if other.kind != spec.kind
+                || other.branch != spec.branch
+                || other.file != spec.file
+                || !editor::github_path(&other.source)?.eq_ignore_ascii_case(path)
+            {
+                return None;
+            }
+            let commit = commit_id(other);
+            // 화면의 짧은 표기가 같아도 전체 커밋과 실제 실행 상태는 다를 수 있다.
+            let comparison = match (current, commit) {
+                (Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => RevisionMatch::Same,
+                (Some(_), Some(_)) => RevisionMatch::Different,
+                _ => RevisionMatch::Unknown,
+            };
+            Some(RevisionPeer {
+                name: &p.name,
+                commit,
+                comparison,
+                runtime: p.runtime,
+            })
+        })
+        .collect()
+}
+
+fn revision_comparison(state: &State, spec: &Spec) -> Option<Div> {
+    let selected = state.selected.as_deref()?;
+    let peers = revision_peers(selected, spec, state.list.as_deref()?);
+    if peers.is_empty() {
+        return None;
+    }
+    let count = peers.len();
+    let current = commit_id(spec).unwrap_or("미확인");
+    let rows = peers.into_iter().enumerate().map(|(i, peer)| {
+        let (caption, color) = match peer.comparison {
+            RevisionMatch::Same => ("일치", INK),
+            RevisionMatch::Different => ("다름", CPU),
+            RevisionMatch::Unknown => ("미확인", MUTED),
+        };
+        let hint = format!(
+            "이 프로젝트  {current}\n{}  {}",
+            peer.name,
+            peer.commit.unwrap_or("미확인")
+        );
+        let short = peer.commit.map_or("—", |id| &id[..10]);
+        row()
+            .id(("project-revision", i))
+            .gap(px(10.))
+            .h(px(24.))
+            .flex_shrink_0()
+            .child(
+                label(peer.name.to_owned(), 12., INK)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
+            )
+            .child(
+                label(short.to_owned(), 12., MUTED)
+                    .w(px(85.))
+                    .flex_shrink_0(),
+            )
+            .child(label(caption, 12., color).w(px(46.)).flex_shrink_0())
+            .child(
+                detail_filters::status(peer.runtime)
+                    .w(px(102.))
+                    .flex_shrink_0(),
+            )
+            .tooltip(move |_, cx| cx.new(|_| ToolLabel(hint.clone().into())).into())
+    });
+    Some(
+        col()
+            .gap(px(5.))
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .pt(px(8.))
+            .child(
+                row()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .child(bold(format!("같은 소스의 다른 프로젝트 {count}개"), 12.))
+                    .child(label("이 프로젝트와 설정 커밋 비교", 12., MUTED))
+                    .when(count > 4, |r| {
+                        r.child(label("스크롤하여 더 보기", 11., MUTED).ml_auto())
+                    }),
+            )
+            .child(
+                div()
+                    .id(format!("project-revisions-{selected}"))
+                    .max_h(px(96.))
+                    .overflow_y_scroll()
+                    .child(col().flex_shrink_0().children(rows)),
+            ),
+    )
 }
 
 impl Dashboard {
@@ -284,6 +414,7 @@ impl Dashboard {
                         })),
                 )
             })
+            .children(revision_comparison(&self.projects, spec))
             .child(routes::connections(spec, self.projects.copied_endpoint, cx))
     }
 
