@@ -210,11 +210,37 @@ fn container_line(
         .child(dot(color))
         .child(label(status.to_owned(), 12., color));
     let content = |line| p.inspected(line, &c.id, &c.name, &c.image, cx);
-    let Some(session) = session.cloned() else {
+    let Some(session) = session else {
         return content(line);
     };
-    let id = c.id.clone();
-    let project = project.map(str::to_owned);
+    let open = |page: Page| {
+        let session = session.clone();
+        let id = c.id.clone();
+        let project = project.map(str::to_owned);
+        cx.listener(move |this, event: &ClickEvent, w, cx| {
+            if event.click_count() == 1
+                && this.page == Page::Deployments
+                && this.delivery.runtime()
+                && (page != Page::Docker || this.delivery.selection.opened(&id))
+                && let Some(route) = this.pve.route(this.monitor.read(cx))
+                && session.ptr_eq(&route.session)
+                && let Some(catalog) = &this.delivery.catalog
+                && let Some(target) = catalog.log_target(project.as_deref(), &id)
+            {
+                this.delivery.log_origin = Some(LogOrigin {
+                    project: project.clone(),
+                    id: id.clone(),
+                    page: this.delivery.filter.page,
+                });
+                if page == Page::Docker {
+                    this.guest_tools.filter_by_container_id(&id, cx);
+                    this.guest_navigate(Page::Docker, w, cx);
+                } else {
+                    this.start_workspace(Destination::Guest(route), Some(target), w, cx);
+                }
+            }
+        })
+    };
     let title = if c.state == "running" {
         "실시간 로그"
     } else {
@@ -223,7 +249,7 @@ fn container_line(
     content(
         line.child(
             button(
-                SharedString::from(format!("runtime-log-{id}")),
+                SharedString::from(format!("runtime-log-{}", c.id)),
                 title,
                 false,
             )
@@ -231,24 +257,21 @@ fn container_line(
             .border_color(rgb(LINE))
             .role(gpui::Role::Button)
             .aria_label(format!("{} {title}", c.name))
-            .on_click(cx.listener(move |this, _, w, cx| {
-                if this.page == Page::Deployments
-                    && this.delivery.runtime()
-                    && let Some(route) = this.pve.route(this.monitor.read(cx))
-                    && session.ptr_eq(&route.session)
-                    && let Some(catalog) = &this.delivery.catalog
-                    && let Some(target) = catalog.log_target(project.as_deref(), &id)
-                {
-                    this.delivery.log_origin = Some(LogOrigin {
-                        project: project.clone(),
-                        id: id.clone(),
-                        page: this.delivery.filter.page,
-                    });
-                    this.start_workspace(Destination::Guest(route), Some(target), w, cx);
-                }
-            })),
+            .on_click(open(Page::Terminal)),
         ),
     )
+    .when(p.selection.opened(&c.id), |detail| {
+        detail.child(
+            row().justify_end().child(
+                button("runtime-docker", "Docker에서 보기", false)
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("{} Docker에서 보기", c.name))
+                    .on_click(open(Page::Docker)),
+            ),
+        )
+    })
 }
 
 impl Dashboard {

@@ -193,6 +193,15 @@ impl Tools {
             Some(self.docker.items.len())
         }
     }
+
+    pub(super) fn filter_by_container_id(&mut self, id: &str, cx: &mut Context<Dashboard>) {
+        self.list = List::default();
+        self.view = View::Containers;
+        self.notice = None;
+        self.list_changed();
+        self.search
+            .update(cx, |input, cx| input.set(format!("id:{id}"), cx));
+    }
 }
 
 impl Dashboard {
