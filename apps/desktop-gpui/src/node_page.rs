@@ -265,18 +265,22 @@ fn storage(s: &Snapshot, dashboard: &Dashboard, cx: &Context<Dashboard>) -> Div 
             .min_h(dashboard.node_scroll.bounds().size.height)
             .child(form);
         if let Some(extra) = extra {
+            let goal_only = dashboard.node_goal_only;
             return panel
+                .child(node_capacity::result_filter(goal_only, cx))
                 .child(node_capacity::estimates(
                     "Proxmox 저장소",
                     &s.stores,
                     extra,
                     dashboard.node_usage_goal,
+                    goal_only,
                 ))
                 .child(node_capacity::estimates(
                     "파일시스템",
                     &s.filesystems,
                     extra,
                     dashboard.node_usage_goal,
+                    goal_only,
                 ));
         }
     }
