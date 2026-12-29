@@ -351,23 +351,38 @@ impl Metric {
         // 가동 시간이 다른 게스트의 누적 전송량 차이는 현재 부하를 나타내지 않는다.
         let (a, b) = match self {
             Self::Cpu | Self::Ram | Self::Root => {
-                let (a, b) = (self.ratio(current)?, self.ratio(base)?);
-                let gap = guest_list::displayed_percent(a) - guest_list::displayed_percent(b);
-                let order = if matches!(self, Self::Root) {
-                    let (au, at) = guest_list::root(current)?;
-                    let (bu, bt) = guest_list::root(base)?;
-                    (u128::from(au) * u128::from(bt)).cmp(&(u128::from(bu) * u128::from(at)))
+                let (order, gap, below_tenth) = if matches!(self, Self::Cpu) {
+                    let (a, b) = (guest_list::cpu(current)?, guest_list::cpu(base)?);
+                    let gap = (a - b).abs();
+                    // 0.1%p 경계에서 두 실수의 뺄셈 오차만 허용한다.
+                    let tolerance = a.max(b) * f64::EPSILON;
+                    (a.partial_cmp(&b)?, gap, gap + tolerance < 0.001)
                 } else {
-                    a.partial_cmp(&b)?
+                    let usage = |item: &Item| match self {
+                        Self::Ram => guest_list::ram(item).zip(item.maxmem.filter(|&n| n > 0)),
+                        _ => guest_list::root(item),
+                    };
+                    let (au, at) = usage(current)?;
+                    let (bu, bt) = usage(base)?;
+                    // 큰 용량에서 1바이트 차이도 보존하고 경계 판정 시 곱셈 오버플로를 피한다.
+                    let a = u128::from(au) * u128::from(bt);
+                    let b = u128::from(bu) * u128::from(at);
+                    let delta = a.abs_diff(b);
+                    let total = u128::from(at) * u128::from(bt);
+                    (
+                        a.cmp(&b),
+                        delta as f64 / total as f64,
+                        delta < total.div_ceil(1000),
+                    )
                 };
                 return Some(if order.is_eq() {
                     "동일".into()
                 } else {
                     let sign = if order.is_gt() { "+" } else { "−" };
-                    if gap == 0. {
+                    if below_tenth {
                         format!("{sign}0.1%p 미만")
                     } else {
-                        format!("{sign}{:.1}%p", gap.abs())
+                        format!("{sign}{:.1}%p", guest_list::displayed_percent(gap))
                     }
                 });
             }
