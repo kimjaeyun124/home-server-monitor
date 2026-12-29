@@ -125,6 +125,78 @@ pub(super) struct Workspace {
 struct ExitReview {
     return_to: FocusHandle,
     summary: String,
+    targets: Vec<ExitTarget>,
+}
+
+struct ExitTarget {
+    position: String,
+    name: String,
+    short_id: Option<String>,
+}
+
+fn exit_targets<'a>(
+    endpoint: &str,
+    tabs: impl IntoIterator<Item = &'a Target>,
+    logs: [Option<&Target>; 2],
+) -> Vec<ExitTarget> {
+    let entry = |position, target: &Target| {
+        let (name, short_id) = match target {
+            Target::Host => (endpoint.to_owned(), None),
+            Target::Shell(c) | Target::Logs(c) => {
+                (c.name.clone(), Some(format!("{:.12}", c.identifier())))
+            }
+        };
+        ExitTarget {
+            position,
+            name,
+            short_id,
+        }
+    };
+    let mut targets = Vec::new();
+    for (index, target) in tabs.into_iter().enumerate() {
+        targets.push(entry(format!("셸 탭 {}", index + 1), target));
+    }
+    // 위 로그를 먼저 닫은 경우에도 남은 로그의 원래 위치를 표시한다.
+    for (position, target) in ["위 로그", "아래 로그"].into_iter().zip(logs) {
+        if let Some(target) = target {
+            targets.push(entry(position.to_owned(), target));
+        }
+    }
+    targets
+}
+
+impl ExitTarget {
+    fn row(&self, index: usize, colors: &'static Palette) -> Stateful<Div> {
+        let detail: SharedString = match &self.short_id {
+            Some(id) => format!("{} · {} · {id}", self.position, self.name),
+            None => format!("{} · {}", self.position, self.name),
+        }
+        .into();
+        row()
+            .id(("ssh-exit-target", index))
+            .role(gpui::Role::ListItem)
+            .aria_label(detail.clone())
+            .tooltip(move |_, cx| cx.new(|_| ToolLabel(detail.clone())).into())
+            .h(px(30.))
+            .flex_shrink_0()
+            .px(px(10.))
+            .gap(px(8.))
+            .child(
+                label(self.position.clone(), 12., colors.accent)
+                    .w(px(58.))
+                    .flex_shrink_0(),
+            )
+            .child(
+                label(self.name.clone(), 13., colors.text)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_ellipsis_middle(),
+            )
+            .when_some(self.short_id.as_ref(), |r, id| {
+                r.child(label(id.clone(), 12., colors.muted).flex_shrink_0())
+            })
+    }
 }
 
 fn exit_summary(shells: usize, logs: usize) -> Option<String> {
@@ -455,6 +527,13 @@ impl Workspace {
                 .filter(|_| self.focus.contains_focused(w, cx))
                 .unwrap_or_else(|| self.focus.clone()),
             summary,
+            targets: exit_targets(
+                &self.endpoint.label(),
+                self.tabs.iter().map(|pane| &pane.read(cx).target),
+                self.logs
+                    .each_ref()
+                    .map(|slot| slot.as_ref().map(|pane| &pane.read(cx).target)),
+            ),
         });
         w.focus(&self.focus, cx);
         cx.notify();
@@ -468,6 +547,7 @@ impl Workspace {
     }
 
     fn exit_panel(&self, review: &ExitReview, colors: &'static Palette, cx: &Context<Self>) -> Div {
+        let title = "SSH 연결을 모두 닫을까요?";
         let cancel = || cx.listener(|this, _: &ClickEvent, w, cx| this.keep_open(w, cx));
         let close_all = row()
             .id("ssh-confirm-exit")
@@ -486,9 +566,14 @@ impl Workspace {
                 }
             }));
         let panel = col()
+            .id("ssh-exit-review")
+            .role(gpui::Role::Dialog)
+            .aria_label(title)
             .occlude()
             .w(px(414.))
             .max_w(relative(0.92))
+            .max_h(relative(0.92))
+            .overflow_hidden()
             .rounded(px(13.))
             .bg(rgb(colors.panel))
             .border_1()
@@ -496,22 +581,52 @@ impl Workspace {
             .p(px(18.))
             .gap(px(12.))
             .child(
-                row().gap(px(8.))
+                row()
+                    .flex_shrink_0()
+                    .gap(px(8.))
                     .child(icon(TERM, colors.accent, 18.))
-                    .child(label("SSH 연결을 모두 닫을까요?", 16., colors.text).font_weight(FontWeight::SEMIBOLD)),
+                    .child(label(title, 16., colors.text).font_weight(FontWeight::SEMIBOLD)),
             )
             .child(
-                row().gap(px(10.)).h(px(36.)).rounded(px(7.)).px(px(10.)).bg(rgb(colors.bar))
-                    .child(label(self.endpoint.label(), 13., colors.text).min_w_0().truncate().flex_1())
+                row()
+                    .flex_shrink_0()
+                    .gap(px(10.))
+                    .h(px(36.))
+                    .rounded(px(7.))
+                    .px(px(10.))
+                    .bg(rgb(colors.bar))
+                    .child(
+                        label(self.endpoint.label(), 13., colors.text)
+                            .min_w_0()
+                            .truncate()
+                            .flex_1(),
+                    )
                     .child(label(review.summary.clone(), 13., colors.accent).flex_shrink_0()),
             )
-            .child(label(
-                "보이지 않는 탭과 접어 둔 로그도 닫힙니다.\n입력 중인 내용과 이 창의 출력 기록이 사라집니다.",
-                13.,
-                colors.muted,
-            ))
             .child(
-                row().justify_end().gap(px(8.))
+                col()
+                    .id("ssh-exit-targets")
+                    .role(gpui::Role::List)
+                    .aria_label("닫을 셸 탭과 로그")
+                    .min_h_0()
+                    .max_h(px(300.))
+                    .overflow_y_scroll()
+                    .children(
+                        review.targets.iter().enumerate().map(|(index, target)| target.row(index, colors)),
+                    ),
+            )
+            .child(
+                label(
+                    "보이지 않는 탭과 접어 둔 로그도 닫힙니다.\n입력 중인 내용과 이 창의 출력 기록이 사라집니다.",
+                    13.,
+                    colors.muted,
+                ).flex_shrink_0(),
+            )
+            .child(
+                row()
+                    .flex_shrink_0()
+                    .justify_end()
+                    .gap(px(8.))
                     .child(action(colors, "ssh-keep", "계속 사용  Esc", true).on_click(cancel()))
                     .child(close_all),
             );
