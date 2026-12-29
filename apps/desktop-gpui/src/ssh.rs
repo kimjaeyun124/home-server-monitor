@@ -545,6 +545,56 @@ fn receive(mut reader: impl Read, tx: &Sender<Event>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vm_retries_only_socket_denied_docker_reads_and_discards_failed_output() {
+        // 실제 바이너리를 찾을 수 없게 하고, 시도 순서는 Docker의 표준 오류와 분리한다.
+        const MOCK: &str = r#"
+exec 4>&2
+sudo() { return 99; }
+timeout() {
+    printf '%s ' "$2" >&4
+    if [ "$2" = docker ]; then
+        failure=$direct
+    else
+        [ "$2 $3 $4 $5 $6 $7 $8" = "sudo -n /usr/bin/docker --context default ps -a" ] || return 1
+        failure=$retry
+    fi
+    if [ -n "$failure" ]; then
+        echo partial
+        echo "$failure" >&2
+        return 1
+    fi
+    echo complete
+}"#;
+        let socket = "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock";
+        let engine = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock";
+        let denied = "sudo: a password is required";
+        let inspect = "docker_read 5 service inspect web";
+        for (query, direct, retry, code, stdout, calls) in [
+            (LIST, "", "", 0, "complete\n", "docker "),
+            (LIST, socket, "", 0, "complete\n", "docker sudo "),
+            (LIST, socket, denied, 80, "", "docker sudo "),
+            (LIST, socket, engine, 81, "", "docker sudo "),
+            (LIST, engine, "", 81, "", "docker "),
+            (LIST, "permission denied", "", 81, "", "docker "),
+            ("docker_read 5 stop web", socket, "", 80, "", "docker "),
+            (inspect, socket, "", 80, "", "docker "),
+        ] {
+            let out = Command::new("/bin/sh")
+                .env_clear()
+                .env("PATH", "/dev/null")
+                .env("direct", direct)
+                .env("retry", retry)
+                .args(["-c", &format!("{MOCK}\n{VM_DOCKER_READ}\n{query}")])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(code), "{query} {direct} {retry}");
+            assert_eq!(out.stdout, stdout.as_bytes(), "{query}");
+            assert_eq!(out.stderr, calls.as_bytes(), "{query}");
+        }
+    }
+
     #[test]
     fn only_complete_container_ids_reach_ssh_commands() {
         let id = "abcd".repeat(16);
