@@ -44,7 +44,7 @@ impl Scope {
             Self::Routes | Self::Overlaps => p
                 .config
                 .as_ref()
-                .is_some_and(|s| s.port > 0 || !s.domain.is_empty()),
+                .is_some_and(|s| !s.domain.is_empty() || project_review::route_port(s).is_some()),
             Self::Certificates => p
                 .config
                 .as_ref()
@@ -610,7 +610,7 @@ impl Dashboard {
                     )
                     .child(
                         label(
-                            "전체 설정 기준  ·  서버 로컬 포트 검색 port:8080  ·  도메인 검색 domain:app.example.com",
+                            "전체 설정 기준  ·  도메인 없는 Compose는 파일에서 포트 확인  ·  port:8080  ·  domain:app.example.com",
                             12.,
                             MUTED,
                         )

@@ -1,4 +1,5 @@
 //! SSH 배포 설정에 명시된 경로만 표시한다. 실행 상태와 외부 DNS의 도달 여부는 별개다.
+use super::project_review::route_port;
 use super::*;
 use std::collections::{HashMap, HashSet};
 use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc2822};
@@ -31,11 +32,11 @@ impl Overlaps {
                     names.extend([other, name]);
                 }
             }
-            if spec.port != 0
-                && let Some(other) = ports.insert(spec.port, name)
+            if let Some(port) = route_port(spec)
+                && let Some(other) = ports.insert(port, name)
                 && other != name
             {
-                overlaps.ports.insert(spec.port);
+                overlaps.ports.insert(port);
                 names.extend([other, name]);
             }
         }
@@ -55,7 +56,8 @@ impl Overlaps {
         let spec = project.config.as_ref()?;
         let domain =
             !self.domains.is_empty() && self.domains.contains(&spec.domain.to_ascii_lowercase());
-        match (domain, self.ports.contains(&spec.port)) {
+        let port = route_port(spec).is_some_and(|port| self.ports.contains(&port));
+        match (domain, port) {
             (true, true) => Some("도메인·포트 겹침"),
             (true, false) => Some("도메인 겹침"),
             (false, true) => Some("포트 겹침"),
@@ -127,10 +129,8 @@ pub(super) fn host(spec: &Spec) -> Option<&str> {
 
 pub(super) fn matches(term: &str, public: &str, spec: Option<&Spec>) -> bool {
     if let Some(port) = term.strip_prefix("port:") {
-        return spec.is_some_and(|s| {
-            s.port > 0
-                && port.bytes().all(|c| c.is_ascii_digit())
-                && port.parse::<u16>() == Ok(s.port)
+        return spec.and_then(route_port).is_some_and(|configured| {
+            port.bytes().all(|c| c.is_ascii_digit()) && port.parse::<u16>() == Ok(configured)
         });
     }
     if let Some(domain) = term.strip_prefix("domain:") {
@@ -158,7 +158,7 @@ fn port_target(spec: &Spec) -> String {
         return "서버 로컬 포트 확인 필요 (1024~65535)".into();
     }
     if spec.kind.compose() {
-        "서비스별 포트는 Compose에서 설정".into()
+        "게시 포트는 Compose 파일에서 확인하세요.".into()
     } else if spec.internal > 0 && spec.port > 0 {
         format!("→  컨테이너 {}", spec.internal)
     } else if spec.internal > 0 {
@@ -243,7 +243,7 @@ pub(super) fn connections(
         });
     }
     let target = port_target(spec);
-    if spec.port < 1024 {
+    if spec.port < 1024 || route_port(spec).is_none() {
         return body.child(
             row()
                 .gap(px(10.))
@@ -298,10 +298,10 @@ pub(super) fn destination(spec: &Spec, now: OffsetDateTime) -> Div {
 }
 
 fn local_port(spec: &Spec) -> String {
-    if spec.port == 0 {
-        "포트 미지정".into()
-    } else {
-        format!("127.0.0.1:{}", spec.port)
+    match route_port(spec) {
+        Some(port) => format!("127.0.0.1:{port}"),
+        None if spec.kind.compose() => "Compose 파일 확인".into(),
+        None => "포트 미지정".into(),
     }
 }
 
