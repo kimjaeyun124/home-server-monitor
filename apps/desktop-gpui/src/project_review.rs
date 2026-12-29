@@ -676,6 +676,41 @@ mod tests {
     }
 
     #[test]
+    fn compose_form_ports_need_a_domain_to_reserve_candidates() {
+        for kind in [Kind::Compose, Kind::Yaml] {
+            let mut compose = listed("db", 8081, "");
+            compose.config.as_mut().unwrap().kind = kind;
+            let mut projects = [listed("app", 8080, ""), compose];
+            let next = Spec {
+                port: 8080,
+                ..Default::default()
+            };
+            let file = Spec {
+                kind,
+                port: 8080,
+                ..Default::default()
+            };
+            assert!(
+                !settings(&file)
+                    .iter()
+                    .any(|(name, value)| *name == "서버 포트" && value == "8080")
+            );
+            assert!(Binding::Port.owners(&projects, "new", &file).is_empty());
+            assert_eq!(port_candidate(&projects, "new", &next), Some(8081));
+            projects[1].config.as_mut().unwrap().domain = "db.example.test".into();
+            assert_eq!(port_candidate(&projects, "new", &next), Some(8079));
+            let with_domain = Spec {
+                domain: "api.example.test".into(),
+                ..file
+            };
+            assert_eq!(
+                Binding::Port.owners(&projects, "new", &with_domain).len(),
+                1
+            );
+        }
+    }
+
+    #[test]
     fn overlaps_match_only_other_published_ports_and_exact_domains_ignoring_case() {
         let projects = [
             listed("app", 8080, "api.example.org"),

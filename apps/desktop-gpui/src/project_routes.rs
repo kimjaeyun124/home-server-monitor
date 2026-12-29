@@ -374,6 +374,22 @@ mod tests {
     }
 
     #[test]
+    fn compose_form_port_alone_is_not_a_loopback_endpoint() {
+        for kind in [Kind::Compose, Kind::Yaml] {
+            let mut spec = Spec {
+                kind,
+                port: 4040,
+                ..Default::default()
+            };
+            assert!(!tooltip("app", &spec).contains("127.0.0.1:4040"));
+            assert!(!matches("port:4040", "app", Some(&spec)));
+            spec.domain = "app.example.test".into();
+            assert!(tooltip("app", &spec).contains("127.0.0.1:4040"));
+            assert!(matches("port:4040", "app", Some(&spec)));
+        }
+    }
+
+    #[test]
     fn never_infers_compose_routing_from_single_container_fields() {
         let mut spec = Spec {
             port: 4096,
