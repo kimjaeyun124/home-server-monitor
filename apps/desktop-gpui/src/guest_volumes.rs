@@ -274,6 +274,42 @@ mod tests {
     }
 
     #[test]
+    fn no_free_filter_uses_user_available_space_and_keeps_mount_rows_separate() {
+        let volumes = [
+            vol("/reserved", 100, 82, Some(0)),
+            vol("/unknown", 100, 100, None),
+            vol("/still-free", 100, 99, Some(1)),
+            vol("/full", 100, 100, Some(0)),
+            vol("/reserved", 100, 81, Some(0)),
+        ];
+        let mut view = View {
+            order: Sort::Path,
+            page: 1,
+            ..Default::default()
+        };
+        view.set_filter(Filter::NoFree);
+        assert_eq!(view.page, 0);
+        assert!(view.order == Sort::Path);
+        let paths = view
+            .rows(&volumes)
+            .into_iter()
+            .map(|v| v.mount.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, ["/full", "/reserved", "/reserved"]);
+        assert!(view.rows(&volumes[1..3]).is_empty());
+
+        view.set_filter(Filter::High);
+        let high = view
+            .rows(&volumes)
+            .into_iter()
+            .map(|v| v.mount.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(high, ["/full", "/still-free", "/unknown"]);
+        view.set_filter(Filter::All);
+        assert_eq!(view.rows(&volumes).len(), volumes.len());
+    }
+
+    #[test]
     fn high_usage_uses_exact_values_including_large_totals() {
         let disks = [
             vol("/near", 100000, 84999, Some(0)),
