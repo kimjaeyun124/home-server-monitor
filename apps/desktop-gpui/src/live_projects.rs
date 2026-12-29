@@ -1490,6 +1490,61 @@ mod tests {
     }
 
     #[test]
+    fn delete_problem_survives_failed_reload_without_becoming_a_deployment_event() {
+        let mut warnings = Vec::new();
+        let project = delete_project("web");
+        let request = project.delete_request().unwrap();
+        let failure = Ok(Response {
+            error: "프로젝트 네트워크 삭제 실패".into(),
+            ..Default::default()
+        });
+        assert!(update_delete_warnings(
+            &mut warnings,
+            DeleteAttempt::for_request(&request),
+            &failure
+        ));
+        let failed_read = Err("조회 시간 초과");
+        assert!(!update_delete_warnings(&mut warnings, None, &failed_read));
+        assert!(warnings[0].awaiting_list);
+        let list = list_reply(vec![project]);
+        for _ in 0..2 {
+            assert!(!update_delete_warnings(&mut warnings, None, &list));
+            assert_eq!(warnings.len(), 1);
+            assert!(warnings[0].problem.contains("네트워크 삭제"));
+            assert!(!warnings[0].awaiting_list);
+        }
+        let lost = Err(crate::ssh::deploy::UNKNOWN);
+        assert!(update_delete_warnings(
+            &mut warnings,
+            DeleteAttempt::for_request(&request),
+            &lost
+        ));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].problem.contains("응답이 끊겨"));
+        let mut replacement = delete_project("web");
+        replacement.config.as_mut().unwrap().generation = "new".into();
+        replacement.history[0].id = "new-event".into();
+        update_delete_warnings(&mut warnings, None, &list_reply(vec![replacement]));
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn only_recognized_delete_steps_are_carried_into_the_project_detail() {
+        for (reason, stage) in [
+            ("프로젝트 데이터 볼륨 삭제 시간 초과", "데이터 볼륨"),
+            ("배포 전용 태그 재확인 실패", "배포 전용 태그"),
+            ("로컬 원본 이미지 삭제 실패", "원본 이미지 태그"),
+            ("프로젝트 컨테이너 삭제 실패", "컨테이너 삭제"),
+        ] {
+            assert!(super::delete_problem(reason).contains(stage));
+        }
+        assert_eq!(
+            super::delete_problem("프로젝트 네트워크 삭제 실패\nexample-sensitive"),
+            "게스트가 삭제 오류를 반환했습니다."
+        );
+    }
+
+    #[test]
     fn failed_delete_keeps_the_warning_but_resets_both_choices_after_refresh() {
         let mut request = delete_project("web").delete_request().unwrap();
         DeleteResource::Volumes.toggle(&mut request);
