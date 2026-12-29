@@ -64,6 +64,29 @@ pub struct Project {
     pub runtime: Option<Runtime>,
 }
 
+impl Project {
+    // 실패한 배포는 활성 설정의 generation을 바꾸지 않으므로 최신 작업도 함께 확인한다.
+    pub fn deletion_ids(&self) -> Option<(&str, &str)> {
+        let last = self.history.first()?;
+        if matches!(self.runtime, None | Some(Runtime::Conflict))
+            || last.id.is_empty()
+            || !matches!(last.status.as_str(), "성공" | "실패")
+        {
+            return None;
+        }
+        let generation = match &self.config {
+            Some(s) if !s.auto && !s.generation.is_empty() => s.generation.as_str(),
+            None if self.runtime == Some(Runtime::Missing)
+                && self.history.iter().all(|event| event.status == "실패") =>
+            {
+                ""
+            }
+            _ => return None,
+        };
+        Some((generation, &last.id))
+    }
+}
+
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Runtime {
@@ -132,6 +155,11 @@ pub enum Request {
         name: String,
         generation: String,
     },
+    Delete {
+        name: String,
+        generation: String,
+        last_event: String,
+    },
 }
 
 impl Request {
@@ -144,6 +172,7 @@ impl Request {
             Self::Start { name, .. } => (name, "시작"),
             Self::Stop { name, .. } => (name, "중지"),
             Self::Redeploy { name, .. } => (name, "재배포"),
+            Self::Delete { name, .. } => (name, "프로젝트 삭제"),
             _ => return None,
         })
     }
@@ -163,7 +192,10 @@ pub struct Response {
 pub fn send(profile: &Profile, req: Request) -> Result<Response, &'static str> {
     if matches!(
         req,
-        Request::Start { .. } | Request::Stop { .. } | Request::Redeploy { .. }
+        Request::Start { .. }
+            | Request::Stop { .. }
+            | Request::Redeploy { .. }
+            | Request::Delete { .. }
     ) {
         return Err("게스트 전용 작업입니다. 배포 대상을 다시 선택하세요.");
     }

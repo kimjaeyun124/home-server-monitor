@@ -569,13 +569,18 @@ def handle(req):
         require(info, "먼저 프로젝트를 배포하세요.")
         return dict(message=check(info))
     require(action in ("publish", "update", "rollback", "tick", "pause")
-            or (GUEST_HOST and action in CONTROLS), "알 수 없는 작업입니다.")
+            or (GUEST_HOST and (action == "delete" or action in CONTROLS)), "알 수 없는 작업입니다.")
+    if action == "delete":
+        require(base.is_dir(), "삭제할 프로젝트가 없습니다. 목록을 새로고침하세요.")
+        guest_delete_path(base)
     ROOT.mkdir(parents=True, mode=0o700, exist_ok=True)
     with (ROOT / "deploy.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Failure("다른 배포가 진행 중입니다. 완료 후 다시 시도하세요.")
+        if action == "delete":
+            return guest_delete(req, base)
         current = active(base)
         if action == "tick":
             if not current or not current["auto"]:

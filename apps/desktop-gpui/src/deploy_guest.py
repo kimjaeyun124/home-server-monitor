@@ -58,7 +58,16 @@ def guest_docker_command(args, model):
                 "배포 프로젝트와 Compose 경로를 다시 확인하세요.")
         command = SUDO_DOCKER + args[1:6] + ["--env-file", "/dev/null", "-f", "-"] + args[10:]
         return command, model if model is not None else frozen.read_bytes()
+    # 삭제 권한은 전체 ID와 앱이 만든 버전 태그에만 사용한다. 강제 삭제와 볼륨 삭제는 허용하지 않는다.
+    if (args[1] in ("stop", "rm") and args[2:] != ["-f", ROUTER]) or args[1:3] == ["network", "rm"]:
+        ids = args[3:] if args[1] == "network" else args[2:]
+        require(ids and all(re.fullmatch("[0-9a-f]{64}", item) for item in ids), CONFLICT)
+        return SUDO_DOCKER + args[1:], None
+    if args[1:4] == ["image", "rm", "--no-prune"]:
+        require(len(args) == 5 and re.fullmatch(f"hsp-{NAME}-s[0-9]+:{REV}", args[4]), CONFLICT)
+        return SUDO_DOCKER + args[1:], None
     require(args[1] in ("ps", "pull", "tag", "inspect")
+            or args[1:4] == ["image", "ls", "--no-trunc"]
             or args[1:3] in (["image", "inspect"], ["compose", "version"], ["compose", "ls"])
             or (args[1] in ("network", "volume") and args[2] in ("ls", "inspect"))
             or (args[1] == "run" and args[2:4] == ["--name", ROUTER])
@@ -89,10 +98,10 @@ def guest_start():
     require(len(line) <= 1048576 and line.endswith(b"\n"), "요청 크기를 줄이세요.")
     req = json.loads(line)
     require(req["op"] != "tick", "예약된 배포만 실행할 수 있습니다.")
-    if req["op"] in ("publish", "update", "pause", "rollback") or req["op"] in CONTROLS:
+    if req["op"] in ("publish", "update", "pause", "rollback", "delete") or req["op"] in CONTROLS:
         print("CONFIRM", flush=True)
         require(sys.stdin.buffer.readline(4) == b"OK\n", "대상 게스트가 변경되었습니다.")
-    if VM_SUDO is not None and req["op"] in ("list", "publish", "update", "rollback", *CONTROLS):
+    if VM_SUDO is not None and req["op"] in ("list", "publish", "update", "rollback", "delete", *CONTROLS):
         vm_deploy_check(listing=req["op"] == "list")
     result = handle(req)
     if "projects" in result:
@@ -191,6 +200,148 @@ def guest_model(model, spec, release):
             require(not resource.get("driver") or resource["driver"] ==
                     ("bridge" if group == "networks" else "local"), "기본 네트워크와 로컬 볼륨만 지원합니다.")
             resource.setdefault("labels", {})[OWNER] = owner
+
+
+def guest_delete_path(base):
+    home = Path.home()
+    require(base.is_dir() and base.resolve() == home.resolve() / base.relative_to(home)
+            and not base.is_mount() and base.stat().st_uid == os.getuid(), CONFLICT)
+
+
+def guest_delete_files(base, req):
+    # 앱의 배포 폴더만 허용한다. 링크를 따라 다른 프로젝트의 상태를 읽지 않는다.
+    guest_delete_path(base)
+    events = []
+    for item in base.iterdir():
+        require(not item.is_symlink() and item.stat().st_uid == os.getuid(), CONFLICT)
+        if item.is_file():
+            require(item.name in ("current.json", "owner.json", "watch.py", "last-attempt.json"), CONFLICT)
+            continue
+        require(item.is_dir() and re.fullmatch(REV, item.name) and not item.is_mount(), CONFLICT)
+        for file in item.iterdir():
+            require(not file.is_symlink() and file.stat().st_uid == os.getuid(), CONFLICT)
+            if file.name == "src":
+                require(file.is_dir() and not file.is_mount(), CONFLICT)
+            else:
+                require(file.is_file() and file.name in ("event.json", "log.json", "spec.json",
+                        "vars.env", "frozen.json", "ids.json"), CONFLICT)
+        path = item / "event.json"
+        require(path.is_file(), CONFLICT)
+        events.append(path)
+    require(events and (base / "owner.json").is_file(), CONFLICT)
+    latest = max(events, key=lambda path: path.stat().st_mtime_ns)
+    event = read(latest)
+    require(event["id"] == latest.parent.name == req.get("last_event")
+            and event["status"] in ("성공", "실패"), "최근 배포 이력이 바뀌었습니다. 목록을 새로고침하세요.")
+    current = None
+    if (base / "current.json").is_file():
+        release = read(base / "current.json")["release"]
+        require(re.fullmatch(REV, release) and (base / release / "spec.json").is_file(), CONFLICT)
+        current = active(base)
+        require(not current["auto"], "삭제 전에 자동 배포를 중지하세요.")
+    else:
+        require(all(read(path)["status"] == "실패" for path in events), CONFLICT)
+    require(req.get("generation") == (current["generation"] if current else ""),
+            "배포 상태가 바뀌었습니다. 목록을 새로고침하세요.")
+    return current
+
+
+def guest_delete_resources(name, owner, release):
+    # 이름 기반의 일괄 삭제 대신 소유자와 버전을 대조한 불변 ID만 사용한다.
+    guest_guard(name, owner, {release} if release else set())
+    project = "hsp-" + name
+    selector = "label=com.docker.compose.project=" + project
+    fmt = ('[{{json .ID}},{{json (.Label "com.docker.compose.project")}},'
+           '{{json (.Label "io.hsp.owner")}},{{json (.Label "io.hsp.release")}}]')
+    rows = run(["docker", "ps", "-a", "--no-trunc", "--filter", selector, "--format", fmt],
+               "삭제할 컨테이너 확인")
+    containers = []
+    for row in rows.splitlines():
+        cid, group, tag, version = json.loads(row)
+        require(release and (group, tag, version) == (project, owner, release)
+                and re.fullmatch("[0-9a-f]{64}", cid), CONFLICT)
+        containers.append(cid)
+    names = run(["docker", "network", "ls", "--filter", selector, "--format", "{{.Name}}"],
+                "삭제할 네트워크 확인")
+    networks = []
+    for network in names.splitlines():
+        require(network.startswith(project + "_"), CONFLICT)
+        fmt = ('[{{json .Id}},{{json (index .Labels "com.docker.compose.project")}},'
+               '{{json (index .Labels "io.hsp.owner")}},{{json .Containers}}]')
+        nid, group, tag, attached = json.loads(run(
+            ["docker", "network", "inspect", "--format", fmt, network], "전용 네트워크 사용 확인"))
+        require((group, tag) == (project, owner) and re.fullmatch("[0-9a-f]{64}", nid), CONFLICT)
+        require(set(attached or {}).issubset(containers), "다른 컨테이너가 연결된 네트워크는 삭제할 수 없습니다.")
+        networks.append(nid)
+    return containers, networks
+
+
+def guest_delete_tags(name, base):
+    # 원본 태그와 볼륨은 보존한다. 배포 이후 다른 이미지에 재사용된 태그도 지우지 않는다.
+    tagged = {}
+    for path in base.glob("*/ids.json"):
+        for index, image in enumerate(read(path).values()):
+            tagged[f"hsp-{name}-s{index}:{path.parent.name}"] = image
+    if not tagged:
+        return []
+    images = run(["docker", "image", "ls", "--no-trunc", "--format", "{{.Repository}}:{{.Tag}} {{.ID}}"],
+                 "배포 이미지 태그 확인")
+    result = []
+    for line in images.splitlines():
+        tag, identity = line.split()
+        if tag in tagged:
+            require(identity == tagged[tag], "배포 이미지 태그가 변경됐습니다. Docker에서 확인하세요.")
+            result.append(tag)
+    return result
+
+
+def guest_delete(req, base):
+    name = base.name
+    current = guest_delete_files(base, req)
+    owner = read(base / "owner.json")
+    require(re.fullmatch("[0-9a-f]{32}", owner)
+            and (not current or current.get("owner") == owner), CONFLICT)
+    release = current["release"] if current else None
+    containers, networks = guest_delete_resources(name, owner, release)
+    tags = guest_delete_tags(name, base)
+    units = []
+    if (base / "watch.py").exists():
+        folder = Path.home() / ".config/systemd/user"
+        for suffix in (".timer", ".service"):
+            unit = folder / ("hsp-guest-deploy-" + name + suffix)
+            require(not unit.is_symlink(), CONFLICT)
+            if unit.exists():
+                require(unit.is_file() and unit.read_bytes().startswith(b"# Home Server Preview managed\n"),
+                        CONFLICT)
+                units.append(unit)
+    log = []
+    if units:
+        timer(name, False, None, log)
+    if current and current["domain"]:
+        try:
+            apply_routes(routes(name, None), log)
+        except Failure:
+            apply_routes(routes(name, current), log)
+            raise
+    # 실패 시 설정과 이력은 남겨 목록을 다시 조회한 뒤 남은 자원만 정리할 수 있다.
+    if containers:
+        run(["docker", "stop", *containers], "프로젝트 중지", timeout=150)
+        run(["docker", "rm", *containers], "프로젝트 컨테이너 삭제", timeout=150)
+    if networks:
+        run(["docker", "network", "rm", *networks], "프로젝트 네트워크 삭제")
+    require(guest_delete_resources(name, owner, release) == ([], []),
+            "프로젝트 실행 자원이 남았습니다. 목록을 새로고침하세요.")
+    for tag in tags:
+        run(["docker", "image", "rm", "--no-prune", tag], "배포 전용 이미지 태그 삭제")
+    for path in units:
+        path.unlink()
+    if units:
+        run(["systemctl", "--user", "daemon-reload"], "자동 배포 설정 정리")
+    guest_delete_files(base, req)
+    require(read(base / "owner.json") == owner, CONFLICT)
+    shutil.rmtree(base)
+    return dict(message=name + " · 프로젝트를 삭제했습니다. 데이터 볼륨과 원본 이미지는 유지됩니다.",
+                projects=projects())
 
 
 def guest_control(name, current, action):

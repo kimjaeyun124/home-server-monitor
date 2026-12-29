@@ -180,7 +180,7 @@ impl State {
         }
     }
 
-    fn clear_filter(&mut self, cx: &mut Context<Dashboard>) {
+    pub(super) fn clear_filter(&mut self, cx: &mut Context<Dashboard>) {
         self.filter = Filter::default();
         self.search.update(cx, |f, cx| f.set(String::new(), cx));
         self.scroll.set_offset(Default::default());
@@ -625,6 +625,8 @@ impl Dashboard {
                 row().border_t_1().border_color(rgb(LINE)).pt(px(7.)).child(
                     row()
                         .id(("project", i))
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("{name} 프로젝트 상세 보기"))
                         .w_full()
                         .gap(px(11.))
                         .px(px(7.))
@@ -683,6 +685,9 @@ impl Dashboard {
                                 }),
                         )
                         .child(route.map_or_else(recent, routes::ports).flex_shrink_0())
+                        .when(project.runtime.is_some(), |r| {
+                            r.child(label("상세", 12., CPU).flex_shrink_0())
+                        })
                         .child(icon("m9 5 7 7-7 7", MUTED, 15.))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.projects.cursor = Cursor::default();

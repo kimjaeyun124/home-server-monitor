@@ -112,6 +112,15 @@ fn exchange(
             return Ok(result);
         }
         match req {
+            // 삭제 후에도 대상이 남아 있으면 완료로 단정하거나 같은 요청을 반복하지 않는다.
+            Request::Delete { ref name, .. }
+                if result
+                    .projects
+                    .as_ref()
+                    .is_some_and(|list| list.iter().any(|p| &p.name == name)) =>
+            {
+                Err(INVALID)
+            }
             Request::Branches { .. } if result.branches.is_some() => Ok(result),
             Request::Log { .. } if !result.log.is_empty() => Ok(result),
             Request::Check { .. } | Request::Inspect { .. } if !result.message.is_empty() => {

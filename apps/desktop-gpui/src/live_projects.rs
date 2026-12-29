@@ -173,10 +173,18 @@ impl State {
             self.docker_sudo = result.docker_sudo;
             self.unconfirmed = false;
             self.versions = Default::default();
-            self.selected = self
+            if self
                 .selected
-                .take()
-                .filter(|name| list.iter().any(|p| p.name == *name));
+                .as_ref()
+                .is_some_and(|name| !list.iter().any(|p| p.name == *name))
+            {
+                // 삭제 직후 또는 결과를 다시 조회한 뒤 사라진 프로젝트의 상세·이력에서 벗어난다.
+                self.selected = None;
+                self.timeline = None;
+                self.cursor = Default::default();
+                self.list_offset = Default::default();
+                self.clear_filter(cx);
+            }
             self.list = Some(list);
             self.edit = None;
             self.images = false;
@@ -216,6 +224,30 @@ fn control(id: impl Into<gpui::ElementId>, title: &'static str, active: bool) ->
     button(id, title, active)
         .border_1()
         .border_color(rgb(if active { 0xc7d9ff } else { LINE }))
+}
+
+fn delete_control(
+    id: impl Into<gpui::ElementId>,
+    title: &'static str,
+    confirm: bool,
+) -> Stateful<Div> {
+    const RED: u32 = 0xb22e36;
+    row()
+        .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(title)
+        .h(px(30.))
+        .px(px(11.))
+        .rounded(px(7.))
+        .cursor_pointer()
+        .border_1()
+        .border_color(rgb(if confirm { RED } else { 0xf1b9b8 }))
+        .bg(rgb(if confirm { RED } else { 0xfff0ee }))
+        .hover(move |s| s.bg(rgb(if confirm { 0x94252e } else { 0xffdfdc })))
+        .child(
+            label(title, 12., if confirm { 0xffffff } else { RED })
+                .font_weight(FontWeight::SEMIBOLD),
+        )
 }
 
 impl Dashboard {
@@ -399,7 +431,12 @@ impl Dashboard {
         req: Request,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        control(id, title, false).on_click(cx.listener(move |this, _, w, cx| {
+        let action = if matches!(req, Request::Delete { .. }) {
+            delete_control(id, title, false)
+        } else {
+            control(id, title, false)
+        };
+        action.on_click(cx.listener(move |this, _, w, cx| {
             if this.projects.busy {
                 return;
             }
@@ -806,12 +843,42 @@ impl Dashboard {
                     }),
             );
         }
-        if project.runtime.is_some() && project.config.as_ref().is_some_and(|s| s.auto) {
-            detail = detail.child(label(
-                "서비스를 중지하려면 먼저 자동 배포를 중지하세요.",
-                12.,
-                MUTED,
-            ));
+        if allowed && project.runtime.is_some() && self.monitor.read(cx).pve.active {
+            if let Some((generation, last_event)) = project.deletion_ids() {
+                detail = detail.child(
+                    row()
+                        .border_t_1()
+                        .border_color(rgb(LINE))
+                        .pt(px(10.))
+                        .gap(px(8.))
+                        .flex_wrap()
+                        .child(label(
+                            "삭제한 프로젝트와 배포 이력은 복구할 수 없습니다.",
+                            12.,
+                            MUTED,
+                        ))
+                        .child(
+                            self.project_button(
+                                "delete-project",
+                                "프로젝트 삭제",
+                                Request::Delete {
+                                    name: name.clone(),
+                                    generation: generation.into(),
+                                    last_event: last_event.into(),
+                                },
+                                cx,
+                            )
+                            .ml_auto(),
+                        ),
+                );
+            } else {
+                let reason = if project.config.as_ref().is_some_and(|s| s.auto) {
+                    "서비스를 중지하거나 프로젝트를 삭제하려면 먼저 자동 배포를 중지하세요."
+                } else {
+                    "최신 배포 상태를 확인할 수 없어 삭제할 수 없습니다. 목록을 새로고침하세요."
+                };
+                detail = detail.child(label(reason, 12., MUTED));
+            }
         }
         let versions = &self.projects.versions;
         detail = detail.child(versions.summary(project, self.projects.zone, cx));
@@ -878,6 +945,34 @@ impl Dashboard {
         ));
         let project = self.projects.list.iter().flatten().find(|p| p.name == name);
         let mut can_confirm = true;
+        if let Request::Delete {
+            generation,
+            last_event,
+            ..
+        } = req
+        {
+            can_confirm = self.projects.selected.as_deref() == Some(name)
+                && self
+                    .pve
+                    .route(self.monitor.read(cx))
+                    .is_some_and(|route| self.projects.loaded_for(&route.session))
+                && project.and_then(Project::deletion_ids)
+                    == Some((generation.as_str(), last_event.as_str()));
+            if can_confirm {
+                view = view
+                    .when_some(project.and_then(|p| p.runtime), |v, state| v.child(runtime_badge(state)))
+                    .child(bold("실행 중인 서비스가 중단됩니다. 삭제 후에는 복구할 수 없습니다.", 14.).text_color(rgb(0xb22e36)))
+                    .child(label("서비스 컨테이너, 전용 네트워크와 앱 전용 버전 태그를 삭제합니다.", 13., INK))
+                    .child(label("프로젝트 설정, 환경 변수, 이력과 로그를 영구 삭제합니다. 앱이 만든 프록시 경로가 있으면 함께 삭제합니다.", 13., INK))
+                    .child(label("원본 이미지, 데이터 볼륨과 외부 DNS 레코드는 유지합니다.", 13., MUTED));
+            } else {
+                view = view.child(label(
+                    "삭제 대상이나 배포 상태가 바뀌었습니다. 목록을 다시 조회하세요.",
+                    13.,
+                    ORANGE,
+                ));
+            }
+        }
         if let Request::Publish {
             spec, generation, ..
         } = req
@@ -984,13 +1079,16 @@ impl Dashboard {
                     )),
                 )
                 .when(can_confirm, |v| {
-                    v.child(control("confirm-project", verb, true).on_click(cx.listener(
-                        |this, event, _, cx| {
-                            if let Some(req) = take_confirmed(&mut this.projects.pending, event) {
-                                this.project_request(req, cx);
-                            }
-                        },
-                    )))
+                    let confirm = if matches!(req, Request::Delete { .. }) {
+                        delete_control("confirm-project", "프로젝트 영구 삭제", true)
+                    } else {
+                        control("confirm-project", verb, true)
+                    };
+                    v.child(confirm.on_click(cx.listener(|this, event, _, cx| {
+                        if let Some(req) = take_confirmed(&mut this.projects.pending, event) {
+                            this.project_request(req, cx);
+                        }
+                    })))
                 }),
         )
     }
