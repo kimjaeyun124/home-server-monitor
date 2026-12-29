@@ -759,3 +759,47 @@ impl Dashboard {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh::inventory::Service;
+
+    #[test]
+    fn history_requires_the_selected_service_id_on_the_visible_page() {
+        let mut catalog = Catalog::default();
+        for i in 0..=PAGE {
+            catalog.services.push(Service {
+                id: format!("{i:012x}"),
+                name: format!("worker-{i}"),
+                image: "worker".into(),
+                replicas: "1/1".into(),
+            });
+        }
+        catalog.local.push(Container {
+            id: "a".repeat(64),
+            name: "worker-0".into(),
+            image: "worker".into(),
+            state: "running".into(),
+            created: String::new(),
+        });
+        let mut filter = Filter::default();
+        let mut selection = runtime_details::Selection::default();
+        let rows = filter.select(&catalog, "worker-0");
+        assert!(selected_service(&rows, &selection).is_none());
+        selection.step(&mut filter, &catalog, "worker-0", true);
+        assert!(selection.opened(&catalog.local[0].id));
+        assert!(selected_service(&rows, &selection).is_none());
+        selection.step(&mut filter, &catalog, "worker-0", true);
+        assert_eq!(
+            selected_service(&rows, &selection),
+            Some(catalog.services[0].id.as_str())
+        );
+        assert!(selected_service(&filter.select(&catalog, "worker-1"), &selection).is_none());
+        filter.page = 1;
+        assert!(selected_service(&filter.select(&catalog, ""), &selection).is_none());
+        filter.page = 0;
+        catalog.services[0].id = "b".repeat(12);
+        assert!(selected_service(&filter.select(&catalog, "worker-0"), &selection).is_none());
+    }
+}

@@ -604,6 +604,60 @@ mod tests {
     }
 
     #[test]
+    fn history_keys_cross_filtered_pages_and_stop_at_both_ends() {
+        let tasks: Vec<_> = (0..20)
+            .map(|i| {
+                let mut item = task(if i % 3 == 1 { "Running" } else { "Failed" });
+                if i % 3 == 2 {
+                    item.node = "other".into();
+                }
+                item
+            })
+            .collect();
+        let mut history = History::default();
+        history.select_node(Some("lab".into()));
+        history.select(Kind::Failed, 0);
+        for (up, page, index) in [
+            (true, 0, 12),
+            (false, 1, 15),
+            (false, 1, 18),
+            (false, 1, 18),
+            (true, 1, 15),
+            (true, 0, 12),
+        ] {
+            assert!(history.step(&tasks, up));
+            assert_eq!((history.page, history.expanded), (page, Some(index)));
+            assert_eq!(history.node.as_deref(), Some("lab"));
+            assert!(history.kind == Kind::Failed);
+            assert!(history.reveal.take());
+        }
+        history.select(Kind::Failed, 0);
+        assert!(history.step(&tasks, false));
+        assert!(history.step(&tasks, true));
+        assert_eq!((history.page, history.expanded), (0, Some(0)));
+    }
+
+    #[test]
+    fn changing_filters_clears_keyboard_expansion_and_pending_scroll() {
+        let mut tasks = [task("Failed"), task("Running")];
+        tasks[1].node = "other".into();
+        let mut history = History::default();
+        history.select(Kind::Failed, 0);
+        assert!(history.step(&tasks, false));
+        history.select_node(Some("other".into()));
+        assert!(history.expanded.is_none() && !history.reveal.get());
+        assert!(!history.has_rows(&tasks));
+        assert!(!history.step(&tasks, true));
+        assert!(!history.step(&tasks, false));
+        assert!(history.expanded.is_none() && !history.reveal.get());
+        history.select(Kind::Running, 0);
+        assert!(history.step(&tasks, false));
+        assert_eq!(history.expanded, Some(1));
+        history.select(Kind::All, 0);
+        assert!(history.expanded.is_none() && !history.reveal.get());
+    }
+
+    #[test]
     fn displays_only_complete_sha256_suffixes_as_image_identifiers() {
         let digest = "ab12".repeat(16);
         let full = format!("registry.example:5000/shop:v1@sha256:{digest}");
