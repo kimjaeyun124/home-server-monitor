@@ -1262,6 +1262,32 @@ mod tests {
     }
 
     #[test]
+    fn small_guest_readings_stay_visible_without_changing_ranking() {
+        for (ratio, expected) in [
+            (-0., "0.0%"),
+            (0., "0.0%"),
+            (0.0003, "<0.1%"),
+            (0.0005, "<0.1%"),
+            (0.00051, "0.1%"),
+            (0.001, "0.1%"),
+            (0.8125, "81.2%"),
+            (1.219, "121.9%"),
+            (f64::NAN, "—"),
+            (f64::INFINITY, "—"),
+            (-0.01, "—"),
+        ] {
+            assert_eq!(guest_usage_percent(ratio), expected, "{ratio}");
+        }
+        let mut items = [guest(1), guest(2), guest(3)];
+        assert!(leaders(&items, "lab").cpu.is_none());
+        items[0].cpu = Some(0.0002);
+        items[1].cpu = Some(0.0003);
+        let (winner, ratio) = leaders(&items, "lab").cpu.unwrap();
+        assert_eq!(winner.vmid, 2);
+        assert_eq!(guest_usage_percent(ratio), "<0.1%");
+    }
+
+    #[test]
     fn menu_leaders_separate_cpu_and_memory_and_exclude_other_nodes_or_stopped_items() {
         let mut a = guest(210);
         a.cpu = Some(0.4);
