@@ -1,5 +1,5 @@
 //! 전체 개요는 선택한 게스트의 할당량과 분리해 본체에서 측정한 값만 표시한다.
-use super::proxmox_page::memory;
+use super::proxmox_page::{guest_root, guest_root_line, memory};
 use super::*;
 use crate::proxmox_targets::management::Item;
 use crate::{
@@ -351,23 +351,28 @@ impl Dashboard {
         let ranking = &self.node_guests;
         let rows = ranking.for_node(items, &node.node);
         let count = rows.len();
+        let root = ranking.metric == Metric::Root;
+        let ranked = if count > 3 && !ranking.expanded {
+            format!("{count}대 중 상위 3대")
+        } else {
+            format!("{count}대")
+        };
+        let caption = if root {
+            let running = items.iter().filter(|i| running_on(i, &node.node)).count();
+            format!("전체 {running}대  ·  루트 측정 LXC {ranked}")
+        } else {
+            ranked
+        };
         let anchor = gpui::ScrollAnchor::for_handle(self.node_scroll.clone());
         let mut panel = card().p(px(16.)).gap(px(10.)).child(
             row()
                 .id("node-guest-ranking")
                 .anchor_scroll(Some(anchor.clone()))
                 .gap(px(9.))
+                .flex_wrap()
                 .child(icon(BOX, CPU, 17.))
                 .child(bold("실행 중인 게스트", 15.))
-                .child(label(
-                    if count > 3 && !ranking.expanded {
-                        format!("{count}대 중 상위 3대")
-                    } else {
-                        format!("{count}대")
-                    },
-                    12.,
-                    MUTED,
-                ))
+                .child(label(caption, 12., MUTED))
                 .child(
                     button(
                         "node-allocation",
@@ -402,16 +407,6 @@ impl Dashboard {
         );
         if let Some(preview) = &ranking.allocation {
             panel = panel.child(node_allocation::view(items, node, preview, cx));
-            if count == 0 {
-                return panel;
-            }
-        }
-        if count == 0 {
-            return panel.child(label(
-                "이 노드에서 실행 중인 게스트가 없습니다.",
-                13.,
-                MUTED,
-            ));
         }
         panel =
             panel.child(
@@ -423,6 +418,7 @@ impl Dashboard {
                             (Metric::Cpu, "CPU 사용률"),
                             (Metric::Memory, "메모리 사용량"),
                             (Metric::Ratio, "메모리 사용률"),
+                            (Metric::Root, "LXC 루트 사용률"),
                         ]
                         .into_iter()
                         .enumerate()
@@ -456,6 +452,14 @@ impl Dashboard {
                         )
                     }),
             );
+        if count == 0 {
+            let message = if root {
+                "이 노드에서 루트 사용량과 한도가 확인된 실행 중 LXC가 없습니다."
+            } else {
+                "이 노드에서 실행 중인 게스트가 없습니다."
+            };
+            return panel.child(label(message, 13., MUTED));
+        }
         for item in rows.iter().take(if ranking.expanded { count } else { 3 }) {
             let guest = item.guest.clone();
             let kind = if guest.kind == "qemu" { "VM" } else { "LXC" };
@@ -474,6 +478,10 @@ impl Dashboard {
                 }
                 _ => format!("{mem_text}  ·  —"),
             };
+            let gauges = row()
+                .gap(px(14.))
+                .child(gauge("CPU", cpu_text, cpu, CPU).w(px(112.)))
+                .child(gauge("메모리", ram, ratio, MEMORY).w(px(242.)));
             let full = guest.label();
             panel =
                 panel.child(
@@ -501,8 +509,11 @@ impl Dashboard {
                                 .child(bold(name, 13.).truncate())
                                 .child(label(format!("{kind}  {}", guest.vmid), 11., MUTED)),
                         )
-                        .child(gauge("CPU", cpu_text, cpu, CPU).w(px(112.)))
-                        .child(gauge("메모리", ram, ratio, MEMORY).w(px(242.)))
+                        .child(if root {
+                            col().gap(px(5.)).child(guest_root_line(item)).child(gauges)
+                        } else {
+                            gauges
+                        })
                         .child(label("찾기  ›", 12., CPU).flex_shrink_0())
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.find_node_guest(Some(&guest), w, cx)
@@ -550,6 +561,7 @@ enum Metric {
     Cpu,
     Memory,
     Ratio,
+    Root,
 }
 
 impl Metric {
@@ -558,8 +570,16 @@ impl Metric {
             Self::Cpu => item.cpu.filter(|n| n.is_finite() && *n >= 0.),
             Self::Memory => item.mem.map(|m| m as f64),
             Self::Ratio => Some(item.mem? as f64 / item.maxmem.filter(|m| *m > 0)? as f64),
+            Self::Root => {
+                let (used, total) = guest_root(item)?;
+                Some(used as f64 / total as f64)
+            }
         }
     }
+}
+
+fn running_on(item: &Item, node: &str) -> bool {
+    item.guest.status == "running" && item.guest.node == node
 }
 
 #[derive(Default)]
@@ -581,14 +601,22 @@ impl Ranking {
     fn for_node<'a>(&self, items: &'a [Item], node: &str) -> Vec<&'a Item> {
         let mut rows: Vec<_> = items
             .iter()
-            .filter(|i| i.guest.status == "running" && i.guest.node == node)
+            .filter(|i| running_on(i, node))
+            .filter(|i| self.metric != Metric::Root || self.metric.read(i).is_some())
             .collect();
         rows.sort_unstable_by(|a, b| {
-            self.metric
-                .read(b)
-                .partial_cmp(&self.metric.read(a))
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.guest.vmid.cmp(&b.guest.vmid))
+            // 서버 목록처럼 표시용 반올림이나 부동소수점 정밀도에 영향을 받지 않게 비교한다.
+            let order = if self.metric == Metric::Root
+                && let (Some((au, at)), Some((bu, bt))) = (guest_root(a), guest_root(b))
+            {
+                (u128::from(bu) * u128::from(at)).cmp(&(u128::from(au) * u128::from(bt)))
+            } else {
+                self.metric
+                    .read(b)
+                    .partial_cmp(&self.metric.read(a))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            };
+            order.then_with(|| a.guest.vmid.cmp(&b.guest.vmid))
         });
         rows
     }
