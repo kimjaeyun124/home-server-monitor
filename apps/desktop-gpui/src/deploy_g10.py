@@ -557,6 +557,11 @@ def handle(req):
         return dict(branches=names[:1000])
     if action == "inspect":
         return dict(message=check_container(req))
+    if action == "deletepreview":
+        require(GUEST_HOST, "알 수 없는 작업입니다.")
+        require(set(req) == {"op", "name", "generation", "last_event"}
+                and all(isinstance(value, str) for value in req.values()), "삭제 대상 정보를 다시 확인하세요.")
+        return guest_delete_preview(req, project_path(req["name"]))
     name = req["name"]
     base = project_path(name)
     if action == "log":
