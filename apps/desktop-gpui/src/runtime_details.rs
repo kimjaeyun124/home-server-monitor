@@ -414,4 +414,103 @@ mod tests {
         assert!(selected.id.is_none() && selected.copied.is_none());
         assert!(!selected.reveal.get());
     }
+
+    #[test]
+    fn refresh_follows_each_kind_across_pages_after_a_retry() {
+        let before = mixed();
+        let mut after = mixed();
+        after
+            .compose
+            .insert("first".into(), (17..17 + PAGE).map(container).collect());
+        for (id, page) in [
+            (container(4).id, 0),
+            ("123456789abd".into(), 1),
+            (container(16).id, 1),
+        ] {
+            let mut filter = Filter {
+                page,
+                ..Default::default()
+            };
+            let mut selected = Selection::default();
+            selected.set(Some(id.clone()));
+            selected.copied = Some("runtime-copy-id");
+            selected.begin_refresh(&before);
+            assert!(selected.id.is_none() && selected.copied.is_none() && !selected.reveal.get());
+            // 화면 밖에서 받은 목록은 복귀 위치를 소비하지 않는다.
+            selected.begin_refresh(&Catalog::default());
+            selected.restore(&mut filter, &after, "");
+            assert_eq!(filter.page, page + 1);
+            assert!(selected.opened(&id) && selected.reveal.get());
+        }
+    }
+
+    #[test]
+    fn refresh_rejects_replacements_and_moves_between_groups_or_kinds() {
+        let before = mixed();
+        let mut after = mixed();
+        let site = after.compose.get_mut("site").unwrap();
+        site[0].id = container(42).id;
+        let moved = site.remove(1);
+        after.local.push(site.remove(1));
+        after.compose.insert("site-dev".into(), vec![moved]);
+        after.services[1].id.push_str("abcdefghijklm");
+        for id in [
+            container(1).id,
+            container(2).id,
+            container(3).id,
+            "123456789abd".into(),
+        ] {
+            let mut selected = Selection::default();
+            selected.set(Some(id));
+            selected.begin_refresh(&before);
+            selected.restore(&mut Filter::default(), &after, "");
+            assert!(selected.id.is_none() && !selected.reveal.get());
+        }
+    }
+
+    #[test]
+    fn log_return_and_explicit_close_override_a_pending_refresh() {
+        let catalog = mixed();
+        let mut filter = Filter::default();
+        let mut selected = Selection::default();
+        selected.step(&mut filter, &catalog, "", false);
+        selected.begin_refresh(&catalog);
+        let log = LogOrigin {
+            project: None,
+            id: container(16).id,
+            page: 1,
+        };
+        selected.restore_log(&mut filter, &catalog, "", log);
+        assert_eq!(filter.page, 1);
+        assert!(selected.opened(&container(16).id));
+        selected.begin_refresh(&catalog);
+        selected.close();
+        selected.restore(&mut filter, &catalog, "");
+        assert!(selected.id.is_none() && !selected.reveal.get());
+        assert_eq!(filter.page, 1);
+    }
+
+    #[test]
+    fn refresh_keeps_an_unselected_page_and_clamps_it_when_a_search_result_disappears() {
+        let mut catalog = mixed();
+        let mut filter = Filter {
+            page: 1,
+            ..Default::default()
+        };
+        let mut selected = Selection::default();
+        selected.begin_refresh(&catalog);
+        selected.restore(&mut filter, &catalog, "worker");
+        assert_eq!(filter.page, 1);
+        assert!(selected.id.is_none());
+        selected.step(&mut filter, &catalog, "worker", false);
+        assert!(selected.opened(&container(16).id));
+        selected.begin_refresh(&catalog);
+        catalog.local[0].name = "archiver".into();
+        selected.restore(&mut filter, &catalog, "worker");
+        assert_eq!(filter.page, 0);
+        assert!(selected.id.is_none() && !selected.reveal.get());
+        filter.page = 1;
+        selected.restore(&mut filter, &Catalog::default(), "");
+        assert_eq!(filter.page, 0);
+    }
 }
