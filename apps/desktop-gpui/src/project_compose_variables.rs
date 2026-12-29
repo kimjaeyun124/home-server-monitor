@@ -514,6 +514,83 @@ mod tests {
     }
 
     #[test]
+    fn trailing_yaml_comments_cannot_create_or_promote_missing_names() {
+        let yaml = "services:\r\n  app:\r\n    image: web:${TAG:-latest} # ${IGNORED:?demo}\r\n    restart: always\t# ${TAG:?example}\r\n    # ${OFF}\r\n    command: ${RUN} # ${RUN} ${TAG}\r\n";
+        let mut inspector = Inspector::open(yaml);
+        let fields = inspector
+            .rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.first, r.count, r.expression))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            fields,
+            [
+                ("RUN", 6, 1, Expression::Direct),
+                ("TAG", 3, 1, Expression::Default)
+            ]
+        );
+        inspector.select_filter(true);
+        let page = inspector.page_for(["RUN"].into_iter());
+        assert_eq!(
+            (page.missing, page.pages, page.rows),
+            (1, 1, vec![(1, None)])
+        );
+    }
+
+    #[test]
+    fn preserves_literal_hashes_and_quoted_values_before_the_comment() {
+        let yaml = r###"labels:
+  doc: https://example.invalid/guide#${ANCHOR} # ${OFF1}
+  text: "say \"hi\" # ${MESSAGE}" # ${OFF2}
+  title: 'it''s # ${LABEL}' # ${OFF3}
+  list: ["# ${IN_LIST}", "${MORE}"] # ${OFF4}
+  plain: don't # ${OFF5}
+  hash: abc#def-${TAG}
+  nested: "${VALUE:-#${BACKUP}}" # ${OFF6}
+  text2: "한글 # ${NAME} $${ESCAPED}" # ${OFF7}"###;
+        let names = candidates(yaml)
+            .into_iter()
+            .map(|r| r.name)
+            .collect::<BTreeSet<_>>();
+        let expected = [
+            "ANCHOR", "MESSAGE", "LABEL", "IN_LIST", "MORE", "TAG", "VALUE", "BACKUP", "NAME",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<BTreeSet<_>>();
+        assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn block_scalars_and_wrapped_quotes_keep_their_contents_and_end_at_the_right_line() {
+        let yaml = r###"command: |- # ${OFF1}
+  echo "here # ${IN_COMMAND}"
+  # ${IN_LITERAL}
+note: >-
+  words # ${IN_FOLDED}
+
+  more ${AGAIN}
+wrapped: "start
+  # ${WRAPPED}
+  end" # ${OFF2}
+image: example:${TAG} # ${OFF3}"###;
+        let rows = candidates(yaml);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.name.as_str(), r.first))
+                .collect::<Vec<_>>(),
+            [
+                ("IN_COMMAND", 2),
+                ("IN_LITERAL", 3),
+                ("IN_FOLDED", 5),
+                ("AGAIN", 7),
+                ("WRAPPED", 9),
+                ("TAG", 11)
+            ]
+        );
+    }
+
+    #[test]
     fn ignores_comments_doubled_dollars_bare_text_and_malformed_names() {
         let yaml = "# ${IGNORE}\n  # ${KEY:-défaut}\n$${SKIP} $UNBRACED ${A/unsupported} ${A:} ${3BAD} ${한글}\n${UNCLOSED\n$$${_YES1} ${case} ${CASE}";
         let rows = candidates(yaml);
