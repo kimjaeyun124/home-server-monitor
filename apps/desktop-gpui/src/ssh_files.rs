@@ -331,6 +331,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn source_label_uses_only_enough_parent_names_across_the_whole_queue() {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let template = LocalFile::prepare(manifest).unwrap();
+        let file = |path: &str| {
+            let mut item = template.clone();
+            item.path = PathBuf::from(path);
+            item.name = item.path.file_name().unwrap().to_str().unwrap().into();
+            item
+        };
+        let first = file("/Users/test/업무/자료/보고서.txt");
+        let mut queue = vec![first.clone(); 31];
+        queue.push(file("/Users/test/개인/자료/다른파일.txt"));
+        assert_eq!(
+            first.source_folder_label(queue.iter()).as_deref(),
+            Some("자료")
+        );
+        queue.push(file("/Users/test/개인/자료/보고서.txt"));
+        assert_eq!(
+            first.source_folder_label(queue.iter()).as_deref(),
+            Some("업무/자료")
+        );
+        let private = queue.last().unwrap();
+        assert_eq!(
+            private.source_folder_label(queue.iter()).as_deref(),
+            Some("개인/자료")
+        );
+        assert_eq!(
+            serde_json::to_value(private).unwrap(),
+            serde_json::json!({"name": "보고서.txt","size": template.size})
+        );
+        queue.push(file("/tmp/업무/자료/보고서.txt"));
+        assert_eq!(
+            first.source_folder_label(queue.iter()).as_deref(),
+            Some("test/업무/자료")
+        );
+        assert_eq!(
+            queue
+                .last()
+                .unwrap()
+                .source_folder_label(queue.iter())
+                .as_deref(),
+            Some("tmp/업무/자료")
+        );
+        assert_eq!(
+            file("/자료/보고서.txt")
+                .source_folder_label(queue.iter())
+                .as_deref(),
+            Some("자료")
+        );
+        assert_eq!(
+            file("/private/x\nx/자료/보고서.txt")
+                .source_folder_label(queue.iter())
+                .as_deref(),
+            Some("자료")
+        );
+        assert!(
+            file("/private/x\nx/보고서.txt")
+                .source_folder_label(queue.iter())
+                .is_none()
+        );
+        assert!(
+            file("/보고서.txt")
+                .source_folder_label(queue.iter())
+                .is_none()
+        );
+    }
+
+    #[test]
     fn queue_source_and_identity_stay_local() {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         let original = LocalFile::prepare(manifest.clone()).unwrap();
