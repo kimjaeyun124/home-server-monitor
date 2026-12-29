@@ -70,13 +70,69 @@ fn reference(body: &str) -> Option<(&str, Expression)> {
     Some((name, expression))
 }
 
+// 표시용 탐색에서만 주석을 제외한다. 인용문이나 블록 안의 #은 값일 수 있다.
+#[derive(Default)]
+struct CommentContext {
+    quote: Option<u8>,
+    block_indent: Option<usize>,
+}
+
+impl CommentContext {
+    fn content<'a>(&mut self, source: &'a str) -> &'a str {
+        let trimmed = source.trim_start();
+        let indent = source.len() - trimmed.len();
+        if trimmed.is_empty() || self.block_indent.is_some_and(|base| indent > base) {
+            return source;
+        }
+        self.block_indent = None;
+
+        let mut content = source;
+        let mut bytes = source.bytes().enumerate().peekable();
+        while let Some((i, byte)) = bytes.next() {
+            let prev = if i == 0 {
+                b' '
+            } else {
+                source.as_bytes()[i - 1]
+            };
+            match (self.quote, byte) {
+                (Some(b'"'), b'\\') => {
+                    bytes.next();
+                }
+                (Some(b'\''), b'\'') if bytes.next_if(|(_, b)| *b == b'\'').is_some() => {}
+                (Some(q), b) if q == b => self.quote = None,
+                (None, b'\'' | b'"')
+                    if matches!(prev, b' ' | b'\t' | b'[' | b'{' | b',' | b':' | b'=') =>
+                {
+                    self.quote = Some(byte);
+                }
+                (None, b'#') if i == indent || matches!(prev, b' ' | b'\t') => {
+                    content = &source[..i];
+                    break;
+                }
+                _ => {}
+            }
+        }
+
+        // |-, >+2 같은 블록 머리 뒤의 들여쓴 줄은 그대로 탐색한다.
+        if self.quote.is_none()
+            && let Some(marker) = content.split_ascii_whitespace().next_back()
+            && let Some(flags) = marker.strip_prefix(['|', '>'])
+            && flags
+                .bytes()
+                .all(|b| matches!(b, b'+' | b'-' | b'1'..=b'9'))
+        {
+            self.block_indent = Some(indent);
+        }
+        content
+    }
+}
+
 fn candidates(yaml: &str) -> Vec<Candidate> {
     let mut names = BTreeMap::<&str, Candidate>::new();
     let mut stack = Vec::new();
+    let mut comments = CommentContext::default();
     for (line, source) in yaml.lines().enumerate() {
-        if source.trim_start().starts_with('#') {
-            continue;
-        }
+        let source = comments.content(source);
         // 한 줄 단위로 짝이 맞는 중괄호만 처리한다. 깊은 중첩에도 재귀 호출을 하지 않는다.
         stack.clear();
         let mut bytes = source.bytes().enumerate().peekable();
