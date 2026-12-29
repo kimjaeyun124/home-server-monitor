@@ -51,6 +51,8 @@ impl Cursor {
 
     pub fn back_to(&mut self, name: Option<String>) {
         self.current = Some(Entry::Group(name));
+        // 그룹을 보는 동안 정렬이나 사용량이 바뀌면 저장한 위치에 다른 행이 올 수 있다.
+        self.reveal.set(true);
     }
 
     pub fn reveal(&self) -> bool {
