@@ -1023,6 +1023,54 @@ mod tests {
     }
 
     #[test]
+    fn enter_keeps_the_only_result_bound_to_the_full_id_seen_at_input() {
+        let mut filter = Filter::default();
+        let original = [row_with_id(1, "web", Some("shop"), "running")];
+        let replacement = [row_with_id(2, "web", Some("shop"), "running")];
+        let id = replacement[0].identifier();
+        let both = [original[0].clone(), replacement[0].clone()];
+
+        assert!(filter.change_search("web", Scope::All, &original));
+        assert!(filter.enter_target(&original, None).is_some());
+        assert!(filter.enter_target(&both, None).is_none());
+        assert!(!filter.change_search(" WEB ", Scope::All, &replacement));
+        assert!(filter.enter_target(&replacement, None).is_none());
+        assert!(filter.enter_target(&replacement, Some(id)).is_some());
+
+        assert!(filter.change_search("web", Scope::Running, &replacement));
+        assert!(filter.enter_target(&replacement, None).is_some());
+        filter.folds().insert(Group::of(&replacement[0]));
+        assert!(filter.enter_target(&replacement, None).is_none());
+        assert!(filter.enter_target(&replacement, Some(id)).is_none());
+        assert!(filter.change("", Scope::All));
+        assert!(filter.enter_target(&replacement, None).is_none());
+    }
+
+    #[test]
+    fn refresh_cannot_auto_select_a_log_that_was_not_the_only_match() {
+        let items = [
+            row_with_id(1, "web", Some("shop"), "running"),
+            row_with_id(2, "web2", Some("shop"), "running"),
+        ];
+        for before in [&items[..0], &items[..]] {
+            let mut filter = Filter::default();
+            filter.change_search("web", Scope::All, before);
+            let current = &items[1..];
+            assert!(filter.enter_target(current, None).is_none());
+            let chosen = filter.step(current, None, false).unwrap();
+            assert_eq!(
+                filter
+                    .enter_target(current, Some(chosen.identifier()))
+                    .unwrap()
+                    .identifier(),
+                items[1].identifier()
+            );
+            filter.change_search("web2", Scope::All, current);
+            assert!(filter.enter_target(current, None).is_some());
+        }
+    }
+
+    #[test]
     fn explicit_choice_does_not_fall_back_to_a_sole_replacement_or_a_hidden_match() {
         let mut filter = Filter::default();
         filter.change("web", Scope::Running);
