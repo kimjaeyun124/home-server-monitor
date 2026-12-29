@@ -305,7 +305,7 @@ fn local_port(spec: &Spec) -> String {
     }
 }
 
-pub(super) fn ports(spec: &Spec, overlap: Option<&'static str>) -> Div {
+pub(super) fn ports(spec: &Spec) -> Div {
     // Compose의 실제 컨테이너 포트는 서비스마다 다르므로 기본 입력값으로 추정하지 않는다.
     let detail = if spec.kind.compose() {
         "Compose".to_owned()
@@ -319,15 +319,6 @@ pub(super) fn ports(spec: &Spec, overlap: Option<&'static str>) -> Div {
         .items_end()
         .child(bold(local_port(spec), 12.))
         .child(label(detail, 11., MUTED))
-        .when_some(overlap, |c, title| {
-            c.child(
-                label(title, 11., 0xa5480c)
-                    .bg(rgb(0xfff6ec))
-                    .px(px(6.))
-                    .rounded(px(4.))
-                    .font_weight(FontWeight::MEDIUM),
-            )
-        })
 }
 
 pub(super) fn tooltip(name: &str, spec: &Spec) -> String {

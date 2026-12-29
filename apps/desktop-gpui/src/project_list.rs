@@ -735,7 +735,17 @@ impl Dashboard {
                                         })
                                         .child(
                                             detail_filters::status(project.runtime).flex_shrink_0(),
-                                        ),
+                                        )
+                                        .when_some(overlaps.label(project), |r, title| {
+                                            r.child(
+                                                label(title, 11., 0xa5480c)
+                                                    .bg(rgb(0xfff6ec))
+                                                    .px(px(6.))
+                                                    .rounded(px(4.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .flex_shrink_0(),
+                                            )
+                                        }),
                                 )
                                 .child(if let Some(spec) = route {
                                     routes::destination(spec, now)
@@ -752,11 +762,7 @@ impl Dashboard {
                                         .child(label(source(), 12., color).min_w_0().truncate())
                                 }),
                         )
-                        .child(
-                            route
-                                .map_or_else(recent, |s| routes::ports(s, overlaps.label(project)))
-                                .flex_shrink_0(),
-                        )
+                        .child(route.map_or_else(recent, routes::ports).flex_shrink_0())
                         .child(icon("m9 5 7 7-7 7", MUTED, 15.))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.projects.cursor = Cursor::default();
