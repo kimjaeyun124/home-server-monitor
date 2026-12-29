@@ -31,6 +31,51 @@ pub(super) fn size_label(size: u64) -> String {
     size.to_string()
 }
 
+struct UploadSummary {
+    waiting: usize,
+    waiting_bytes: u64,
+    current: Option<UploadProgress>,
+}
+
+struct UploadProgress {
+    number: usize,
+    total: usize,
+    bytes: u64,
+    size: u64,
+    percent: u8,
+}
+
+fn upload_summary(
+    mut sizes: impl ExactSizeIterator<Item = u64>,
+    done: usize,
+    progress: Option<u64>,
+) -> UploadSummary {
+    // 서버가 성공을 응답해야 첫 파일이 큐에서 빠진다. 실패 후에는 이 파일도 다시 대기한다.
+    let total = done.saturating_add(sizes.len());
+    let current = progress.and_then(|bytes| {
+        let size = sizes.next()?;
+        let bytes = bytes.min(size);
+        // 큰 파일의 마지막 바이트 직전에도 반올림으로 100%가 되지 않도록 한다.
+        let percent = if bytes == size {
+            100
+        } else {
+            (u128::from(bytes) * 100 / u128::from(size)) as u8
+        };
+        Some(UploadProgress {
+            number: done.saturating_add(1),
+            total,
+            bytes,
+            size,
+            percent,
+        })
+    });
+    UploadSummary {
+        waiting: sizes.len(),
+        waiting_bytes: sizes.fold(0, u64::saturating_add),
+        current,
+    }
+}
+
 // 중복은 이름끼리 모으고, 나머지 행과 실제 전송 큐는 선택한 순서를 보존한다.
 fn upload_order<'a>(
     names: impl ExactSizeIterator<Item = &'a str>,
@@ -598,15 +643,18 @@ impl Dashboard {
         let (pages, start) = self.file_pages(nav, files.len(), cx);
         let (order, issues) =
             upload_order(files.iter().map(|f| f.name.as_str()), &conflicts, start);
-        let total = files
-            .iter()
-            .fold(0u64, |sum, item| sum.saturating_add(item.size));
+        let summary = upload_summary(
+            files.iter().map(|file| file.size),
+            done,
+            f.busy.map(|_| f.progress.load(Ordering::Relaxed)),
+        );
         let mut view = col().gap(px(8.)).child(
             row()
                 .gap(px(8.))
-                .child(bold(format!("업로드 대기 {}개", files.len()), 13.))
-                .child(label(size_label(total), 12., MUTED))
-                .when(done > 0, |r| {
+                .flex_wrap()
+                .child(bold(format!("업로드 대기 {}개", summary.waiting), 13.))
+                .child(label(size_label(summary.waiting_bytes), 12., MUTED))
+                .when(summary.current.is_some() || done > 0, |r| {
                     r.child(label(format!("완료 {done}개"), 12., GREEN))
                 })
                 .child(div().flex_1())
@@ -634,28 +682,54 @@ impl Dashboard {
                 ORANGE,
             ));
         }
-        if !idle && let Some(file) = files.front() {
-            let bytes = f.progress.load(Ordering::Relaxed);
-            let fraction = (bytes as f32 / file.size.max(1) as f32).min(1.);
-            view = view
-                .child(label(
-                    format!(
-                        "{}   ·   {} / {}",
-                        file.name,
-                        size_label(bytes),
-                        size_label(file.size)
-                    ),
-                    12.,
-                    CPU,
-                ))
+        if let (Some(current), Some(file)) = (&summary.current, files.front()) {
+            let stage = if current.bytes == current.size {
+                "서버 확인 중"
+            } else {
+                "전송 중"
+            };
+            let name = file.name.clone();
+            let position = format!("{stage} {} / {}", current.number, current.total);
+            let amount = format!(
+                "{} / {}",
+                size_label(current.bytes),
+                size_label(current.size)
+            );
+            let bar = div()
+                .flex_1()
+                .min_w_0()
+                .rounded_full()
+                .bg(rgb(LINE))
+                .h(px(5.))
                 .child(
-                    div().rounded_full().bg(rgb(LINE)).h(px(5.)).child(
-                        div()
-                            .rounded_full()
-                            .bg(rgb(CPU))
-                            .h_full()
-                            .w(relative(fraction)),
-                    ),
+                    div()
+                        .rounded_full()
+                        .bg(rgb(CPU))
+                        .h_full()
+                        .w(relative(f32::from(current.percent) / 100.)),
+                );
+            view = view
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(label(position, 12., CPU).flex_shrink_0())
+                        .child(
+                            label(name.clone(), 12., INK)
+                                .id("upload-current-name")
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| ToolLabel(name.clone().into())).into()
+                                }),
+                        ),
+                )
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(bar)
+                        .child(label(format!("{}%", current.percent), 12., CPU).flex_shrink_0())
+                        .child(label(amount, 12., MUTED).flex_shrink_0()),
                 );
         }
         view.when(files.len() > PAGE, |v| v.child(pages))
@@ -678,6 +752,9 @@ impl Dashboard {
                     .border_t_1()
                     .border_color(rgb(LINE))
                     .child(icon(FILE, if conflict { ORANGE } else { MUTED }, 16.))
+                    .when(i == 0 && summary.current.is_some(), |r| {
+                        r.child(label("현재", 12., CPU).flex_shrink_0())
+                    })
                     .child(
                         col()
                             .id(("upload-origin", i))
