@@ -15,10 +15,18 @@ enum Scope {
     Attention,
     Auto,
     Routes,
+    Overlaps,
     Certificates,
 }
 
 impl Scope {
+    fn primary(self) -> Self {
+        match self {
+            Self::Overlaps => Self::Routes,
+            _ => self,
+        }
+    }
+
     fn accepts(self, p: &Project, now: OffsetDateTime) -> bool {
         match self {
             Self::All => true,
@@ -32,7 +40,8 @@ impl Scope {
                     || project_history::failure_before_latest_action(p).is_some()
             }
             Self::Auto => p.config.as_ref().is_some_and(|s| s.auto),
-            Self::Routes => p
+            // 다른 프로젝트와의 겹침 여부는 전체 목록이 있는 Filter에서 확인한다.
+            Self::Routes | Self::Overlaps => p
                 .config
                 .as_ref()
                 .is_some_and(|s| s.port > 0 || !s.domain.is_empty()),
@@ -54,11 +63,28 @@ pub(super) struct Filter {
 
 impl Filter {
     fn rows<'a>(&self, all: &'a [Project], text: &str, now: OffsetDateTime) -> Vec<&'a Project> {
+        self.selection(all, text, now).0
+    }
+
+    fn selection<'a>(
+        &self,
+        all: &'a [Project],
+        text: &str,
+        now: OffsetDateTime,
+    ) -> (Vec<&'a Project>, routes::Overlaps) {
+        let overlaps = if self.scope.primary() == Scope::Routes {
+            routes::Overlaps::collect(all)
+        } else {
+            routes::Overlaps::default()
+        };
         let query = text.trim().to_lowercase();
         let mut rows: Vec<_> = all
             .iter()
             .filter(|p| {
-                if !self.scope.accepts(p, now) || !self.details.matches(p) {
+                if !self.scope.accepts(p, now)
+                    || !self.details.matches(p)
+                    || (self.scope == Scope::Overlaps && overlaps.label(p).is_none())
+                {
                     return false;
                 }
                 if query.is_empty() {
@@ -93,7 +119,7 @@ impl Filter {
             };
             by_time.then_with(|| a.name.cmp(&b.name))
         });
-        rows
+        (rows, overlaps)
     }
 }
 
@@ -418,7 +444,8 @@ impl Dashboard {
         let query = &p.search.read(cx).text;
         // 30일과 만료 경계에 걸쳐도 개수와 행은 같은 시각 기준으로 표시한다.
         let now = OffsetDateTime::now_utc();
-        let rows = p.filter.rows(all, query, now);
+        let (rows, overlaps) = p.filter.selection(all, query, now);
+        let primary = p.filter.scope.primary();
         let searching = p.search.read(cx).focus.is_focused(w);
         let cursor = p.cursor.position(&rows);
         let reveal = p.cursor.reveal.take();
@@ -440,7 +467,7 @@ impl Dashboard {
         {
             let n = all.iter().filter(|item| scope.accepts(item, now)).count();
             controls = controls.child(
-                button(("project-filter", i), title, p.filter.scope == scope)
+                button(("project-filter", i), title, primary == scope)
                     .child(label(
                         n.to_string(),
                         12.,
@@ -546,18 +573,61 @@ impl Dashboard {
             .when(details.expanded || details.active(), |list| {
                 list.child(details.view(all, cx))
             });
-        if p.filter.scope == Scope::Routes {
-            list = list.child(label(
-                "프로젝트 설정 기준  ·  서버 로컬 포트는 port:8080, 도메인은 domain:app.example.com으로 검색하세요.",
-                12., MUTED,
-            ));
+        if primary == Scope::Routes {
+            let selected = p.filter.scope == Scope::Overlaps;
+            list = list.child(
+                row()
+                    .gap(px(9.))
+                    .flex_wrap()
+                    .child(
+                        button("project-route-overlaps", "겹침만", selected)
+                            .h(px(27.))
+                            .px(px(8.))
+                            .flex_shrink_0()
+                            .child(label(
+                                overlaps.len().to_string(),
+                                12.,
+                                if overlaps.is_empty() { MUTED } else { ORANGE },
+                            ))
+                            .tooltip(|_, cx| {
+                                cx.new(|_| {
+                                    ToolLabel(
+                                        "도메인이나 서버 로컬 포트가 겹치는 프로젝트 수\n검색과 상세 조건 적용 전의 전체 설정 기준"
+                                            .into(),
+                                    )
+                                })
+                                .into()
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.projects.filter.scope = if selected {
+                                    Scope::Routes
+                                } else {
+                                    Scope::Overlaps
+                                };
+                                this.projects.search_changed(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        label(
+                            "전체 설정 기준  ·  서버 로컬 포트 검색 port:8080  ·  도메인 검색 domain:app.example.com",
+                            12.,
+                            MUTED,
+                        )
+                        .min_w_0(),
+                    ),
+            );
         } else if p.filter.scope == Scope::Certificates {
             list = list.child(label("마지막 조회 기준  ·  30일 이내 만료되거나 이미 만료된 인증서와 만료일을 확인하지 못한 항목입니다.", 12., MUTED));
         }
         if rows.is_empty() {
             return list.child(
                 label(
-                    if details.active() {
+                    if p.filter.scope == Scope::Overlaps && overlaps.is_empty() {
+                        "다른 프로젝트와 도메인이나 서버 로컬 포트가 겹치는 설정이 없습니다."
+                    } else if p.filter.scope == Scope::Overlaps {
+                        "조건에 맞는 프로젝트가 없습니다. 검색어나 상세 조건을 변경하거나 ‘겹침만’을 해제하세요."
+                    } else if details.active() {
                         "선택한 조건에 맞는 프로젝트가 없습니다. 배포 방식이나 실행 상태를 해제해 보세요."
                     } else if query.trim().is_empty() && p.filter.scope == Scope::Attention {
                         "현재 확인이 필요한 프로젝트가 없습니다."
@@ -580,7 +650,7 @@ impl Dashboard {
             let route = project
                 .config
                 .as_ref()
-                .filter(|_| matches!(p.filter.scope, Scope::Routes | Scope::Certificates));
+                .filter(|_| matches!(primary, Scope::Routes | Scope::Certificates));
             let mut full_name = route.map_or_else(|| name.clone(), |s| routes::tooltip(&name, s));
             if project.runtime == Some(Runtime::Partial) {
                 full_name.push_str("  ·  일부 실행 또는 상태 확인 필요");
@@ -682,7 +752,11 @@ impl Dashboard {
                                         .child(label(source(), 12., color).min_w_0().truncate())
                                 }),
                         )
-                        .child(route.map_or_else(recent, routes::ports).flex_shrink_0())
+                        .child(
+                            route
+                                .map_or_else(recent, |s| routes::ports(s, overlaps.label(project)))
+                                .flex_shrink_0(),
+                        )
                         .child(icon("m9 5 7 7-7 7", MUTED, 15.))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.projects.cursor = Cursor::default();

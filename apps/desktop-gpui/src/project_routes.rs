@@ -1,6 +1,68 @@
 //! SSH 배포 설정에 명시된 경로만 표시한다. 실행 상태와 외부 DNS의 도달 여부는 별개다.
 use super::*;
+use std::collections::{HashMap, HashSet};
 use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc2822};
+
+#[derive(Default)]
+pub(super) struct Overlaps {
+    domains: HashSet<String>,
+    ports: HashSet<u16>,
+    count: usize,
+}
+
+impl Overlaps {
+    pub(super) fn collect(all: &[Project]) -> Self {
+        // 배포 검토의 Binding::owners와 같은 기준으로, 검색에 가려진 설정도 비교한다.
+        let mut domains = HashMap::new();
+        let mut ports = HashMap::new();
+        let mut names = HashSet::new();
+        let mut overlaps = Self::default();
+        for project in all {
+            let Some(spec) = &project.config else {
+                continue;
+            };
+            let name = project.name.as_str();
+            if !spec.domain.is_empty() {
+                let domain = spec.domain.to_ascii_lowercase();
+                if let Some(other) = domains.insert(domain.clone(), name)
+                    && other != name
+                {
+                    overlaps.domains.insert(domain);
+                    names.extend([other, name]);
+                }
+            }
+            if spec.port != 0
+                && let Some(other) = ports.insert(spec.port, name)
+                && other != name
+            {
+                overlaps.ports.insert(spec.port);
+                names.extend([other, name]);
+            }
+        }
+        overlaps.count = names.len();
+        overlaps
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.count
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    pub(super) fn label(&self, project: &Project) -> Option<&'static str> {
+        let spec = project.config.as_ref()?;
+        let domain =
+            !self.domains.is_empty() && self.domains.contains(&spec.domain.to_ascii_lowercase());
+        match (domain, self.ports.contains(&spec.port)) {
+            (true, true) => Some("도메인·포트 겹침"),
+            (true, false) => Some("도메인 겹침"),
+            (false, true) => Some("포트 겹침"),
+            (false, false) => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Certificate {
@@ -243,7 +305,7 @@ fn local_port(spec: &Spec) -> String {
     }
 }
 
-pub(super) fn ports(spec: &Spec) -> Div {
+pub(super) fn ports(spec: &Spec, overlap: Option<&'static str>) -> Div {
     // Compose의 실제 컨테이너 포트는 서비스마다 다르므로 기본 입력값으로 추정하지 않는다.
     let detail = if spec.kind.compose() {
         "Compose".to_owned()
@@ -257,6 +319,15 @@ pub(super) fn ports(spec: &Spec) -> Div {
         .items_end()
         .child(bold(local_port(spec), 12.))
         .child(label(detail, 11., MUTED))
+        .when_some(overlap, |c, title| {
+            c.child(
+                label(title, 11., 0xa5480c)
+                    .bg(rgb(0xfff6ec))
+                    .px(px(6.))
+                    .rounded(px(4.))
+                    .font_weight(FontWeight::MEDIUM),
+            )
+        })
 }
 
 pub(super) fn tooltip(name: &str, spec: &Spec) -> String {
