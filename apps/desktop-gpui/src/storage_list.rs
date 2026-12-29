@@ -838,4 +838,48 @@ mod tests {
         assert_eq!(names[6], "notes");
         assert_eq!(names[59], "file-61");
     }
+
+    #[test]
+    fn upload_counts_only_subsequent_files_as_waiting_until_acknowledged() {
+        let sizes = [100, 40, 10];
+        let before = upload_summary(sizes.into_iter(), 0, None);
+        assert!(before.current.is_none());
+        assert_eq!((before.waiting, before.waiting_bytes), (3, 150));
+
+        let pending = upload_summary(sizes.into_iter(), 2, Some(100));
+        assert_eq!((pending.waiting, pending.waiting_bytes), (2, 50));
+        let active = pending.current.unwrap();
+        assert_eq!((active.number, active.total), (3, 5));
+        assert_eq!((active.bytes, active.size, active.percent), (100, 100, 100));
+        let failed = upload_summary(sizes.into_iter(), 2, None);
+        assert!(failed.current.is_none());
+        assert_eq!((failed.waiting, failed.waiting_bytes), (3, 150));
+        let next = upload_summary([40, 10].into_iter(), 3, Some(7));
+        assert_eq!((next.waiting, next.waiting_bytes), (1, 10));
+        let current = next.current.unwrap();
+        assert_eq!((current.number, current.total, current.percent), (4, 5, 17));
+    }
+
+    #[test]
+    fn upload_progress_is_bounded_and_never_rounds_a_partial_file_to_full() {
+        for (size, bytes, pct) in [
+            (0, 0, 100),
+            (3, 0, 0),
+            (3, 9, 100),
+            (u64::MAX, u64::MAX - 1, 99),
+            (u64::MAX, u64::MAX, 100),
+        ] {
+            let summary = upload_summary([size].into_iter(), 0, Some(bytes));
+            let active = summary.current.unwrap();
+            assert_eq!(active.bytes, size.min(bytes));
+            assert_eq!(active.percent, pct);
+            assert_eq!((summary.waiting, summary.waiting_bytes), (0, 0));
+        }
+        let empty = upload_summary([].into_iter(), 0, Some(0));
+        assert!(empty.current.is_none());
+        assert_eq!(
+            upload_summary([u64::MAX, 1].into_iter(), 0, None).waiting_bytes,
+            u64::MAX
+        );
+    }
 }
