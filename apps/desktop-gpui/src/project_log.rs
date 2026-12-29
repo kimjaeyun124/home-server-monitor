@@ -714,7 +714,9 @@ impl Viewer {
             )));
         let mut panel = card().p(px(15.)).gap(px(10.)).child(header);
         if self.lines.is_empty() {
-            return panel.child(label("이 작업에 표시할 로그가 없습니다.", 13., MUTED));
+            return panel.when(state.error.is_empty(), |panel| {
+                panel.child(label("이 작업에 표시할 로그가 없습니다.", 13., MUTED))
+            });
         }
         if self.context.is_none()
             && let Some(stage) = &self.stage
@@ -908,6 +910,7 @@ impl Dashboard {
         if let Some(v) = self.projects.log.take()
             && let Some(h) = v.history
         {
+            self.projects.error.clear();
             self.projects.scroll.set_offset(h.offset);
         }
         w.focus(&self.focus, cx);
