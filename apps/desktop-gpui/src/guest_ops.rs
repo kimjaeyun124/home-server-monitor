@@ -1,7 +1,7 @@
 //! 게스트에서만 실행할 수 있는 고정 작업. Docker가 지정한 전체 ID로만 제어한다.
 use super::{
-    Container, Destination, INVALID, LIST, Result, guest::GuestRoute, parse_list, run_query,
-    valid_id,
+    Container, Destination, INVALID, LIST, Result, guest::GuestRoute, parse_list, read_docker,
+    run_query, valid_id,
 };
 use std::collections::HashMap;
 
@@ -62,11 +62,11 @@ pub struct Docker {
 pub fn containers(route: GuestRoute) -> Result<Docker> {
     // 일부 환경은 stats 권한만 제한한다. 이 경우에도 목록과 로그 접근은 유지한다.
     let command = format!(
-        r#"{LIST} || exit 1
+        r#"{LIST} || exit $?
 printf '\036'
-timeout 5 docker stats --no-stream --no-trunc --format '{{{{.ID}}}}|{{{{.CPUPerc}}}}|{{{{.MemUsage}}}}' 2>/dev/null || :"#,
+docker_read 5 stats --no-stream --no-trunc --format '{{{{.ID}}}}|{{{{.CPUPerc}}}}|{{{{.MemUsage}}}}' 2>/dev/null || :"#,
     );
-    let data = run_query(&Destination::Guest(route), &command)?;
+    let data = read_docker(&Destination::Guest(route), &command)?;
     parse_docker(&data)
 }
 fn parse_docker(data: &[u8]) -> Result<Docker> {

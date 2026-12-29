@@ -1,13 +1,12 @@
 //! 기존 서비스는 Docker가 공개한 실행 정보만 조회한다. 환경 변수와 전체 라벨은 전송하지 않는다.
-use super::{Destination, INVALID, Result, guest::GuestRoute, run_query, valid_id};
+use super::{Destination, INVALID, Result, guest::GuestRoute, read_docker, valid_id};
 use std::collections::{BTreeMap, HashSet};
 
 // Swarm이 꺼져 있거나 이 노드가 작업자여도 로컬 컨테이너는 볼 수 있어야 한다.
-const INVENTORY: &str = r#"command -v docker >/dev/null 2>&1 || exit 78
-timeout 8 docker ps -a --no-trunc --format '[{{json .ID}},{{json .Names}},{{json .Image}},{{json .State}},{{json .CreatedAt}},{{json (.Label "com.docker.compose.project")}},{{json (.Label "com.docker.swarm.service.id")}},{{json (.Label "com.docker.swarm.service.name")}}]' || exit 1
+const INVENTORY: &str = r#"docker_read 8 ps -a --no-trunc --format '[{{json .ID}},{{json .Names}},{{json .Image}},{{json .State}},{{json .CreatedAt}},{{json (.Label "com.docker.compose.project")}},{{json (.Label "com.docker.swarm.service.id")}},{{json (.Label "com.docker.swarm.service.name")}}]' || exit $?
 printf '\036'
-case "$(timeout 4 docker info --format '{{.Swarm.LocalNodeState}}/{{.Swarm.ControlAvailable}}' 2>/dev/null)" in
-  active/true) printf 'manager\n'; timeout 7 docker service ls --format '[{{json .ID}},{{json .Name}},{{json .Image}},{{json .Replicas}}]' || printf '\036partial' ;;
+case "$(docker_read 4 info --format '{{.Swarm.LocalNodeState}}/{{.Swarm.ControlAvailable}}' 2>/dev/null)" in
+  active/true) printf 'manager\n'; docker_read 7 service ls --format '[{{json .ID}},{{json .Name}},{{json .Image}},{{json .Replicas}}]' || printf '\036partial' ;;
   inactive/*) printf 'inactive\n' ;;
   *) printf 'partial\n' ;;
 esac"#;
@@ -149,7 +148,7 @@ fn parse(data: &[u8]) -> Result<Catalog> {
 }
 
 pub fn list(route: GuestRoute) -> Result<Catalog> {
-    parse(&run_query(&Destination::Guest(route), INVENTORY)?)
+    parse(&read_docker(&Destination::Guest(route), INVENTORY)?)
 }
 
 fn task_command(id: &str) -> Result<String> {
@@ -157,10 +156,13 @@ fn task_command(id: &str) -> Result<String> {
         return Err(INVALID);
     }
     // service ls는 축약 ID를 반환한다. 이름으로 해석되거나 사라진 서비스는 제외한다.
-    Ok(r#"full=$(timeout 5 docker service inspect --format '{{.ID}}' SERVICE_ID) || exit 77
+    Ok(r#"full=$(docker_read 5 service inspect --format '{{.ID}}' SERVICE_ID) || {
+    case $? in 80) exit 80 ;; 81) exit 81 ;; *) exit 77 ;; esac
+}
 case "$full" in SERVICE_ID*) ;; *) exit 77 ;; esac
+case "$full" in *[!a-z0-9]*) exit 77 ;; esac
 test "${#full}" -eq 25 || exit 77
-exec timeout 10 docker service ps --no-trunc --format '[{{json .Name}},{{json .Image}},{{json .Node}},{{json .CurrentState}}]' "$full""#.replace("SERVICE_ID", id))
+docker_read 10 service ps --no-trunc --format '[{{json .Name}},{{json .Image}},{{json .Node}},{{json .CurrentState}}]' "$full""#.replace("SERVICE_ID", id))
 }
 
 fn parse_tasks(data: &[u8]) -> Result<Vec<Task>> {
@@ -181,7 +183,10 @@ fn parse_tasks(data: &[u8]) -> Result<Vec<Task>> {
 }
 
 pub fn tasks(route: GuestRoute, id: &str) -> Result<Vec<Task>> {
-    parse_tasks(&run_query(&Destination::Guest(route), &task_command(id)?)?)
+    parse_tasks(&read_docker(
+        &Destination::Guest(route),
+        &task_command(id)?,
+    )?)
 }
 
 #[cfg(test)]

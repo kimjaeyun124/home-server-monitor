@@ -212,10 +212,53 @@ pub fn inventory() -> Result<Vec<Container>> {
     inventory_on(&Destination::Ubuntu)
 }
 pub fn inventory_on(destination: &Destination) -> Result<Vec<Container>> {
-    parse_list(&run_query(destination, LIST)?)
+    parse_list(&read_docker(destination, LIST)?)
 }
 
-const LIST: &str = r#"command -v docker >/dev/null 2>&1 || exit 78; timeout 12 docker ps -a --no-trunc --format '{{.ID}}|{{.Names}}|{{.State}}|{{.Image}}|{{json (.Label "com.docker.compose.project")}}'"#;
+const LIST: &str = r#"docker_read 12 ps -a --no-trunc --format '{{.ID}}|{{.Names}}|{{.State}}|{{.Image}}|{{json (.Label "com.docker.compose.project")}}'"#;
+
+// VM에서만 고정 조회를 재시도한다. 명령별로 표준 출력을 보류해 실패한 시도의 일부가
+// 목록에 섞이지 않게 하고, 소켓 권한 판별에는 표준 오류만 사용한다.
+const VM_DOCKER_READ: &str = r#"
+docker_attempt() {
+    error=$(LC_ALL=C timeout "$@" 2>&1 >&3) && return 0
+    case "$error" in
+        *"permission denied while trying to connect "*"unix:///var/run/docker.sock"|\
+        *"permission denied while trying to connect "*"unix:///var/run/docker.sock:"*|\
+        *"dial unix /var/run/docker.sock: connect: permission denied"*) return 80 ;;
+        *"sudo:"*) if [ "$2" = sudo ]; then return 80; fi ;;
+        *"No such service"*|*"service "*" not found"*) return 77 ;;
+    esac
+    return 81
+} 3>&1
+docker_read() {
+    seconds=$1
+    shift
+    output=$(docker_attempt "$seconds" docker "$@") || {
+        code=$?
+        [ "$code" = 80 ] || return "$code"
+        case "$1 $2" in
+            "ps -a"|"stats --no-stream"|"info --format"|"service ls"|"service ps") ;;
+            "service inspect") [ "$#" = 5 ] && [ "$3" = --format ] && [ "$4" = '{{.ID}}' ] || return 80 ;;
+            *) return 80 ;;
+        esac
+        command -v sudo >/dev/null 2>&1 || return 80
+        output=$(docker_attempt "$seconds" sudo -n /usr/bin/docker --context default "$@") || return $?
+    }
+    if [ -n "$output" ]; then printf '%s\n' "$output"; fi
+}"#;
+
+fn read_docker(destination: &Destination, command: &str) -> Result<Vec<u8>> {
+    let reader = match destination {
+        Destination::Guest(route) if route.guest.kind == "qemu" && route.vm.is_some() => {
+            VM_DOCKER_READ
+        }
+        _ => r#"docker_read() { seconds=$1; shift; timeout "$seconds" docker "$@"; }"#,
+    };
+    let script = format!("command -v docker >/dev/null 2>&1 || exit 78\n{reader}\n{command}");
+    run_query(destination, &script)
+}
+
 fn run_query(destination: &Destination, command: &str) -> Result<Vec<u8>> {
     query_args(
         destination.args(false, command)?,
@@ -259,6 +302,10 @@ fn query_args(args: Vec<String>, failure: &'static str) -> Result<Vec<u8>> {
         Some(77) => Err("컨테이너의 이름이나 상태가 바뀌었습니다. 다시 조회하세요."),
         Some(78) => Err("Docker 명령을 찾을 수 없습니다. 설치 여부와 실행 경로를 확인하세요."),
         Some(79) => Err("선택한 대상과 호스트 이름이 일치하지 않습니다."),
+        Some(80) => Err(
+            "VM의 Docker 조회 권한이 없습니다. 소켓 접근 권한과 비대화식 sudo 허용 여부를 확인하세요.",
+        ),
+        Some(81) => Err("VM의 Docker 조회에 실패했습니다. Docker 엔진의 실행 상태를 확인하세요."),
         Some(255) => Err(CONNECTION),
         _ => Err(failure),
     }
