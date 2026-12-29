@@ -312,6 +312,66 @@ mod tests {
     }
 
     #[test]
+    fn keeps_unrecognized_states_and_partial_matches_in_other() {
+        for status in [
+            "Remove",
+            "ReadySoon",
+            "Completed",
+            "Unknown Starting",
+            " \t ",
+        ] {
+            assert!(Kind::Other.matches(&task(status)), "{status:?}");
+        }
+    }
+
+    #[test]
+    fn counts_and_pages_preparing_tasks_before_switching_to_finished() {
+        let states = [
+            "  nEw 2 seconds ago",
+            "Running",
+            "Pending",
+            "COMPLETE 1 hour ago",
+            "Assigned",
+            "Orphaned",
+            "Accepted",
+            "Rejected",
+            "Ready",
+            "Shutdown\t2 hours ago",
+            "Preparing",
+            "Starting",
+        ];
+        let tasks = states.map(task);
+        let count = |kind: Kind| tasks.iter().filter(|item| kind.matches(item)).count();
+        assert_eq!(count(Kind::All), states.len());
+        assert_eq!(count(Kind::Preparing), 7);
+        assert_eq!(count(Kind::Running), 1);
+        assert_eq!(count(Kind::Failed), 1);
+        assert_eq!(count(Kind::Finished), 2);
+        assert_eq!(count(Kind::Other), 1);
+
+        let rows = |history: &History| {
+            history
+                .rows(&tasks)
+                .map(|(index, item)| {
+                    assert_eq!(item.status, states[index]);
+                    index
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut history = History::default();
+        history.select(Kind::Preparing, 0);
+        assert_eq!(rows(&history), [0, 2, 4, 6, 8]);
+        history.expanded = Some(8);
+        history.select(Kind::Preparing, 1);
+        assert!(history.expanded.is_none());
+        assert_eq!(rows(&history), [10, 11]);
+        history.expanded = Some(11);
+        history.select(Kind::Finished, 0);
+        assert!(history.expanded.is_none());
+        assert_eq!(rows(&history), [3, 9]);
+    }
+
+    #[test]
     fn navigates_after_filtering_without_reordering_or_losing_the_original_index() {
         let tasks = (0..20)
             .map(|i| {
