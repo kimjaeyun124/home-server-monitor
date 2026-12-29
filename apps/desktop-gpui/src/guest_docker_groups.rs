@@ -389,6 +389,46 @@ mod tests {
     }
 
     #[test]
+    fn headroom_ranks_projects_by_the_tightest_measured_member_after_filtering() {
+        let mut docker = snapshot();
+        for (idx, value) in [
+            (0, "990MiB / 1000MiB"),
+            (1, "2MiB / 3MiB"),
+            (2, "1MiB / --"),
+            (3, "2GiB / 1GiB"),
+            (4, "11MiB / 10MiB"),
+        ] {
+            docker
+                .usage
+                .get_mut(docker.items[idx].identifier())
+                .unwrap()
+                .1 = value.into();
+        }
+        let list = List {
+            order: Order::Headroom,
+            ..Default::default()
+        };
+        let rows = list.select(&docker, "");
+        let all = summarize(&rows, Order::Headroom);
+        assert_eq!(all[0].name, Some("shop-dev"));
+        assert_eq!(all[0].min_headroom, Some(-1_048_576.));
+        assert_eq!(all[1].name, Some("shop"));
+        assert_eq!(all[1].min_headroom, Some(1_048_576.));
+        assert_eq!((all[1].with_limit, all[1].running), (2, 3));
+        assert!(all[2..].iter().all(|group| group.min_headroom.is_none()));
+        let filtered = list.select(&docker, "api");
+        assert_eq!(
+            summarize(&filtered, Order::Headroom)[0].min_headroom,
+            Some(10_485_760.)
+        );
+        assert_eq!(headroom_text(-1536.), "초과 1.50 KiB");
+        assert_eq!(headroom_text(-0.125), "초과 <1 B");
+        assert_eq!(headroom_text(0.), "0 B");
+        assert_eq!(headroom_text(0.75), "<1 B");
+        assert_eq!(headroom_text(1536.), "1.50 KiB");
+    }
+
+    #[test]
     fn compares_the_highest_measured_member_instead_of_summing_shared_limits() {
         let mut d = snapshot();
         for (idx, value) in [

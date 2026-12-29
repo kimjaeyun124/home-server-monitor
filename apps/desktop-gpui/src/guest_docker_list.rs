@@ -252,6 +252,37 @@ mod tests {
     }
 
     #[test]
+    fn headroom_sorts_by_signed_bytes_and_keeps_unknowns_last() {
+        let mut docker = inventory();
+        for (id, value) in [
+            ("A", "1024KiB / 1MiB"),
+            ("b", "998MB / 1 GB"),
+            ("c", "2MiB / 1MB"),
+            ("d", "0B / 0B"),
+            ("e", "2GiB / 1GiB"),
+            ("f", "2GiB / 1GiB"),
+        ] {
+            docker
+                .usage
+                .insert(id.repeat(64), ("0%".into(), value.into()));
+        }
+        let mut list = List {
+            scope: Scope::All,
+            order: Order::Headroom,
+        };
+        let rows = list.select(&docker, "");
+        assert_eq!(rows[0].limit.unwrap().headroom, -1_097_152.);
+        assert_eq!(rows[1].limit.unwrap().headroom, 0.);
+        assert_eq!(rows[2].limit.unwrap().headroom, 2_000_000.);
+        assert!(rows[3..].iter().all(|row| row.limit.is_none()));
+        assert_eq!(ids(rows), "cAbefd");
+        list.scope = Scope::MemoryPressure;
+        assert_eq!(ids(list.select(&docker, "shop")), "cAb");
+        list.scope = Scope::Running;
+        assert_eq!(ids(list.select(&docker, "web")), "Ad");
+    }
+
+    #[test]
     fn pressure_uses_the_visible_ratio_and_requires_live_measurements() {
         let mut docker = inventory();
         let mut list = List {
