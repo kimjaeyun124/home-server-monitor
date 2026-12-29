@@ -613,6 +613,63 @@ items:
     }
 
     #[test]
+    fn flow_mapping_keys_do_not_change_value_priority_count_or_first_line() {
+        let yaml = r###"labels: {"app.${TAG:?unused}": "${VALUE:-x}", "app.$SHORT":"$VALUE"}
+environment: { $NAME: "$NAME", 'prefix, ''a'': ${OTHER}': "${TAG:-${FALLBACK}}" } # $OFF
+extra: [{ "$VALUE": "$VALUE" }, {"sub": {"$EXCLUDED": "$NAME"}}]"###;
+        let rows = candidates(yaml);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.name.as_str(), r.first, r.count, r.expression))
+                .collect::<Vec<_>>(),
+            [
+                ("VALUE", 1, 3, Expression::Direct),
+                ("NAME", 2, 2, Expression::Direct),
+                ("TAG", 2, 1, Expression::Default),
+                ("FALLBACK", 2, 1, Expression::Nested),
+            ]
+        );
+    }
+
+    #[test]
+    fn quoted_lists_and_commands_preserve_interpolation_that_looks_like_yaml_keys() {
+        let yaml = r###"labels: ["prefix.$PART=$VALUE", "json={\"$BODY\":\"$VALUE\"}"]
+command: echo {"$JSON": "$ARG"}
+script: |
+  {"$SCRIPT": "$LITERAL"}
+items:
+  - { "$OMIT": "https://example.invalid:$PORT/${PATHNAME:-home}", "$SKIP": "$KEEP: here" }
+  - ["$PRESERVE: $ALSO", { "한글.$EXCLUDE": "$LAST" }]"###;
+        let names = candidates(yaml)
+            .into_iter()
+            .map(|c| c.name)
+            .collect::<BTreeSet<_>>();
+        let expected = [
+            "PART", "VALUE", "BODY", "JSON", "ARG", "SCRIPT", "LITERAL", "PORT", "PATHNAME",
+            "KEEP", "PRESERVE", "ALSO", "LAST",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<BTreeSet<_>>();
+        assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn unfinished_flow_falls_back_without_leaking_key_offsets_to_the_next_line() {
+        for yaml in [
+            "x: { $KEY: $VALUE\ny: $NEXT",
+            "x: [{ $KEY: $VALUE ]\ny: $NEXT",
+            "x: [{ $KEY: $VALUE }\ny: $NEXT",
+        ] {
+            let rows = candidates(yaml);
+            assert_eq!(
+                rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+                ["KEY", "VALUE", "NEXT"]
+            );
+        }
+    }
+
+    #[test]
     fn list_items_urls_tags_and_colons_in_multiline_values_keep_references() {
         let yaml = r###"labels:
   - "com.${PART}=${VALUE}: text"
