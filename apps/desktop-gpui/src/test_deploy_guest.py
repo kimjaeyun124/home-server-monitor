@@ -148,7 +148,10 @@ class GuestDeploy(unittest.TestCase):
                 )
                 return ""
             if "{{.Id}}" in args:
-                return self.source_image_identity
+                if args[3] == self.source_image_tag:
+                    return self.source_image_identity
+                tags = dict(row.split() for row in (self.delete_image_tags or "").splitlines())
+                return tags.get(args[3], self.image)
             return json.dumps(dict(id=self.image, refs=["test@" + self.image]))
         elif args[1] in ("stop", "rm"):
             if args[1] == "rm":
@@ -971,6 +974,50 @@ class GuestDeploy(unittest.TestCase):
             self.delete_project(project)
         self.assertEqual(self.destructive_docker_calls(), [])
         self.assertTrue(self.base.exists())
+
+    def test_guest_delete_keeps_reassigned_tag_after_network_removal(self):
+        project = self.change("publish", spec=spec())
+        self.configure_delete_resources()
+        tag = "hsp-web-s0:" + self.current()["release"]
+        replacement = tag + " sha256:" + "f" * 64
+
+        def retag(args, *rest, **kw):
+            result = self.run_cmd(args, *rest, **kw)
+            if args[:3] == ["docker", "network", "rm"]:
+                self.delete_image_tags = self.delete_image_tags.replace(f"{tag} {self.image}", replacement)
+            return result
+
+        with patch.dict(self.g, run=retag), self.assertRaisesRegex(self.failure, "태그가 변경"):
+            self.delete_project(project, delete_images=True, delete_volumes=True)
+        self.assertIn(replacement, self.delete_image_tags)
+        self.assertTrue((self.base / "current.json").exists())
+        self.assertFalse(self.source_image_removed)
+        self.assertTrue(self.volume_names)
+        self.assertFalse(any(c[1:3] == ("image", "rm") for c in self.docker_calls))
+
+    def test_guest_delete_rechecks_each_tag_and_can_resume_after_an_inspect_failure(self):
+        project = self.change("publish", spec=spec())
+        self.configure_delete_resources()
+        release = self.current()["release"]
+        self.g["write"](self.base / release / "ids.json", {"app": self.image, "db": self.image})
+        first, second = [f"hsp-web-s{i}:{release}" for i in (0, 1)]
+        self.delete_image_tags += f"\n{second} {self.image}"
+
+        def fail_second_tag(args, *rest, **kw):
+            if args[:4] == ["docker", "image", "inspect", second]:
+                raise self.failure("확인 실패")
+            return self.run_cmd(args, *rest, **kw)
+
+        with patch.dict(self.g, run=fail_second_tag), self.assertRaisesRegex(self.failure, "확인 실패"):
+            self.delete_project(project)
+        self.assertNotIn(first, self.delete_image_tags)
+        self.assertIn(second, self.delete_image_tags)
+        self.assertTrue(self.base.is_dir())
+        refreshed = self.call(dict(op="list"))["projects"][0]
+        self.assertEqual(self.delete_project(refreshed)["projects"], [])
+        removed = [c[-1] for c in self.docker_calls if c[1:3] == ("image", "rm")]
+        self.assertEqual(removed, [first, second])
+        self.assertFalse(self.source_image_removed)
 
     def test_guest_delete_after_network_failure_preserves_state_for_explicit_retry(self):
         project = self.change("publish", spec=spec())
