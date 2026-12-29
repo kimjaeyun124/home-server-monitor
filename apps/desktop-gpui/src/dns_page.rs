@@ -63,6 +63,19 @@ impl State {
         self.client.as_ref().is_some_and(|c| c.writable)
     }
 
+    fn can_page(&self, zone: Option<&Zone>) -> bool {
+        if self.busy.is_some() || self.tunnels.zone.is_some() || self.zones.is_none() {
+            return false;
+        }
+        match (&self.zone, zone) {
+            (None, None) => true,
+            (Some(current), Some(target)) => {
+                self.records.is_some() && current.id == target.id && current.name == target.name
+            }
+            _ => false,
+        }
+    }
+
     pub fn can_edit(&self, zone: &Zone, old: Option<&Record>) -> bool {
         self.busy.is_none()
             && self.writable()
@@ -718,13 +731,19 @@ impl Dashboard {
                 }
                 let zone = zone.cloned();
                 pages = pages.child(button(id, title, false).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                    move |this, _, w, cx| {
+                        if !this.cloud.can_page(zone.as_ref()) {
+                            return;
+                        }
+                        // 일반 조회는 검색을 닫지만 같은 목록의 페이지 이동은 입력과 필터를 이어 쓴다.
+                        let search = this.cloud.search.take();
                         if let Some(zone) = &zone {
                             this.cloud.notice = None;
                             this.cloud_records(zone.clone(), number, cx);
                         } else {
                             this.cloud_zones(number, cx);
                         }
+                        this.cloud.search = search.map(|s| s.for_page(w, cx));
                     },
                 )));
             }

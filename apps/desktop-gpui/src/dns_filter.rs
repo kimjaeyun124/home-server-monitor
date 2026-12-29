@@ -73,6 +73,13 @@ impl Filter {
 }
 
 impl Search {
+    pub(super) fn for_page(mut self, w: &mut Window, cx: &mut Context<Dashboard>) -> Self {
+        self.selected = None;
+        self.reveal.set(false);
+        w.focus(&self.input.read(cx).focus.clone(), cx);
+        self
+    }
+
     fn rows<'a>(&self, state: &'a State, cx: &Context<Dashboard>) -> Vec<(usize, &'a str)> {
         if let Some(zone) = &state.zone {
             state
