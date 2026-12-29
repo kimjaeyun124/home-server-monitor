@@ -10,16 +10,18 @@ pub(super) enum Scope {
     Restarting,
     Other,
     MemoryPressure,
+    Unhealthy,
 }
 
 impl Scope {
-    pub const OPTIONS: [(Self, &'static str); 6] = [
+    pub const OPTIONS: [(Self, &'static str); 7] = [
         (Self::All, "전체"),
         (Self::Running, "실행 중"),
         (Self::Stopped, "정지"),
         (Self::Restarting, "재시작 중"),
         (Self::Other, "기타"),
         (Self::MemoryPressure, "메모리 85% 이상"),
+        (Self::Unhealthy, "상태 검사 실패"),
     ];
 
     fn of(c: &Container) -> Self {
@@ -157,11 +159,15 @@ impl List {
             .collect();
         let mut rows = Vec::new();
         let state = match self.scope {
-            Scope::MemoryPressure => Scope::Running,
+            Scope::MemoryPressure | Scope::Unhealthy => Scope::Running,
             scope => scope,
         };
         for item in &docker.items {
             if state != Scope::All && state != Scope::of(item) {
+                continue;
+            }
+            if self.scope == Scope::Unhealthy && item.health != Some(crate::ssh::Health::Unhealthy)
+            {
                 continue;
             }
             if !words.is_empty() {

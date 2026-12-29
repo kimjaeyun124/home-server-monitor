@@ -1,7 +1,7 @@
 //! 게스트별 Docker와 파일시스템 조회. 같은 세션에서만 비동기 결과를 반영한다.
 use super::*;
 use crate::ssh::{
-    Container, Destination, Target,
+    Container, Destination, Health, Target,
     ops::{self, Action, Docker, Volume},
 };
 use std::time::{Duration, Instant};
@@ -356,6 +356,12 @@ impl Dashboard {
         let t = &self.guest_tools;
         let total = t.docker.items.len();
         let running = t.docker.items.iter().filter(|c| c.running()).count();
+        let failed = t
+            .docker
+            .items
+            .iter()
+            .filter(|c| c.running() && c.health == Some(Health::Unhealthy))
+            .count();
         let filtering = matches!(t.view, View::Members(_))
             || t.list.scope != Scope::All
             || !t.search.read(cx).text.trim().is_empty();
@@ -417,6 +423,15 @@ impl Dashboard {
                             .enumerate()
                             .map(|(i, (scope, title))| {
                                 button(("inside-scope", i), title, t.list.scope == scope)
+                                    .when(
+                                        scope == Scope::Unhealthy && failed > 0 && !filtering,
+                                        |b| {
+                                            b.child(
+                                                bold(failed.to_string(), 12.)
+                                                    .text_color(rgb(ORANGE)),
+                                            )
+                                        },
+                                    )
                                     .when(narrow, |b| b.px(px(8.)))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let t = &mut this.guest_tools;
@@ -481,6 +496,20 @@ impl Dashboard {
                         )),
                 )
                 .child(label(format!("이미지    {image}"), 12., INK))
+                .when(c.running(), |r| {
+                    let (health, color) = match c.health {
+                        Some(Health::Healthy) => ("정상", GREEN),
+                        Some(Health::Starting) => {
+                            ("시작 중 · 아직 정상 여부가 정해지지 않았습니다.", MUTED)
+                        }
+                        Some(Health::Unhealthy) => (
+                            "실패 · 컨테이너는 실행 중입니다. 로그에서 원인을 확인하세요.",
+                            ORANGE,
+                        ),
+                        None => ("결과 없음", MUTED),
+                    };
+                    r.child(label(format!("Docker 상태 검사    {health}"), 12., color))
+                })
                 .when_some(c.project.clone(), |r, p| {
                     r.child(label(format!("Compose    {p}"), 12., MUTED))
                 });
@@ -665,6 +694,7 @@ impl Dashboard {
             let expanded = t.expanded.as_deref() == Some(id);
             let pointed = t.cursor.container(id);
             let color = match c.state.as_str() {
+                "running" if c.health == Some(Health::Unhealthy) => ORANGE,
                 "running" => GREEN,
                 "restarting" | "dead" => ORANGE,
                 _ => MUTED,
@@ -806,7 +836,19 @@ impl Dashboard {
                         .gap(px(5.))
                         .flex_shrink_0()
                         .child(dot(color))
-                        .child(label(c.label(), 12., color)),
+                        .child(
+                            col()
+                                .gap(px(2.))
+                                .child(label(c.label(), 12., color))
+                                .when_some(c.health, |v, health| {
+                                    let (text, tone) = match health {
+                                        Health::Healthy => ("검사 정상", MUTED),
+                                        Health::Starting => ("검사 중", MUTED),
+                                        Health::Unhealthy => ("검사 실패", ORANGE),
+                                    };
+                                    v.child(label(text, 11., tone))
+                                }),
+                        ),
                 )
                 .when(!narrow, |r| {
                     let display = match t.list.order {
