@@ -533,6 +533,34 @@ mod tests {
     }
 
     #[test]
+    fn switch_confirmation_expires_if_source_or_target_changes_before_acceptance() {
+        let session = Arc::new(());
+        let source = item(701).guest;
+        let items = [item(702)];
+        for change_target in [false, true] {
+            for field in ["kind", "node", "status"] {
+                let mut pending = review(&session);
+                let mut candidate = item(702);
+                let mut current = source.clone();
+                let changed = if change_target {
+                    &mut candidate.guest
+                } else {
+                    &mut current
+                };
+                match field {
+                    "kind" => changed.kind = "lxc".into(),
+                    "node" => changed.node = "other".into(),
+                    _ => changed.status = "stopped".into(),
+                }
+                pending.observe(Some((&current, &session)), &[candidate]);
+                assert!(pending.invalid, "target={change_target}, {field}");
+                pending.observe(Some((&source, &session)), &items);
+                assert!(pending.invalid);
+            }
+        }
+    }
+
+    #[test]
     fn new_session_or_interrupted_connection_needs_a_new_decision() {
         let session = Arc::new(());
         let other = Arc::new(());
