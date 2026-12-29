@@ -1,6 +1,17 @@
 //! 선택한 VM·LXC의 상태와 할당량은 SSH 접속 여부와 무관하게 표시한다.
 use super::*;
 
+pub(super) fn power_status(status: &str, previous: bool) -> (String, u32) {
+    match status {
+        "running" if previous => ("조회 시 실행".into(), MUTED),
+        "running" => ("실행 중".into(), GREEN),
+        "stopped" if previous => ("조회 시 정지".into(), MUTED),
+        "stopped" => ("정지".into(), MUTED),
+        other if previous => (format!("조회 시 {other}"), MUTED),
+        other => (other.into(), MUTED),
+    }
+}
+
 pub(super) fn quantity(bytes: u64) -> String {
     match bytes {
         0..1024 => format!("{bytes} B"),
@@ -326,15 +337,17 @@ impl Dashboard {
         cx: &Context<Self>,
     ) -> Div {
         let g = &item.guest;
+        let previous = m.pve.previous_inventory(m.paused);
+        let (state, color) = power_status(&g.status, previous);
         let running = g.status == "running";
-        let state = match g.status.as_str() {
-            "running" => "실행 중",
-            "stopped" => "정지",
-            other => other,
-        };
         let uptime = item.uptime.filter(|_| running).map_or("—".into(), |s| {
             format!("{}일 {}시간 {}분", s / 86400, s / 3600 % 24, s / 60 % 60)
         });
+        let uptime_title = if previous {
+            "조회 시 가동 시간"
+        } else {
+            "가동 시간"
+        };
         col()
             .gap(px(12.))
             .flex_shrink_0()
@@ -358,30 +371,46 @@ impl Dashboard {
                                 .truncate()
                                 .min_w_0(),
                             )
-                            .child(dot(if running { GREEN } else { MUTED }))
-                            .child(label(
-                                state.to_owned(),
-                                12.,
-                                if running { GREEN } else { MUTED },
-                            ))
-                            .child(button("guest-list", "서버 목록", false).ml_auto().on_click(
-                                cx.listener(|this, _, _, cx| this.navigate(Page::Hosts, cx)),
-                            )),
+                            .child(dot(color).flex_shrink_0())
+                            .child(
+                                label(state, 12., color)
+                                    .max_w(px(145.))
+                                    .truncate()
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                button("guest-list", "서버 목록", false)
+                                    .flex_shrink_0()
+                                    .ml_auto()
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.navigate(Page::Hosts, cx)
+                                        }),
+                                    ),
+                            ),
                     )
                     .child(
                         row()
                             .gap(px(12.))
-                            .child(label(
-                                format!(
-                                    "{} {}   ·   {}",
-                                    if g.kind == "lxc" { "LXC" } else { "VM" },
-                                    g.vmid,
-                                    g.node
-                                ),
-                                13.,
-                                MUTED,
-                            ))
-                            .child(label(format!("가동 시간   {uptime}"), 12., MUTED).ml_auto()),
+                            .child(
+                                label(
+                                    format!(
+                                        "{} {}   ·   {}",
+                                        if g.kind == "lxc" { "LXC" } else { "VM" },
+                                        g.vmid,
+                                        g.node
+                                    ),
+                                    13.,
+                                    MUTED,
+                                )
+                                .min_w_0()
+                                .truncate(),
+                            )
+                            .child(
+                                label(format!("{uptime_title}   {uptime}"), 12., MUTED)
+                                    .flex_shrink_0()
+                                    .ml_auto(),
+                            ),
                     ),
             )
             .child(resource_cards(item, narrow))

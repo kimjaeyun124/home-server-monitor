@@ -1087,6 +1087,9 @@ impl Dashboard {
             ));
         }
         if let Some(lock) = &item.lock {
+            if p.previous_inventory(m.paused) {
+                return body.child(label(format!("조회 시 잠금 · {lock}"), 12., MUTED));
+            }
             return body.child(label(format!("작업 중 · {lock}"), 12., ORANGE));
         }
         if !item.power {

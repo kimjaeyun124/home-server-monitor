@@ -26,6 +26,15 @@ fn tag(guest: &Guest) -> String {
     )
 }
 
+fn inventory_status(item: Option<&Item>, previous: bool) -> (String, u32) {
+    match item {
+        None => ("목록에 없음".into(), ORANGE),
+        Some(item) if item.lock.is_some() && previous => ("조회 시 잠금".into(), MUTED),
+        Some(item) if item.lock.is_some() => ("잠금".into(), ORANGE),
+        Some(item) => guest_page::power_status(&item.guest.status, previous),
+    }
+}
+
 impl Comparison {
     pub(super) fn same_server(&self, m: &Monitor) -> bool {
         m.pve.active
@@ -112,6 +121,7 @@ impl Comparison {
     }
 
     pub(super) fn summary(&self, m: &Monitor, cx: &Context<Dashboard>) -> Div {
+        let previous = m.pve.previous_inventory(m.paused);
         let items = self
             .guests
             .iter()
@@ -125,8 +135,17 @@ impl Comparison {
         let mut panel = card().p(px(16.)).gap(px(12.)).child(
             row()
                 .gap(px(8.))
+                .flex_wrap()
                 .child(bold("게스트 자원 비교", 16.))
-                .child(label(format!("{}대", items.len()), 12., MUTED))
+                .child(label(
+                    if previous {
+                        format!("이전 기록  ·  {}대", items.len())
+                    } else {
+                        format!("{}대", items.len())
+                    },
+                    12.,
+                    MUTED,
+                ))
                 .child(
                     button("compare-edit", "대상 수정", false)
                         .ml_auto()
@@ -143,13 +162,6 @@ impl Comparison {
                     )),
                 ),
         );
-        if m.paused || m.pve.error.is_some() {
-            panel = panel.child(label(
-                "갱신이 멈춰 있습니다. 마지막으로 받은 목록을 표시합니다.",
-                12.,
-                ORANGE,
-            ));
-        }
         let mut names = row()
             .gap(px(10.))
             .child(label("대상", 12., MUTED).w(px(96.)));
@@ -157,13 +169,7 @@ impl Comparison {
             let tip = guest.label();
             let chosen = self.is_baseline(guest);
             let target = guest.clone();
-            let (status, color) = match items[i] {
-                None => ("목록에 없음", ORANGE),
-                Some(item) if item.lock.is_some() => ("잠금", ORANGE),
-                Some(item) if item.guest.status == "running" => ("실행 중", GREEN),
-                Some(item) if item.guest.status == "stopped" => ("정지", MUTED),
-                Some(item) => (item.guest.status.as_str(), MUTED),
-            };
+            let (status, color) = inventory_status(items[i], previous);
             let name = if guest.name.is_empty() {
                 tag(guest)
             } else {
@@ -180,8 +186,15 @@ impl Comparison {
                     .child(
                         row()
                             .gap(px(6.))
-                            .child(dot(color))
-                            .child(label(status.to_owned(), 12., color).truncate())
+                            .flex_wrap()
+                            .child(
+                                row()
+                                    .gap(px(6.))
+                                    .max_w_full()
+                                    .min_w_0()
+                                    .child(dot(color).flex_shrink_0())
+                                    .child(label(status, 12., color).min_w_0().truncate()),
+                            )
                             .when(items[i].is_some() || chosen, |r| {
                                 r.child(
                                     button(
@@ -270,6 +283,7 @@ impl Comparison {
                                 .rounded_full()
                                 .w(relative(v.clamp(0., 1.) as f32))
                                 .bg(rgb(match metric {
+                                    _ if previous => MUTED,
                                     Metric::Ram => MEMORY,
                                     Metric::Root if guest_list::displayed_percent(v) >= 85. => {
                                         ORANGE
