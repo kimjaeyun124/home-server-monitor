@@ -236,6 +236,83 @@ mod tests {
     }
 
     #[test]
+    fn pressure_uses_the_visible_ratio_and_requires_live_measurements() {
+        let mut docker = inventory();
+        let mut list = List {
+            scope: Scope::MemoryPressure,
+            order: Order::Limit,
+        };
+        for (id, value) in [
+            ("A", "8496 B / 10kB"),
+            ("b", "8494 B / 10kB"),
+            ("c", "850 MiB / 1000 MiB"),
+            ("d", "2GiB / 1GiB"),
+            ("e", "2GiB / 1GiB"),
+            ("f", "2GiB / 1GiB"),
+        ] {
+            docker
+                .usage
+                .insert(id.repeat(64), ("42%".into(), value.into()));
+        }
+        let rows = list.select(&docker, "");
+        assert_eq!(
+            ratio_text(rows.last().unwrap().limit.unwrap().percent),
+            "85.0%"
+        );
+        assert_eq!(ids(rows), "dcA");
+        assert_eq!(ids(list.select(&docker, "shop")), "cA");
+        assert_eq!(ids(list.select(&docker, "web staging")), "d");
+        list.order = Order::Name;
+        assert_eq!(ids(list.select(&docker, "shop")), "cA");
+        list.scope = Scope::Running;
+        assert_eq!(list.select(&docker, "").len(), 4);
+    }
+
+    #[test]
+    fn pressure_does_not_guess_an_unknown_usage_or_limit() {
+        let mut docker = inventory();
+        let list = List {
+            scope: Scope::MemoryPressure,
+            order: Order::Default,
+        };
+        assert!(list.select(&docker, "").is_empty());
+        let key = "A".repeat(64);
+        for measurement in [
+            "0B / 3MiB",
+            "1GiB / 0B",
+            "1GiB / --",
+            "1GiB / 3unknown",
+            "-1B / 10B",
+            "-- / 1MiB",
+            "NaN B / 1B",
+            "3B / -1B",
+            "1MiB",
+            "3MiB / 5MiB",
+        ] {
+            docker
+                .usage
+                .insert(key.clone(), ("10%".into(), measurement.into()));
+            assert!(list.select(&docker, "").is_empty(), "{measurement}");
+        }
+        for (measurement, expected) in [
+            ("849499B / 1000000B", ""),
+            ("8495B / 10000B", "A"),
+            ("85B / 100B", "A"),
+        ] {
+            docker
+                .usage
+                .insert(key.clone(), ("--".into(), measurement.into()));
+            assert_eq!(ids(list.select(&docker, "")), expected, "{measurement}");
+        }
+        docker
+            .usage
+            .insert(key.clone(), ("--".into(), "2MiB / 2MiB".into()));
+        assert_eq!(ids(list.select(&docker, "")), "A");
+        docker.usage.remove(&key);
+        assert!(list.select(&docker, "").is_empty());
+    }
+
+    #[test]
     fn memory_sort_and_limit_sort_keep_distinct_units_and_exclude_stopped_items() {
         let mut d = inventory();
         for (id, sample) in [
