@@ -581,6 +581,70 @@ mod tests {
     }
 
     #[test]
+    fn compares_raw_usage_across_a_rounding_boundary() {
+        let mut a = item(1);
+        let mut b = item(2);
+        a.cpu = Some(0.50049);
+        b.cpu = Some(0.50051);
+        a.maxmem = Some(100_000);
+        b.maxmem = a.maxmem;
+        a.mem = Some(50_049);
+        b.mem = Some(50_051);
+        a.maxdisk = a.maxmem;
+        b.maxdisk = b.maxmem;
+        a.disk = a.mem;
+        b.disk = b.mem;
+        for metric in [Metric::Cpu, Metric::Ram, Metric::Root] {
+            assert_eq!(metric.difference(&b, &a).as_deref(), Some("+0.1%p 미만"));
+            assert_eq!(metric.difference(&a, &b).as_deref(), Some("−0.1%p 미만"));
+            assert_eq!(metric.difference(&a, &a).as_deref(), Some("동일"));
+        }
+        for (base, next) in [(0.101, 0.102), (0.29, 0.291)] {
+            a.cpu = Some(base);
+            b.cpu = Some(next);
+            assert_eq!(Metric::Cpu.difference(&b, &a).as_deref(), Some("+0.1%p"));
+            assert_eq!(Metric::Cpu.difference(&a, &b).as_deref(), Some("−0.1%p"));
+        }
+        a.cpu = Some(0.50049);
+        b.cpu = Some(0.50251);
+        assert_eq!(Metric::Cpu.difference(&b, &a).as_deref(), Some("+0.2%p"));
+        b.guest.status = "stopped".into();
+        for metric in [Metric::Cpu, Metric::Ram, Metric::Root] {
+            assert!(metric.difference(&b, &a).is_none());
+        }
+    }
+
+    #[test]
+    fn compares_large_allocations_without_losing_one_byte_or_the_threshold() {
+        let mut a = item(1);
+        let mut b = item(2);
+        a.maxmem = Some(u64::MAX);
+        b.maxmem = a.maxmem;
+        a.maxdisk = a.maxmem;
+        b.maxdisk = b.maxmem;
+        for (base, used, expected) in [
+            (u64::MAX - 1, u64::MAX, "+0.1%p 미만"),
+            (0, u64::MAX / 1000, "+0.1%p 미만"),
+            (0, u64::MAX / 1000 + 1, "+0.1%p"),
+        ] {
+            a.mem = Some(base);
+            b.mem = Some(used);
+            a.disk = a.mem;
+            b.disk = b.mem;
+            for metric in [Metric::Ram, Metric::Root] {
+                assert_eq!(metric.difference(&b, &a).as_deref(), Some(expected));
+            }
+        }
+        a.maxmem = Some(4);
+        a.mem = Some(1);
+        b.maxmem = Some(8);
+        b.mem = Some(2);
+        assert_eq!(Metric::Ram.difference(&b, &a).as_deref(), Some("동일"));
+        b.maxmem = Some(0);
+        assert!(Metric::Ram.difference(&b, &a).is_none());
+    }
+
+    #[test]
     fn compares_percentage_points_and_keeps_the_direction_of_small_differences() {
         let a = item(12);
         let mut b = item(26);
