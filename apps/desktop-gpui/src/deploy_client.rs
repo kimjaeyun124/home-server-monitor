@@ -155,6 +155,7 @@ pub struct Response {
     pub error: String,
     pub message: String,
     pub projects: Option<Vec<Project>>,
+    pub docker_sudo: bool,
     pub branches: Option<Vec<String>>,
     pub log: String,
 }

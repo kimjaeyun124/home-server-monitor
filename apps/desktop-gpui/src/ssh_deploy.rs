@@ -12,7 +12,7 @@ const INVALID: &str = "게스트의 배포 응답을 확인할 수 없습니다.
 pub(crate) const UNKNOWN: &str =
     "실행 결과를 확인하지 못했습니다. 다시 실행하기 전에 배포 이력과 Docker 상태를 확인하세요.";
 
-fn program(host: &str) -> Result<String> {
+fn program(host: &str, vm_sudo: Option<bool>) -> Result<String> {
     // 호스트 이름은 GuestRoute에서도 검사한다. 타이머가 같은 대상을 검사하도록 실행 파일에 고정한다.
     let expected = host.split('.').next().ok_or(CHANGED)?;
     if expected.is_empty()
@@ -23,16 +23,23 @@ fn program(host: &str) -> Result<String> {
     {
         return Err(CHANGED);
     }
+    // 확인한 VM 세션의 실행 방식만 전달한다. 배포 설정이나 원격 환경 변수로 바꿀 수 없다.
+    let mode = match vm_sudo {
+        None => "None",
+        Some(false) => "False",
+        Some(true) => "True",
+    };
     Ok(format!(
-        "GUEST_HOST = \"{expected}\"\n{}\n{}",
+        "GUEST_HOST = \"{expected}\"\nVM_SUDO = {mode}\n{}\n{}",
         include_str!("deploy_guest.py"),
         include_str!("deploy_g10.py")
     ))
 }
 
-pub fn send(route: GuestRoute, req: Request) -> Result<Response> {
+pub fn send(route: GuestRoute, req: Request, docker_sudo: bool) -> Result<Response> {
     let session = route.session.clone();
-    let source = program(&route.guest.name)?;
+    let vm = route.guest.kind == "qemu" && route.vm.is_some();
+    let source = program(&route.guest.name, vm.then_some(docker_sudo))?;
     let script = source.replace('\'', "'\\''");
     let limit = if req.change().is_some() { 1800 } else { 120 };
     let cmd = format!("exec timeout {limit} python3 -I -c '{script}'");
@@ -157,10 +164,10 @@ mod tests {
 
     #[test]
     fn guest_program_binds_host_and_ignores_shell_context() {
-        assert!(program("bad'input").is_err());
+        assert!(program("bad'input", None).is_err());
         let session = Arc::new(());
         let target = Arc::downgrade(&session);
-        let source = program("fixture.example").unwrap();
+        let source = program("fixture.example", None).unwrap();
         let script = format!(
             "import socket,os\nos.environ['PATH']='/nonexistent'\nsocket.gethostname=lambda: 'fixture'\n{source}"
         );
