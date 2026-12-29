@@ -550,6 +550,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn strict_input_rejects_whole_invalid_values_without_echoing_the_paste() {
+        for invalid in ["\t", "\r\n", "\n", "\0", "\u{1b}", "\u{7f}", "가", "🍎"] {
+            let input = format!("private-prefix{invalid}private-suffix");
+            let error = strict_input_issue(0, &input).unwrap();
+            assert!(!error.contains("private"));
+        }
+    }
+
+    #[test]
+    fn strict_input_counts_kept_bytes_and_accepts_printable_ascii_verbatim() {
+        let printable = String::from_utf8((32u8..=126).collect()).unwrap();
+        assert_eq!(strict_input_issue(768 - printable.len(), &printable), None);
+        assert_eq!(strict_input_issue(0, &"x".repeat(768)), None);
+        assert_eq!(strict_input_issue(768, ""), None);
+        assert!(strict_input_issue(769 - printable.len(), &printable).is_some());
+        assert!(strict_input_issue(0, &"x".repeat(769)).is_some());
+    }
+
+    #[test]
     fn keyboard_and_pointer_selection_share_the_anchor_across_direction_changes() {
         let text = "api 한글🚀";
         let anchor = "api 한글".len();
