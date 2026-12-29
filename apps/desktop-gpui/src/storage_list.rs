@@ -740,6 +740,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn file_pages_clamp_after_filtering_or_removing_the_last_file() {
+        for (count, page, expected) in [
+            (0, 0, 0..0),
+            (1, 0, 0..1),
+            (30, 0, 0..30),
+            (31, 1, 30..31),
+            (60, 2, 30..60),
+            (61, usize::MAX, 60..61),
+            (121, 2, 60..90),
+            (121, 4, 120..121),
+            (120, 4, 90..120),
+            (3, 4, 0..3),
+            (0, 4, 0..0),
+        ] {
+            assert_eq!(file_page_range(page, count), expected, "{page} / {count}");
+        }
+    }
+
+    #[test]
+    fn consecutive_file_pages_cover_large_folders_without_gaps_or_repeats() {
+        for count in [31usize, 60, 121, 20_000] {
+            let displayed = (0..count.div_ceil(PAGE)).flat_map(|page| file_page_range(page, count));
+            assert!(displayed.eq(0..count));
+        }
+    }
+
+    #[test]
     fn queue_review_keeps_original_indices_of_distant_conflicts() {
         let mut names = (0..62).map(|i| format!("file-{i}")).collect::<Vec<_>>();
         names[6] = "notes".into();
