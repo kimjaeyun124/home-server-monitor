@@ -22,6 +22,23 @@ enum Reading {
     Storage(Vec<Volume>),
 }
 
+pub(super) fn docker_read_error(title: &'static str, message: &'static str) -> Div {
+    row()
+        .gap(px(10.))
+        .p(px(12.))
+        .rounded(px(8.))
+        .bg(rgb(0xfff6ea))
+        .child(icon("M12 8v5 M12 16v.1 M12 2 1 21h22Z", ORANGE, 18.).flex_shrink_0())
+        .child(
+            col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(4.))
+                .child(bold(title, 13.))
+                .child(label(message, 12., INK)),
+        )
+}
+
 pub(super) struct Tools {
     docker: Docker,
     list: List,
@@ -98,6 +115,9 @@ impl Tools {
         w: &mut Window,
         cx: &mut Context<Dashboard>,
     ) -> bool {
+        if !self.docker_available() {
+            return false;
+        }
         let search = self.search.read(cx);
         let k = &e.keystroke;
         if k.modifiers.platform
@@ -157,6 +177,15 @@ impl Tools {
     pub fn cancel(&mut self) {
         self.pending = None;
     }
+
+    // 첫 조회 전이나 실패 시 비워 둔 목록은 컨테이너가 0개라는 측정값이 아니다.
+    fn docker_available(&self) -> bool {
+        !self.docker.items.is_empty()
+            || (self.busy.is_none()
+                && matches!(self.last, Some((Page::Docker, _)))
+                && !matches!(self.error, Some((Page::Docker, _))))
+    }
+
     pub fn count(&self) -> Option<usize> {
         if self.docker.items.is_empty() {
             None
@@ -298,8 +327,13 @@ impl Dashboard {
         );
         if let Some((page, error)) = t.error
             && page == self.page
+            && t.busy.is_none()
         {
-            panel = panel.child(label(error, 13., ORANGE));
+            panel = panel.child(if page == Page::Docker {
+                docker_read_error("컨테이너 목록을 불러오지 못했습니다", error)
+            } else {
+                label(error, 13., ORANGE)
+            });
         }
         panel
     }
@@ -536,6 +570,9 @@ impl Dashboard {
         if let Some(note) = &t.notice {
             panel = panel.child(label(note.clone(), 12., INK));
         }
+        if !t.docker_available() {
+            return panel;
+        }
         let mut rows = t.list.select(&t.docker, &t.search.read(cx).text);
         if matches!(t.view, View::Members(_)) {
             rows.retain(|entry| t.view.matches(entry.item));
@@ -545,7 +582,7 @@ impl Dashboard {
             panel = panel.child(self.member_bar(project.as_deref(), cx));
         }
         if rows.is_empty() {
-            if t.busy.is_some() || matches!(t.error, Some((Page::Docker, _))) {
+            if t.busy.is_some() {
                 return panel;
             }
             let hint = if matches!(t.view, View::Members(_)) {
