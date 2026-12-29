@@ -837,6 +837,76 @@ impl Dashboard {
 }
 
 #[cfg(test)]
+mod existing_upload_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn listing() -> Listing {
+        serde_json::from_value(json!({
+            "folder": {"root": "~/test", "root_id": "root", "path": [], "id": "root"},
+            "entries": [
+                {"name": "old", "kind": "file", "size": 5, "modified": 1, "version": "v1"},
+                {"name": "logs", "kind": "folder", "size": 0, "modified": 1, "version": "v2"}
+            ],
+            "skipped": 0
+        }))
+        .unwrap()
+    }
+
+    fn queued(name: &str) -> LocalFile {
+        let mut file =
+            LocalFile::prepare(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+                .unwrap();
+        file.name = name.into();
+        file
+    }
+
+    #[test]
+    fn skip_counts_each_server_collision_and_preserves_all_local_duplicates_in_order() {
+        let list = listing();
+        let mut files: VecDeque<_> = ["local", "old", "OLD", "logs", "local", "old", "end"]
+            .into_iter()
+            .map(queued)
+            .collect();
+        let selection = ExistingUploads::collect(&list, &files).unwrap();
+        assert_eq!(selection.items.len(), 3);
+        assert!(selection.exclude(&list, &mut files));
+        assert_eq!(
+            files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["local", "OLD", "local", "end"]
+        );
+        assert!(ExistingUploads::collect(&list, &files).is_none());
+        assert!(!selection.exclude(&list, &mut files));
+    }
+
+    #[test]
+    fn stale_folder_queue_or_local_source_never_removes_any_entry() {
+        let mut list = listing();
+        let mut files = VecDeque::from([queued("old"), queued("logs")]);
+        let selection = ExistingUploads::collect(&list, &files).unwrap();
+        list.folder.path.push("other".into());
+        assert!(!selection.exclude(&list, &mut files));
+        list.folder.path.clear();
+        files.swap(0, 1);
+        assert!(!selection.exclude(&list, &mut files));
+        files.swap(0, 1);
+        let mut other =
+            LocalFile::prepare(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("README.md"))
+                .unwrap();
+        other.name = "logs".into();
+        files[1] = other;
+        assert!(!selection.exclude(&list, &mut files));
+        assert_eq!(files.len(), 2);
+        assert!(
+            ExistingUploads::collect(&list, &files)
+                .unwrap()
+                .exclude(&list, &mut files)
+        );
+        assert!(files.is_empty());
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
