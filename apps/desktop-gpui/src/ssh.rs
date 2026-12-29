@@ -44,11 +44,41 @@ const HOST: &str = "g10-server";
 const CHECK: &str = r#"test "$(hostname)" = g10-server || exit 79; "#;
 const READY: &[u8] = b"\x1eG10\x1f";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Health {
+    Healthy,
+    Starting,
+    Unhealthy,
+}
+
+impl Health {
+    fn from_status(state: &str, status: &str) -> Option<Self> {
+        if state != "running" {
+            return None;
+        }
+        // Docker가 실행 시간 뒤에 붙인 단일 표식만 신뢰한다.
+        let (uptime, marker) = status.strip_prefix("Up ")?.split_once(" (")?;
+        if uptime.trim().is_empty()
+            || uptime.contains(['(', ')'])
+            || uptime.chars().any(char::is_control)
+        {
+            return None;
+        }
+        match marker.strip_suffix(')')? {
+            "healthy" => Some(Self::Healthy),
+            "health: starting" => Some(Self::Starting),
+            "unhealthy" => Some(Self::Unhealthy),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Eq)]
 pub struct Container {
     id: String,
     pub name: String,
     pub state: String,
+    pub health: Option<Health>,
     pub project: Option<String>,
     pub image: String,
 }
@@ -70,6 +100,12 @@ impl Container {
             id: c.id.clone(),
             name: c.name.clone(),
             state: c.state.clone(),
+            health: match (c.state.as_str(), c.health.as_deref()) {
+                ("running", Some("healthy")) => Some(Health::Healthy),
+                ("running", Some("starting")) => Some(Health::Starting),
+                ("running", Some("unhealthy")) => Some(Health::Unhealthy),
+                _ => None,
+            },
             project: None,
             image: c.image.clone(),
         })
@@ -167,19 +203,22 @@ fn parse_list(bytes: &[u8]) -> Result<Vec<Container>> {
         let id = fields.next().ok_or(INVALID)?;
         let name = fields.next().ok_or(INVALID)?;
         let state = fields.next().ok_or(INVALID)?;
-        let (image, label) = match (fields.next(), fields.next()) {
-            (Some(image), Some(label)) => (image, Some(label)),
-            (None, None) => ("", None),
+        // 라벨에 |가 들어가도 마지막 열 전체를 JSON으로 읽는다. 이전 형식은 라벨만 담았다.
+        let (image, project, health) = match (fields.next(), fields.next()) {
+            (Some(image), Some(raw)) => match serde_json::from_str::<(Option<String>, String)>(raw)
+            {
+                Ok((project, status)) => (image, project, Health::from_status(state, &status)),
+                Err(_) => (image, serde_json::from_str::<String>(raw).ok(), None),
+            },
+            (None, None) => ("", None, None),
             _ => return Err(INVALID),
         };
-        let project = label
-            .and_then(|raw| serde_json::from_str::<String>(raw).ok())
-            .filter(|s| {
-                !s.is_empty()
-                    && s.len() <= 160
-                    && s.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
-            });
+        let project = project.filter(|s| {
+            !s.is_empty()
+                && s.len() <= 160
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+        });
         if !valid_id(id)
             || name.is_empty()
             || name.len() > 255
@@ -198,6 +237,7 @@ fn parse_list(bytes: &[u8]) -> Result<Vec<Container>> {
             id: id.into(),
             name: name.into(),
             state: state.into(),
+            health,
             project,
             image: image.to_owned(),
         });
@@ -215,7 +255,7 @@ pub fn inventory_on(destination: &Destination) -> Result<Vec<Container>> {
     parse_list(&read_docker(destination, LIST)?)
 }
 
-const LIST: &str = r#"docker_read 12 ps -a --no-trunc --format '{{.ID}}|{{.Names}}|{{.State}}|{{.Image}}|{{json (.Label "com.docker.compose.project")}}'"#;
+const LIST: &str = r#"docker_read 12 ps -a --no-trunc --format '{{.ID}}|{{.Names}}|{{.State}}|{{.Image}}|[{{json (.Label "com.docker.compose.project")}},{{json .Status}}]'"#;
 
 // VM에서만 고정 조회를 재시도한다. 명령별로 표준 출력을 보류해 실패한 시도의 일부가
 // 목록에 섞이지 않게 하고, 소켓 권한 판별에는 표준 오류만 사용한다.

@@ -56,6 +56,7 @@ impl Catalog {
             id: c.id.clone(),
             name: c.name.clone(),
             state: c.state.clone(),
+            health: None,
             project: project.map(str::to_owned),
             image: c.image.clone(),
         }))
