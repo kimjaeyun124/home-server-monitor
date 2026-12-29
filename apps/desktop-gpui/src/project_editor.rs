@@ -78,6 +78,28 @@ fn text(field: &Entity<Input>, cx: &App) -> String {
     field.read(cx).text.trim().to_string()
 }
 
+fn replace_yaml(
+    yaml: &mut Option<String>,
+    references: &mut Option<compose_variables::Inspector>,
+    clipboard: Option<String>,
+) -> Result<(), &'static str> {
+    let next = clipboard.unwrap_or_default();
+    if next.len() > 128 * 1024 {
+        return Err("Compose YAML은 최대 128 KiB까지 붙여넣을 수 있습니다.");
+    }
+    if next.trim().is_empty() {
+        return Err("클립보드에서 Compose YAML을 찾지 못했습니다.");
+    }
+    if next.contains('\0') {
+        return Err("Compose YAML에서 NUL 문자를 제거한 뒤 다시 붙여넣으세요.");
+    }
+    if yaml.as_ref() != Some(&next) {
+        *yaml = Some(next);
+        *references = None;
+    }
+    Ok(())
+}
+
 struct RoutePreview {
     url: Option<String>,
     destination: String,
@@ -531,6 +553,23 @@ impl Dashboard {
                 self.projects.reset_info();
                 cx.notify();
             }
+            Leave::PasteYaml => {
+                let p = &mut self.projects;
+                let Some(edit) = &mut p.edit else { return };
+                if edit.kind != Kind::Yaml || p.busy || p.pending.is_some() {
+                    return;
+                }
+                // 확인 대기 중에는 클립보드를 읽거나 YAML 사본을 보관하지 않는다.
+                let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+                match replace_yaml(&mut edit.yaml, &mut edit.references, clipboard) {
+                    Ok(()) => p.error.clear(),
+                    Err(message) => p.error = message.into(),
+                }
+                edit.reveal_focus.set(true);
+                w.focus(&edit.yaml_focus, cx);
+                cx.notify();
+                return;
+            }
             Leave::Remove { index, key } => self.edit_project(cx, |edit, _| {
                 // 같은 위치에 다른 행이 들어왔으면 이전 확인을 적용하지 않는다.
                 if edit
@@ -830,24 +869,10 @@ impl Dashboard {
                         .child(
                             control("paste-yaml", "Compose 붙여넣기", e.yaml_focus.is_focused(w))
                                 .track_focus(&e.yaml_focus)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(yaml) = cx
-                                        .read_from_clipboard()
-                                        .and_then(|c| c.text())
-                                        .filter(|text| {
-                                            !text.trim().is_empty()
-                                                && text.len() <= 131072
-                                                && !text.contains('\0')
-                                        })
-                                    {
-                                        this.edit_project(cx, |edit, _| {
-                                            edit.references = None;
-                                            edit.yaml = Some(yaml);
-                                        });
-                                    } else {
-                                        this.projects.error =
-                                            "클립보드에서 Compose YAML을 찾지 못했습니다.".into();
-                                        cx.notify();
+                                .on_mouse_down(gpui::MouseButton::Left, keep_focus)
+                                .on_click(cx.listener(|this, event: &ClickEvent, w, cx| {
+                                    if event.click_count() == 1 {
+                                        this.leave_form(Leave::PasteYaml, w, cx);
                                     }
                                 })),
                         )
