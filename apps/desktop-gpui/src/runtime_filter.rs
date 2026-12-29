@@ -57,6 +57,14 @@ impl Filter {
         }
     }
 
+    pub(super) fn clear_project_attention(&mut self) -> bool {
+        if self.group.is_none() || !self.attention {
+            return false;
+        }
+        self.attention = false;
+        true
+    }
+
     pub(super) fn select<'a>(&self, c: &'a Catalog, query: &str) -> Results<'a> {
         let mut result = Results::default();
         let query = query.trim().to_lowercase();

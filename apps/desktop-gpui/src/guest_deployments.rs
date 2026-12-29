@@ -130,6 +130,10 @@ impl Panel {
                 self.search.update(cx, |f, cx| f.set(String::new(), cx));
                 return true;
             }
+            if self.filter.clear_project_attention() {
+                self.go_to(0, cx);
+                return true;
+            }
             if self.filter.scope != Scope::All || self.filter.attention {
                 self.reset(cx);
                 return true;
