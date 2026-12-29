@@ -359,6 +359,47 @@ mod tests {
     }
 
     #[test]
+    fn image_references_allow_optional_registry_tag_and_digest() {
+        let digest = "a9".repeat(32);
+        for valid in [
+            "nginx",
+            "nginx:alpine",
+            "registry.example:5000/team/api",
+            "team_name/_api",
+            "-registry/api",
+            &format!("app@sha256:{digest}"),
+            &format!("registry.example:5000/team/api:RC_1.0-2@sha256:{digest}"),
+        ] {
+            assert!(image_reference(valid).is_ok(), "{valid}");
+        }
+    }
+
+    #[test]
+    fn invalid_image_references_do_not_leak_into_errors() {
+        assert_eq!(
+            image_reference(""),
+            Err("레지스트리 이미지 주소를 입력하세요.")
+        );
+        for invalid in [
+            "https://registry.example/team/private-app",
+            "Team/private-app",
+            "bad_host:5000/private-app",
+            "registry:abc/private-app",
+            "registry:5000/_private-app",
+            "private-app:",
+            "private-app:한글",
+            "private-app:v1:next",
+            &format!("private-app@sha512:{}", "a".repeat(64)),
+            &format!("private-app@sha256:{}", "A".repeat(64)),
+            &format!("private-app@sha256:{}", "a".repeat(63)),
+            &format!("private-app@sha256:{}", "a".repeat(65)),
+        ] {
+            let issue = image_reference(invalid).unwrap_err();
+            assert!(!issue.contains("private-app"));
+        }
+    }
+
+    #[test]
     fn repository_requires_a_github_owner_and_one_repository() {
         for valid in [
             "https://github.com/lab/app-1",
