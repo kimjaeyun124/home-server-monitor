@@ -638,6 +638,62 @@ mod tests {
     }
 
     #[test]
+    fn root_ranking_requires_a_local_running_container_and_a_measured_limit() {
+        let mut items = fixtures();
+        let ranking = Ranking {
+            metric: Metric::Root,
+            ..Ranking::default()
+        };
+        assert!(ranking.for_node(&items, "lab").is_empty());
+        for i in &mut items {
+            i.disk = Some(100);
+            i.maxdisk = Some(100);
+        }
+        items[0].disk = Some(0);
+        items[4].maxdisk = Some(0);
+        let mut other = fixtures().remove(0);
+        other.guest.node = "other".into();
+        other.guest.vmid = 99;
+        other.disk = Some(200);
+        other.maxdisk = Some(100);
+        items.push(other);
+        let rows = ranking.for_node(&items, "lab");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].guest.vmid, 13);
+        items[0].disk = None;
+        assert!(ranking.for_node(&items, "lab").is_empty());
+        assert_eq!(Ranking::default().for_node(&items, "lab").len(), 4);
+    }
+
+    #[test]
+    fn root_ranking_orders_exact_fractions_before_breaking_ties_by_id() {
+        let items = [
+            (21, u64::MAX - 1, u64::MAX),
+            (22, u64::MAX, u64::MAX),
+            (32, 4, 8),
+            (24, 1, 2),
+            (33, 7, 5),
+            (41, 0, 5),
+        ]
+        .map(|(id, used, total)| {
+            let mut item = fixtures().remove(0);
+            item.guest.vmid = id;
+            item.disk = Some(used);
+            item.maxdisk = Some(total);
+            item
+        });
+        let ids = Ranking {
+            metric: Metric::Root,
+            ..Ranking::default()
+        }
+        .for_node(&items, "lab")
+        .into_iter()
+        .map(|item| item.guest.vmid)
+        .collect::<Vec<_>>();
+        assert_eq!(ids, [33, 22, 21, 24, 32, 41]);
+    }
+
+    #[test]
     fn compares_only_running_local_guests_and_separates_bytes_from_ratio() {
         let items = fixtures();
         let ids = |metric| {
