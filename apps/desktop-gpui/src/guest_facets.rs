@@ -45,7 +45,7 @@ fn toggle(query: &str, target: Option<(Kind, &str)>) -> String {
                 selected = true;
                 continue;
             }
-            if kind == Kind::Node && field == kind {
+            if kind == field && (kind == Kind::Node || value.is_empty()) {
                 continue;
             }
         }
