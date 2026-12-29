@@ -42,14 +42,24 @@ pub(crate) fn node_title(m: &Monitor) -> String {
     } else {
         p.node.metrics()
     };
-    let guests = (p.counts().2, p.items.len());
+    let (mut running, mut total) = (0, 0);
+    if m.node_bar.visible[5]
+        && readings.is_some()
+        && let Some(sample) = p.node.latest.as_deref()
+    {
+        // 접속 주소는 별칭일 수 있어 본체가 보고한 노드 이름으로 게스트를 구분한다.
+        for item in p.items.iter().filter(|item| item.guest.node == sample.node) {
+            total += 1;
+            running += usize::from(item.guest.status == "running");
+        }
+    }
     format_node_title(
         m.node_bar,
         p.name(),
         p.node_status(m.paused),
         readings,
         p.node.traffic,
-        guests,
+        (running, total),
     )
 }
 
@@ -335,7 +345,7 @@ impl StatusBar {
                 .set_text(format!("메모리   {}", value(ram, "%")));
             self.traffic
                 .set_text(if pve.updated.is_some() && pve.error.is_none() {
-                    pve.summary()
+                    format!("전체 노드   ·   {}", pve.summary())
                 } else {
                     "게스트 · —".into()
                 });
