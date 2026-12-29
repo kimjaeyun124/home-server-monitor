@@ -155,6 +155,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn first_response_can_only_select_the_explicit_complete_id() {
+        let id = "a".repeat(64);
+        let exact = Entry::Container(id.clone());
+        let cursor = Cursor {
+            current: Cursor::requested_container(&format!(" ID:{} ", id.to_uppercase())),
+            ..Default::default()
+        };
+        assert_eq!(cursor.position(&[]), None);
+        let similar = Entry::Container(format!("{}b", &id[..63]));
+        assert_eq!(cursor.position(std::slice::from_ref(&similar)), None);
+        assert_eq!(cursor.position(&[similar, exact.clone()]), Some(1));
+        assert_eq!(cursor.position(&[exact.clone(), exact]), None);
+        for query in [
+            id.clone(),
+            format!("id:{}", &id[..63]),
+            format!("id:{}g", &id[..63]),
+            format!("id:{id} app"),
+            format!("name:{id}"),
+        ] {
+            assert_eq!(Cursor::requested_container(&query), None);
+        }
+    }
+
+    #[test]
     fn follows_id_after_resorting_but_never_reuses_a_position_or_short_id() {
         let mut c = Cursor::default();
         let first = Entry::Container("a".repeat(64));
