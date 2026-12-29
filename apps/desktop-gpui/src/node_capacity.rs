@@ -494,6 +494,31 @@ mod tests {
     }
 
     #[test]
+    fn target_filter_respects_whole_bytes_at_the_limit() {
+        let current = volume(101, 80);
+        assert!(within_goal(&current, 5, 85));
+        assert!(!within_goal(&current, 6, 85));
+        assert!(within_goal(&current, 6, 90));
+        assert!(!within_goal(&current, 0, 75));
+        assert!(within_goal(&volume(100 * GIB, 75 * GIB), 10 * GIB, 85));
+        assert!(!within_goal(&volume(100 * GIB, 75 * GIB + 1), 10 * GIB, 85));
+    }
+
+    #[test]
+    fn target_filter_cannot_wrap_or_combine_matching_names() {
+        let mut spaces = [
+            volume(100, 79),
+            volume(120, 80),
+            volume(u64::MAX, u64::MAX - 1),
+        ];
+        assert_eq!(spaces.iter().filter(|s| within_goal(s, 10, 85)).count(), 1);
+        assert!(!within_goal(&spaces[2], 2, 90));
+        spaces[2].used = u64::MAX / 2;
+        assert!(within_goal(&spaces[2], 1, 85));
+        assert!(!within_goal(&spaces[2], u64::MAX, 85));
+    }
+
+    #[test]
     fn target_reserves_whole_bytes_and_cannot_borrow_a_byte_from_another_store() {
         let current = volume(101, 80);
         assert_eq!(
