@@ -90,6 +90,8 @@ fn parse_docker(data: &[u8]) -> Result<Docker> {
     Ok(Docker { items, usage })
 }
 
+pub(crate) const VOLUME_LIMIT: usize = 64;
+
 pub struct Volume {
     pub mount: String,
     pub used: u64,
@@ -125,7 +127,7 @@ fn volumes(bytes: &[u8]) -> Result<Vec<Volume>> {
             total,
             available,
         });
-        if rows.len() == 64 {
+        if rows.len() == VOLUME_LIMIT {
             break;
         }
     }

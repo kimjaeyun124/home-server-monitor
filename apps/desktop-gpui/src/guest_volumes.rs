@@ -58,6 +58,21 @@ impl View {
     }
 }
 
+fn volume_notice(volumes: &[Volume]) -> Option<String> {
+    let mut notes = Vec::new();
+    if volumes.len() == ops::VOLUME_LIMIT {
+        notes.push(format!(
+            "표시된 {}개 기준, 추가 경로가 있을 수 있음",
+            ops::VOLUME_LIMIT
+        ));
+    }
+    let unknown = volumes.iter().filter(|v| v.available.is_none()).count();
+    if unknown > 0 {
+        notes.push(format!("필터 전 여유 미확인 {unknown}개"));
+    }
+    (!notes.is_empty()).then(|| notes.join(" · "))
+}
+
 fn volume_row(index: usize, v: &Volume) -> Div {
     let ratio = v.used as f64 / v.total as f64;
     let percent = if !high(v) && ratio >= 0.8495 {
@@ -123,6 +138,9 @@ impl Dashboard {
         let mut panel = self.tools_card("파일시스템", DRIVE, cx);
         if volumes.is_empty() {
             return panel;
+        }
+        if let Some(notice) = volume_notice(volumes) {
+            panel = panel.child(label(notice, 12., MUTED).line_height(px(16.)));
         }
         let rows = view.rows(volumes);
         let count = rows.len();
