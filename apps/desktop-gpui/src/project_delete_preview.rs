@@ -337,6 +337,59 @@ impl Dashboard {
 mod tests {
     use super::*;
 
+    #[test]
+    fn search_preserves_the_full_list_and_cycles_through_distinct_matching_pages() {
+        let group = ResourceNames {
+            total: 49,
+            names: (0..49)
+                .map(|i| {
+                    if [12, 14, 48].contains(&i) {
+                        format!("web:Build{i}")
+                    } else {
+                        format!("web:{i}")
+                    }
+                })
+                .collect(),
+        };
+        let mut matches = Matches::default();
+        matches.find(Some(&group), "build");
+        assert_eq!(matches.rows, [12, 14, 48]);
+        assert_eq!(matches.page, 1);
+        assert_eq!(matches.next_page(), Some(4));
+        matches.page = 4;
+        assert_eq!(matches.next_page(), Some(1));
+        matches.find(Some(&group), "build48");
+        assert_eq!(matches.next_page(), None);
+        matches.page = 0;
+        assert_eq!(matches.next_page(), Some(4));
+        matches.find(Some(&group), "");
+        assert!(matches.rows.is_empty());
+        assert_eq!(matches.next_page(), None);
+        assert_eq!(group.total, 49);
+        assert_eq!(group.names[13], "web:13");
+    }
+
+    #[test]
+    fn search_never_reuses_positions_from_a_previous_or_incomplete_inventory() {
+        let mut group = ResourceNames {
+            total: 4096,
+            names: (0..4096).map(|i| format!("hsp-web_{i:04}")).collect(),
+        };
+        let mut matches = Matches::default();
+        matches.find(Some(&group), "_4095");
+        assert_eq!(matches.page, 341);
+        assert_eq!(matches.rows, [4095]);
+        matches.find(Some(&group), "없는 이름");
+        assert!(matches.rows.is_empty());
+        matches.find(Some(&group), "hsp-web");
+        assert_eq!(matches.rows.len(), 4096);
+        matches.find(None, "hsp-web");
+        assert!(matches.rows.is_empty());
+        group.names.pop();
+        matches.find(Some(&group), "hsp-web");
+        assert!(matches.rows.is_empty());
+    }
+
     fn pending(volumes: bool, images: bool) -> Request {
         Request::Delete {
             name: "web".into(),
