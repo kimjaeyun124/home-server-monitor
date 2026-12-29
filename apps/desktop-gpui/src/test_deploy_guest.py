@@ -547,6 +547,138 @@ class GuestDeploy(unittest.TestCase):
         with self.assertRaises(self.failure):
             self.change("rollback", target=failed["id"])
 
+    def publish_for_preview(self):
+        project = self.change("publish", spec=spec())
+        current = project["config"]
+        if current:
+            self.configure_delete_resources()
+        self.actions.clear()
+        self.docker_calls.clear()
+        return dict(op="deletepreview", name="web", generation=current["generation"] if current else "",
+                    last_event=project["history"][0]["id"])
+
+    def test_guest_delete_preview_is_read_only_and_uses_vm_access_without_confirmation(self):
+        req = self.publish_for_preview()
+
+        def files():
+            return {path: (path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else None)
+                    for path in self.home.rglob("*")}
+
+        before = files()
+        stdin = io.TextIOWrapper(io.BytesIO(json.dumps(req).encode() + b"\n"))
+        stdout = io.StringIO()
+        with patch.dict(self.g, VM_SUDO=True, run=self.real_run), patch("socket.gethostname", return_value="fixture"), \
+                patch.multiple(sys, stdin=stdin, stdout=stdout, argv=["-c"]), \
+                patch("subprocess.run", side_effect=self.vm_command) as run:
+            self.g["guest_start"]()
+        header, result = stdout.getvalue().splitlines()
+        self.assertEqual(header, "HSM-DEPLOY/1")
+        self.assertEqual(json.loads(result), dict(delete_preview=dict(
+            name="web", generation=req["generation"], last_event=req["last_event"],
+            containers=1, networks=1, tags=1, volumes=dict(total=1, names=["hsp-web_store"]),
+            images=dict(total=1, names=["example/web:edge"]))))
+        self.assertEqual(run.call_args_list[1].args[0], self.g["SUDO_DOCKER"] + ["compose", "ls", "-q"])
+        self.assertTrue(all(cmd[1] == "ps" or cmd[2] in ("ls", "inspect") for cmd in self.docker_calls))
+        self.assertEqual(self.actions, [])
+        self.assertEqual(files(), before)
+
+    def test_guest_delete_preview_without_release_or_lock_reports_empty_resources(self):
+        self.fail_up = True
+        req = self.publish_for_preview()
+        lock = self.g["ROOT"] / "deploy.lock"
+        lock.unlink()
+        self.assertEqual(self.call(req)["delete_preview"], dict(
+            name="web", generation="", last_event=req["last_event"], containers=0, networks=0, tags=0,
+            volumes=dict(total=0, names=[]), images=dict(total=0, names=[])))
+        self.assertFalse(lock.exists())
+
+        def start_deploy(base, owner):
+            lock.touch()
+            return {}
+
+        with patch.dict(self.g, guest_source_images=start_deploy), self.assertRaises(self.failure):
+            self.call(req)
+
+    def test_guest_delete_preview_limits_sorted_unique_names_but_counts_all_candidates(self):
+        req = self.publish_for_preview()
+        folder = self.base / self.current()["release"]
+        volumes = [f"hsp-web_data{i:02}" for i in range(15)]
+        tags = [f"app{i:02}:latest" for i in range(15)]
+        origins = list(reversed(tags)) + ["docker.io/library/app00", "app01@" + self.image]
+        config = self.g["read"](folder / "spec.json")
+        config["images"] = {str(i): dict(image=ref) for i, ref in enumerate(origins)}
+        self.g["write"](folder / "spec.json", config)
+        self.g["write"](folder / "ids.json", dict.fromkeys(config["images"], self.image))
+        with patch.dict(self.g, guest_delete_volumes=lambda *_: dict.fromkeys(reversed(volumes))):
+            preview = self.call(req)["delete_preview"]
+        self.assertEqual(preview["volumes"], dict(total=15, names=volumes[:12]))
+        self.assertEqual(preview["images"], dict(total=15, names=tags[:12]))
+
+    def test_guest_delete_preview_keeps_shared_or_invalid_options_separate(self):
+        req = self.publish_for_preview()
+        self.volume_users.append("e" * 64)
+        preview = self.call(req)["delete_preview"]
+        self.assertIsNone(preview["volumes"])
+        self.assertEqual(preview["images"]["names"], [self.source_image_tag])
+        self.volume_users.pop()
+        folder = self.base / self.current()["release"]
+        config = self.g["read"](folder / "spec.json")
+        self.g["write"](folder / "ids.json", {"app": self.image, "other": self.image})
+        for invalid in ("secret\nline", "잘못된이름", "x" * 249 + ":latest"):
+            with self.subTest(invalid=invalid):
+                config["images"]["other"] = dict(image=invalid)
+                self.g["write"](folder / "spec.json", config)
+                preview = self.call(req)["delete_preview"]
+                self.assertIsNone(preview["images"])
+                self.assertEqual(preview["volumes"]["names"], self.volume_names)
+        with patch.dict(self.g, guest_delete_volumes=lambda *_: {"hsp-other_data": self.volume_created}):
+            self.assertIsNone(self.call(req)["delete_preview"]["volumes"])
+        self.assertFalse(self.destructive_docker_calls())
+
+    def test_guest_delete_preview_rejects_other_hosts_extra_fields_and_stale_requests(self):
+        with self.assertRaises(self.failure):
+            self.call(dict(op="deletepreview", name="web", generation="", last_event="missing"))
+        self.assertFalse(self.g["ROOT"].exists())
+        req = self.publish_for_preview()
+        with patch.dict(self.g, GUEST_HOST=None), self.assertRaises(self.failure):
+            self.call(req)
+        with patch("socket.gethostname", return_value="other"), self.assertRaises(self.failure):
+            self.g["guest_start"]()
+        for fields in (dict(delete_volumes=False), dict(delete_images=True), dict(engine="ignored"),
+                       dict(generation="stale"), dict(last_event="stale"), dict(name="../web")):
+            with self.subTest(fields=fields), self.assertRaises(self.failure):
+                self.call(req | fields)
+        self.assertEqual(self.docker_calls, [])
+        self.delete_container_owner = "foreign"
+        with self.assertRaises(self.failure):
+            self.call(req)
+        self.assertFalse(self.destructive_docker_calls())
+
+    def test_guest_delete_preview_shares_read_lock_and_rejects_writer_or_symlink(self):
+        req = self.publish_for_preview()
+        path = self.g["ROOT"] / "deploy.lock"
+        with path.open("r+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            self.assertEqual(self.call(req)["delete_preview"]["containers"], 1)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(self.failure, "다른 배포"):
+                self.call(req)
+        path.unlink()
+        path.symlink_to(self.base / "owner.json")
+        with self.assertRaises(self.failure):
+            self.call(req)
+
+    def test_guest_delete_preview_rechecks_generation_after_resource_queries(self):
+        req = self.publish_for_preview()
+
+        def change_generation(base, owner):
+            path = base / "current.json"
+            self.g["write"](path, self.g["read"](path) | {"generation": "changed"})
+            return {}
+
+        with patch.dict(self.g, guest_source_images=change_generation), self.assertRaisesRegex(self.failure, "배포 상태"):
+            self.call(req)
+
     def test_guest_delete_removes_owned_resources_and_keeps_volume_and_source_image(self):
         project = self.change("publish", spec=spec())
         self.configure_delete_resources()
