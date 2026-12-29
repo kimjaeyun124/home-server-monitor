@@ -59,6 +59,13 @@ class GuestDeploy(unittest.TestCase):
         self.delete_container_owner = None
         self.delete_container_release = None
         self.delete_image_tags = None
+        self.volume_created = "2026-01-01T00:00:00Z"
+        self.volume_key = "store"
+        self.volume_users = []
+        self.image_users = []
+        self.source_image_tag = "example/web:edge"
+        self.source_image_identity = self.image
+        self.source_image_removed = False
 
     def run_cmd(self, args, title, log=None, *extra, **kw):
         if log is not None:
@@ -79,6 +86,10 @@ class GuestDeploy(unittest.TestCase):
             return self.sha
         elif args[:2] == ["docker", "ps"]:
             if "-aq" in args:
+                if any(item.startswith("volume=") for item in args):
+                    return "\n".join(self.volume_users)
+                if any(item.startswith("ancestor=") for item in args):
+                    return "\n".join(self.image_users)
                 return "some-id" if self.rows else ""
             if "--no-trunc" in args:
                 lines = []
@@ -114,21 +125,36 @@ class GuestDeploy(unittest.TestCase):
             if args[2] == "inspect":
                 if self.foreign_volume:
                     return "not-owned"
-                return self.volume_owner or ""
+                fmt = args[args.index("--format") + 1]
+                if "io.hsp.owner" in fmt and "{{json" not in fmt:
+                    return self.volume_owner or ""
+                return json.dumps([
+                    "local", self.volume_created, "hsp-web", self.volume_key,
+                    self.volume_owner, None,
+                ])
             if args[2] == "rm":
+                self.volume_names = [name for name in self.volume_names if name not in args[3:]]
                 return ""
         elif args[1] == "image":
             if args[2] == "ls" and "--no-trunc" in args:
                 return self.delete_image_tags or ""
             if args[2] == "rm":
+                removed_tag = args[-1]
+                if removed_tag == self.source_image_tag:
+                    self.source_image_removed = True
+                self.delete_image_tags = "\n".join(
+                    line for line in (self.delete_image_tags or "").splitlines()
+                    if line.split(maxsplit=1)[0] != removed_tag
+                )
                 return ""
             if "{{.Id}}" in args:
-                return self.image
+                return self.source_image_identity
             return json.dumps(dict(id=self.image, refs=["test@" + self.image]))
         elif args[1] in ("stop", "rm"):
             if args[1] == "rm":
                 self.rows.clear()
                 self.network_attached = {}
+                self.volume_users.clear()
             return ""
         elif args[1] == "buildx":
             return "Digest: " + self.image
@@ -182,11 +208,18 @@ class GuestDeploy(unittest.TestCase):
         self.network_owner = owner
         self.volume_names = ["hsp-web_store"]
         self.volume_owner = owner
+        self.volume_users = [self.container_id]
         self.network_attached = {self.container_id: {"name": "hsp-web-app"}}
+        for frozen_path in self.base.glob("*/frozen.json"):
+            frozen = self.g["read"](frozen_path)
+            frozen["volumes"] = {
+                self.volume_key: {"labels": {"io.hsp.owner": owner}}
+            }
+            self.g["write"](frozen_path, frozen)
         current = self.current()
         if current:
             self.delete_image_tags = (f"hsp-web-s0:{current['release']} {self.image}\n"
-                                      f"example/web:edge {self.image}")
+                                      f"{self.source_image_tag} {self.source_image_identity}")
 
     def destructive_docker_calls(self):
         return [call for call in self.docker_calls if call[1] in ("stop", "rm") or
@@ -535,6 +568,119 @@ class GuestDeploy(unittest.TestCase):
         self.assertFalse(any(call[1:3] == ("volume", "rm") for call in self.docker_calls))
         self.assertNotIn("example/web:edge", json.dumps(destructive))
         self.assertIn("hsp-web_store", self.volume_names)
+
+    def test_guest_delete_forwards_only_one_verified_cleanup_target_to_vm(self):
+        command = self.g["guest_docker_command"]
+        for kind, args in (("volume", ["volume", "rm", "hsp-web_data"]),
+                           ("image", ["image", "rm", "--no-prune", "example/web:edge"])):
+            with self.subTest(kind=kind):
+                target = (kind, args[-1])
+                self.assertEqual(command(["docker"] + args, None, target),
+                                 (self.g["SUDO_DOCKER"] + args, None))
+                for guard in (None, (kind, "other")):
+                    with self.assertRaises(self.failure):
+                        command(["docker"] + args, None, guard)
+                with self.assertRaises(self.failure):
+                    command(["docker"] + args + ["other"], None, target)
+
+    def test_guest_delete_only_accepts_local_tags_for_original_images(self):
+        local = self.g["guest_local_tag"]
+        self.assertEqual(local("docker.io/library/httpd"), "httpd:latest")
+        self.assertEqual(local("registry.example:5000/app"), "registry.example:5000/app:latest")
+        for ref in ("sha256:" + "1" * 64, "1" * 64, "httpd@sha256:" + "1" * 64,
+                    "hsp-web-s0:20261229000000-12345678", "-f", "docker.io/"):
+            with self.subTest(ref=ref):
+                self.assertIsNone(local(ref))
+
+    def test_guest_delete_data_options_are_independent(self):
+        for delete_volumes, delete_images in ((False, False), (True, False), (False, True), (True, True)):
+            with self.subTest(delete_volumes=delete_volumes, delete_images=delete_images):
+                self.volume_names.clear()
+                self.volume_owner = None
+                self.volume_users.clear()
+                project = self.change("publish", spec=spec())
+                self.configure_delete_resources()
+                self.docker_calls.clear()
+                self.source_image_removed = False
+
+                result = self.delete_project(
+                    project, delete_volumes=delete_volumes, delete_images=delete_images)
+
+                self.assertEqual(result["projects"], [])
+                volume_removals = [call for call in self.docker_calls if call[1:3] == ("volume", "rm")]
+                source_image_removals = [call for call in self.docker_calls
+                                         if call[1:4] == ("image", "rm", "--no-prune")
+                                         and call[-1] == self.source_image_tag]
+                self.assertEqual(bool(volume_removals), delete_volumes)
+                self.assertEqual(bool(source_image_removals), delete_images)
+                self.assertEqual(self.source_image_removed, delete_images)
+                self.assertEqual(bool(self.volume_names), not delete_volumes)
+
+    def test_guest_delete_rejects_non_boolean_data_options_before_changes(self):
+        project = self.change("publish", spec=spec())
+        self.configure_delete_resources()
+        before = self.destructive_docker_calls()
+
+        for fields in ({"delete_volumes": "false"}, {"delete_volumes": 0},
+                       {"delete_volumes": 1}, {"delete_images": "true"},
+                       {"delete_images": 0}, {"delete_images": 1}):
+            with self.subTest(fields=fields), self.assertRaises(self.failure):
+                self.delete_project(project, **fields)
+
+        self.assertTrue(self.base.exists())
+        self.assertEqual(self.destructive_docker_calls(), before)
+
+    def test_guest_delete_blocks_unowned_or_shared_volume_before_stopping(self):
+        project = self.change("publish", spec=spec())
+        self.configure_delete_resources()
+        before = self.destructive_docker_calls()
+
+        self.volume_owner = "foreign-owner"
+        with self.assertRaises(self.failure):
+            self.delete_project(project, delete_volumes=True)
+
+        owner = self.g["read"](self.base / "owner.json")
+        self.volume_owner = owner
+        self.volume_users = [self.container_id, "e" * 64]
+        with self.assertRaisesRegex(self.failure, "다른 컨테이너"):
+            self.delete_project(project, delete_volumes=True)
+
+        self.assertTrue(self.base.exists())
+        self.assertEqual(self.destructive_docker_calls(), before)
+
+    def test_guest_delete_preserves_source_image_in_use_or_retagged(self):
+        project = self.change("publish", spec=spec())
+        self.configure_delete_resources()
+        self.image_users = ["e" * 64]
+        self.docker_calls.clear()
+
+        result = self.delete_project(project, delete_images=True)
+
+        self.assertEqual(result["projects"], [])
+        self.assertFalse(self.source_image_removed)
+        self.assertFalse(any(call[-1] == self.source_image_tag and call[1:4] ==
+                             ("image", "rm", "--no-prune") for call in self.docker_calls))
+        self.assertTrue(any("제외" in item for item in result["message"].split(" · ")))
+
+        self.volume_names.clear()
+        self.volume_owner = None
+        self.volume_users.clear()
+        project = self.change("publish", spec=spec())
+        self.configure_delete_resources()
+        changed_identity = "sha256:" + "f" * 64
+        self.delete_image_tags = "\n".join(
+            f"{tag} {changed_identity if tag == self.source_image_tag else identity}"
+            for tag, identity in (line.split() for line in self.delete_image_tags.splitlines()))
+        self.source_image_identity = changed_identity
+        self.image_users = []
+        self.docker_calls.clear()
+
+        result = self.delete_project(project, delete_images=True)
+
+        self.assertEqual(result["projects"], [])
+        self.assertFalse(self.source_image_removed)
+        self.assertFalse(any(call[-1] == self.source_image_tag and call[1:4] ==
+                             ("image", "rm", "--no-prune") for call in self.docker_calls))
 
     def test_guest_delete_uses_empty_generation_for_project_without_current_release(self):
         self.fail_up = True

@@ -1225,4 +1225,44 @@ mod tests {
             assert!(!allowed_during_recovery(&stop, editing));
         }
     }
+
+    #[test]
+    fn deletion_choices_are_independent_and_only_apply_to_one_review() {
+        use super::{DeleteResource, Project, delete_title};
+
+        let project: Project = serde_json::from_value(serde_json::json!({
+            "name": "web", "config": {"generation": "current"}, "runtime": "stopped",
+            "history": [{"id":"latest","release":"rev","time":"","version":"","action":"배포","status":"성공"}]
+        }))
+        .unwrap();
+        let check = |request: &Request, volumes: bool, images: bool| {
+            let Request::Delete {
+                delete_volumes,
+                delete_images,
+                ..
+            } = request
+            else {
+                panic!("프로젝트 삭제 요청이 필요합니다.");
+            };
+            let title = delete_title(*delete_volumes, *delete_images);
+            assert_eq!(title.contains("볼륨"), volumes);
+            assert_eq!(title.contains("로컬 태그"), images);
+            let payload = serde_json::to_value(request).unwrap();
+            assert_eq!(payload["delete_volumes"], volumes);
+            assert_eq!(payload["delete_images"], images);
+            assert_eq!(payload["generation"], "current");
+            assert_eq!(payload["last_event"], "latest");
+        };
+        let mut request = project.delete_request().unwrap();
+        check(&request, false, false);
+        DeleteResource::Volumes.toggle(&mut request);
+        check(&request, true, false);
+        DeleteResource::Images.toggle(&mut request);
+        check(&request, true, true);
+        check(&project.delete_request().unwrap(), false, false);
+        DeleteResource::Volumes.toggle(&mut request);
+        check(&request, false, true);
+        DeleteResource::Images.toggle(&mut request);
+        check(&request, false, false);
+    }
 }
