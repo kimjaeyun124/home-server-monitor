@@ -1182,6 +1182,73 @@ mod tests {
     }
 
     #[test]
+    fn health_failure_is_a_subset_of_running_and_never_changes_log_follow_mode() {
+        use ssh::Health;
+        let mut failed = container("api", Some("shop"), "demo", "running");
+        failed.health = Some(Health::Unhealthy);
+        let target = Target::Logs(failed.clone());
+        let mut filter = Filter::default();
+        for (state, health, expected) in [
+            ("running", Some(Health::Unhealthy), true),
+            ("running", Some(Health::Starting), false),
+            ("running", Some(Health::Healthy), false),
+            ("running", None, false),
+            ("restarting", Some(Health::Unhealthy), false),
+            ("exited", Some(Health::Unhealthy), false),
+            ("paused", Some(Health::Unhealthy), false),
+        ] {
+            let mut next = failed.clone();
+            next.state = state.into();
+            next.health = health;
+            filter.change("", Scope::Unhealthy);
+            assert_eq!(filter.matches(&next), expected);
+            assert_eq!(container_status(&next).contains("검사 실패"), expected);
+            filter.change("", Scope::Running);
+            assert_eq!(filter.matches(&next), next.running());
+            filter.change("", Scope::Other);
+            assert_eq!(filter.matches(&next), !next.running());
+            assert_eq!(keep_log(&target, &next, true), next.running());
+        }
+    }
+
+    #[test]
+    fn health_filter_combines_project_and_image_without_retargeting_a_recovered_row() {
+        let item = |id: &str, name: &str, project: &str| {
+            let snapshot = serde_json::from_value(serde_json::json!({
+                "id":id.repeat(64),"name":name,"image":"registry/demo:1",
+                "state":"running", "health":"unhealthy"
+            }))
+            .unwrap();
+            let mut c = Container::from_snapshot(&snapshot).unwrap();
+            c.project = Some(project.into());
+            c
+        };
+        let mut items = [
+            item("a", "api", "shop"),
+            item("b", "worker", "shop"),
+            item("c", "api-dev", "dev"),
+        ];
+        let mut filter = Filter::default();
+        filter.change("SHOP demo:1", Scope::Unhealthy);
+        let group = Group::Compose("shop".into());
+        assert_eq!(filter.groups(&items)[&group].len(), 2);
+        let cursor = filter
+            .step(&items, None, false)
+            .unwrap()
+            .identifier()
+            .to_owned();
+        assert_eq!(cursor, "a".repeat(64));
+        items[0].health = Some(ssh::Health::Healthy);
+        assert_eq!(filter.groups(&items)[&group][0].name, "worker");
+        assert!(filter.chosen(&items, Some(&cursor)).is_none());
+        filter.folds().insert(group);
+        assert!(filter.step(&items, None, false).is_none());
+        filter.change("", Scope::All);
+        assert_eq!(filter.groups(&items).len(), 2);
+        assert!(filter.closed().is_empty());
+    }
+
+    #[test]
     fn filtering_temporarily_expands_groups_and_restores_manual_folds() {
         let mut filter = Filter::default();
         filter.folds().insert(Group::Running);
