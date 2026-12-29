@@ -809,6 +809,22 @@ fn leaders<'a>(items: &'a [Item], node: &str) -> Leaders<'a> {
     }
 }
 
+// 개요와 메뉴 막대 순위 모두 게스트 목록의 소수 첫째 자리 반올림을 따른다.
+pub(crate) fn guest_usage_percent(ratio: f64) -> String {
+    if !ratio.is_finite() || ratio < 0. {
+        return "—".into();
+    }
+    if ratio >= 1e6 {
+        return format!("{ratio:.2e}배");
+    }
+    let shown = (ratio.abs() * 1000.).round_ties_even() / 10.;
+    if ratio > 0. && shown == 0. {
+        "<0.1%".into()
+    } else {
+        format!("{shown:.1}%")
+    }
+}
+
 fn node_leaders(best: &Leaders<'_>, colors: Palette) -> Div {
     let rows = div()
         .flex()
@@ -852,7 +868,7 @@ fn node_leaders(best: &Leaders<'_>, colors: Palette) -> Div {
             )
             .into_any_element()
     };
-    let cpu = best.cpu.map(|(g, c)| (g, format!("{:.1}%", 100. * c)));
+    let cpu = best.cpu.map(|(g, c)| (g, guest_usage_percent(c)));
     let memory = best.memory.map(|(g, n)| {
         let mib = n as f64 / 1048576.;
         (
