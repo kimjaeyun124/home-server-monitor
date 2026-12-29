@@ -195,13 +195,15 @@ impl Dashboard {
                 let editable = write && editable(z, r);
                 entries.push(
                     item()
+                        .items_start()
+                        .flex_shrink_0()
                         .child(
                             col()
                                 .flex_1()
                                 .min_w_0()
                                 .gap(px(4.))
-                                .child(bold(address, 13.).truncate())
-                                .child(label(origin.to_owned(), 12., MUTED).truncate()),
+                                .child(bold(address, 13.).line_height(px(19.)))
+                                .child(label(origin.to_owned(), 12., MUTED).line_height(px(18.))),
                         )
                         .when(editable, |v| {
                             v.child(self.act(
