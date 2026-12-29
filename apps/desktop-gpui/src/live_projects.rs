@@ -277,15 +277,19 @@ impl DeleteResource {
             Self::Volumes => (
                 "delete-project-volumes",
                 "전용 데이터 볼륨",
-                "선택하면 이름이 있는 전용 볼륨과 데이터를 지웁니다. 프로젝트 밖에서 쓰는 볼륨이 있거나 소유권을 확인할 수 없으면 서비스 중지 전에 프로젝트 삭제를 중단합니다.",
+                "선택하면 이름 있는 전용 볼륨과 데이터를 지웁니다. 외부 컨테이너가 쓰거나 소유권이 불분명하면 서비스 중지 전에 프로젝트 삭제를 중단합니다. 보존한 볼륨 때문에 같은 프로젝트 이름을 쓸 수 없으면 다른 이름으로 배포하세요.",
             ),
             Self::Images => (
                 "delete-project-images",
                 "원본 이미지의 로컬 태그",
-                "선택하면 이 게스트에서 원본 태그를 정리합니다. 다른 태그나 컨테이너가 같은 이미지를 사용하거나 태그가 다른 이미지를 가리키면 해당 태그만 건너뜁니다.",
+                "선택하면 이 게스트에서 원본 태그를 정리합니다. 다이제스트로 지정한 이미지, 다른 태그나 컨테이너가 쓰는 이미지, 배포 때와 다른 이미지를 가리키는 태그는 제외합니다.",
             ),
         };
-        let action = if selected { "영구 삭제" } else { "보존" };
+        let action = match (self, selected) {
+            (_, false) => "보존",
+            (Self::Volumes, true) => "영구 삭제",
+            (Self::Images, true) => "조건부 정리",
+        };
         let color = if selected { 0xb22e36 } else { MUTED };
         row()
             .id(id)
@@ -340,8 +344,8 @@ fn delete_title(volumes: bool, images: bool) -> &'static str {
     match (volumes, images) {
         (false, false) => "프로젝트 영구 삭제",
         (true, false) => "프로젝트와 볼륨 영구 삭제",
-        (false, true) => "프로젝트와 로컬 태그 영구 삭제",
-        (true, true) => "프로젝트·볼륨·로컬 태그 영구 삭제",
+        (false, true) => "프로젝트 영구 삭제 및 로컬 태그 정리",
+        (true, true) => "프로젝트·볼륨 영구 삭제 및 로컬 태그 정리",
     }
 }
 
