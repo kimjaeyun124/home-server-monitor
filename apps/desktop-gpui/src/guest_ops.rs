@@ -103,15 +103,22 @@ fn volumes(bytes: &[u8]) -> Result<Vec<Volume>> {
         .lines()
         .skip(1)
     {
-        let mut parts = line.split_ascii_whitespace();
-        let Some(fs) = parts.next() else { continue };
-        let mut size = || parts.next()?.parse::<u64>().ok()?.checked_mul(1024);
+        // df의 앞 다섯 열만 분리해 마운트 경로 안과 끝의 공백을 보존한다.
+        let mut rest = line.trim_start_matches([' ', '\t']);
+        let mut field = || {
+            let (value, tail) = rest.split_once([' ', '\t'])?;
+            rest = tail.trim_start_matches([' ', '\t']);
+            Some(value)
+        };
+        let Some(fs) = field() else { continue };
+        let mut size = || field()?.parse::<u64>().ok()?.checked_mul(1024);
         let (Some(total), Some(used)) = (size(), size()) else {
             continue;
         };
         // 시스템 예약분 때문에 사용자에게 남은 용량은 전체에서 사용량을 뺀 값과 다를 수 있다.
         let available = size().filter(|n| *n <= total.saturating_sub(used));
-        let mount = parts.skip(1).collect::<Vec<_>>().join(" ");
+        let Some(_percent) = field() else { continue };
+        let mount = rest;
         if total == 0
             || !mount.starts_with('/')
             || mount.chars().any(char::is_control)
@@ -120,7 +127,7 @@ fn volumes(bytes: &[u8]) -> Result<Vec<Volume>> {
             continue;
         }
         rows.push(Volume {
-            mount,
+            mount: mount.to_owned(),
             used,
             total,
             available,
