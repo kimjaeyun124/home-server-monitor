@@ -360,6 +360,11 @@ def guest_source_images(base, owner):
     return sources
 
 
+def guest_source_candidates(sources):
+    # 다이제스트와 이미지 ID는 사전 조회에서도, 정리 결과에서도 로컬 태그 후보가 아니다.
+    return [tag for tag in sources if guest_local_tag(tag) == tag]
+
+
 def guest_remove_sources(sources):
     # 프로젝트 전용 태그가 정리된 뒤에도 다른 참조나 사용자가 있으면 원본은 보존한다.
     removed = 0
@@ -407,7 +412,7 @@ def guest_delete_preview_data(req, base):
         # 사용 중이거나 다른 태그와 공유하는 이미지는 실제 삭제 단계에서 다시 확인한다.
         sources = guest_source_images(base, owner)
         require(all(re.fullmatch(IMAGE, tag, re.ASCII) for tag in sources), CONFLICT)
-        images = guest_preview_names([tag for tag in sources if guest_local_tag(tag) == tag])
+        images = guest_preview_names(guest_source_candidates(sources))
     except (Failure, OSError, ValueError, LookupError, TypeError, AttributeError):
         images = None
 
@@ -452,6 +457,7 @@ def guest_delete(req, base):
     tags = guest_delete_tags(name, base)
     volumes = guest_delete_volumes(base, owner, containers) if delete_volumes else {}
     sources = guest_source_images(base, owner) if delete_images else {}
+    candidates = len(guest_source_candidates(sources))
     units = []
     if (base / "watch.py").exists():
         folder = Path.home() / ".config/systemd/user"
@@ -501,8 +507,10 @@ def guest_delete(req, base):
     result = [name + " · 프로젝트를 삭제했습니다.",
               f"전용 볼륨 {len(volumes)}개 삭제" if delete_volumes else "데이터 볼륨 유지",
               f"로컬 원본 이미지 {removed}개 삭제" if delete_images else "원본 이미지 유지"]
-    if removed < len(sources):
-        result.append(f"사용 중이거나 변경·미확인된 원본 {len(sources) - removed}개 제외")
+    if removed < candidates:
+        result.append(f"사용 중이거나 변경·미확인된 원본 {candidates - removed}개 제외")
+    if candidates < len(sources):
+        result.append(f"정리 대상이 아닌 원본 참조 {len(sources) - candidates}개")
     return dict(message=" · ".join(result), projects=projects())
 
 
