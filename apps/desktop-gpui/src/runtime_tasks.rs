@@ -486,6 +486,57 @@ mod tests {
     }
 
     #[test]
+    fn node_totals_include_unassigned_tasks_and_keep_failure_scope_when_switching() {
+        let tasks: Vec<_> = (0..20)
+            .map(|i| {
+                let mut row = task(match i {
+                    0 | 2 | 4 | 6 | 8 | 10 => "Failed 2 minutes ago",
+                    12 | 17 => "rEjEcTeD",
+                    19 => "Pending",
+                    _ => "Running",
+                });
+                row.node = match i {
+                    17 => " ",
+                    19 => "",
+                    n if n % 2 == 0 => " worker-a ",
+                    _ => "worker-b",
+                }
+                .into();
+                row
+            })
+            .collect();
+        let counts = node_counts(&tasks);
+        assert_eq!(counts.len(), 3);
+        assert_eq!(
+            (counts["worker-a"].total, counts["worker-a"].failed),
+            (10, 7)
+        );
+        assert_eq!(
+            (counts["worker-b"].total, counts["worker-b"].failed),
+            (8, 0)
+        );
+        assert_eq!((counts[""].total, counts[""].failed), (2, 1));
+        let mut history = History::default();
+        let indices = |h: &History| h.rows(&tasks).map(|(i, _)| i).collect::<Vec<_>>();
+        history.select_node(Some("worker-a".into()));
+        history.select(Kind::Failed, 1);
+        assert_eq!(indices(&history), [10, 12]);
+        history.expanded = Some(12);
+        history.select_node(Some("worker-b".into()));
+        assert_eq!(history.page, 0);
+        assert!(history.expanded.is_none() && history.kind == Kind::Failed);
+        assert!(indices(&history).is_empty());
+        assert_eq!(history.matching(&tasks, Kind::Running).count(), 8);
+        history.select_node(Some(String::new()));
+        assert_eq!(indices(&history), [17]);
+        history.select(Kind::All, 0);
+        assert_eq!(indices(&history), [17, 19]);
+        history.select_node(None);
+        assert_eq!(indices(&history), [0, 1, 2, 3, 4]);
+        assert_eq!(history.matching(&tasks, Kind::Failed).count(), 8);
+    }
+
+    #[test]
     fn navigates_after_filtering_without_reordering_or_losing_the_original_index() {
         let tasks = (0..20)
             .map(|i| {
