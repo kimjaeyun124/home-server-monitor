@@ -48,7 +48,7 @@ struct CandidatePage {
     rows: Vec<(usize, Option<usize>)>,
 }
 
-fn reference(body: &str) -> Option<(&str, Expression)> {
+fn name_prefix(body: &str) -> Option<&str> {
     let n = body
         .bytes()
         .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
@@ -56,7 +56,12 @@ fn reference(body: &str) -> Option<(&str, Expression)> {
     if n == 0 || n > 128 || body.as_bytes()[0].is_ascii_digit() {
         return None;
     }
-    let (name, rest) = body.split_at(n);
+    Some(&body[..n])
+}
+
+fn reference(body: &str) -> Option<(&str, Expression)> {
+    let name = name_prefix(body)?;
+    let rest = &body[name.len()..];
     let expression = if rest.is_empty() {
         Expression::Direct
     } else {
@@ -155,17 +160,17 @@ fn candidates(yaml: &str) -> Vec<Candidate> {
         stack.clear();
         let mut bytes = source.bytes().enumerate().peekable();
         while let Some((i, b)) = bytes.next() {
-            if b == b'$' {
-                if bytes.next_if(|(_, b)| *b == b'$').is_some() {
+            let found = match b {
+                b'$' if bytes.next_if(|(_, b)| *b == b'$').is_some() => continue,
+                b'$' if bytes.next_if(|(_, b)| *b == b'{').is_some() => {
+                    stack.push(i + 2);
                     continue;
                 }
-                if bytes.next_if(|(_, b)| *b == b'{').is_some() {
-                    stack.push(i + 2);
-                }
-            } else if b == b'}'
-                && let Some(start) = stack.pop()
-                && let Some((name, kind)) = reference(&source[start..i])
-            {
+                b'$' => name_prefix(&source[i + 1..]).map(|name| (name, Expression::Direct)),
+                b'}' => stack.pop().and_then(|start| reference(&source[start..i])),
+                _ => continue,
+            };
+            if let Some((name, kind)) = found {
                 let expression = if stack.is_empty() {
                     kind
                 } else {
@@ -274,7 +279,7 @@ impl Inspector {
             .bg(rgb(0xf6f8fc));
         if self.rows.is_empty() {
             return panel.child(label(
-                "한 줄 안에 완성된 ${NAME} 형식의 변수 후보를 찾지 못했습니다.",
+                "한 줄 안에 완성된 $NAME 또는 ${NAME} 형식의 변수 후보를 찾지 못했습니다.",
                 12.,
                 MUTED,
             ));
@@ -326,7 +331,7 @@ impl Inspector {
                 });
         }
         panel = panel.child(nav).child(label(
-            "한 줄 안의 ${NAME} 표현만 찾습니다. 실제 치환 여부는 배포 시 결정됩니다.",
+            "각 줄에서 $NAME과 ${NAME}을 찾습니다. 실제 치환 여부는 배포 시 결정됩니다.",
             12.,
             MUTED,
         ));
