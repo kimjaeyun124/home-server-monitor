@@ -180,6 +180,19 @@ impl HistoryCursor {
         (matches.next().is_none() && i / PER_PAGE == self.page(rows.len())).then_some(i)
     }
 
+    fn click(&mut self, rows: &[Entry<'_>], name: &str, id: &str) {
+        // 복귀할 때는 키보드 이동 대신 사용자가 보던 스크롤 위치를 유지한다.
+        self.reveal.set(false);
+        self.selected = (!id.trim().is_empty()).then(|| (name.into(), id.into()));
+        // 로그 조회는 필터 전 프로젝트 이력에서 ID를 찾으므로 숨겨진 중복도 제외한다.
+        if !self.position(rows).is_some_and(|i| {
+            let history = &rows[i].project.history;
+            history.iter().filter(|e| e.id == id).count() == 1
+        }) {
+            self.selected = None;
+        }
+    }
+
     fn search(&mut self, zone: Zone, all: &[Project], text: &str, scope: Scope, days: &Days) {
         *self = Self::default();
         if text.trim().is_empty() && !days.filtered() {
@@ -672,6 +685,23 @@ impl Dashboard {
                 name: name.clone(),
                 target: e.id.clone(),
             };
+            let project = name.clone();
+            let id = e.id.clone();
+            let remember =
+                move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                    let p = &mut this.projects;
+                    if let Some(t) = &mut p.timeline {
+                        let mut rows = Entry::select(
+                            p.zone,
+                            p.list.as_deref().unwrap_or_default(),
+                            &t.search.read(cx).text,
+                            t.scope,
+                        );
+                        t.days.apply(p.zone, &mut rows);
+                        t.cursor.click(&rows, &project, &id);
+                        cx.notify();
+                    }
+                };
             let detail = format!("{}  ·  {}", name, e.version);
             let color = match e.status.as_str() {
                 "성공" => GREEN,
@@ -742,22 +772,26 @@ impl Dashboard {
                                     )
                                     .child(label(self.projects.zone.display(&e.time), 11., MUTED)),
                             )
+                            .on_click(cx.listener(remember.clone()))
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.projects.select_row(name.clone());
                                 w.focus(&this.focus, cx);
                                 cx.notify();
                             })),
                     )
-                    .child(self.project_button(
-                        ("history-log", i),
-                        if latest_failures {
-                            "실패 로그"
-                        } else {
-                            "로그"
-                        },
-                        target,
-                        cx,
-                    )),
+                    .child(
+                        self.project_button(
+                            ("history-log", i),
+                            if latest_failures {
+                                "실패 로그"
+                            } else {
+                                "로그"
+                            },
+                            target,
+                            cx,
+                        )
+                        .on_click(cx.listener(remember)),
+                    ),
             );
             if let Some(failure) = entry.failure {
                 panel = panel.child(self.failure_context(i, entry.project, failure, cx));
