@@ -295,4 +295,22 @@ mod tests {
         assert_eq!(capacity(0), "0 KiB");
         assert_eq!(capacity(1 << 40), "1.00 TiB");
     }
+
+    #[test]
+    fn coverage_notice_counts_unknowns_before_filtering_without_assuming_more_mounts() {
+        let mut items = (0..63)
+            .map(|_| vol("/data", 100, 20, Some(0)))
+            .collect::<Vec<_>>();
+        assert!(volume_notice(&items).is_none());
+        items[1].available = None;
+        assert_eq!(volume_notice(&items).unwrap(), "필터 전 여유 미확인 1개");
+        items.push(vol("/other", 100, 90, None));
+        let notice = volume_notice(&items).unwrap();
+        assert!(notice.contains("64개 기준"));
+        assert!(notice.contains("미확인 2개"));
+        items[1].available = Some(0);
+        items[63].available = Some(3);
+        let notice = volume_notice(&items).unwrap();
+        assert!(notice.contains("64개 기준") && !notice.contains("미확인"));
+    }
 }

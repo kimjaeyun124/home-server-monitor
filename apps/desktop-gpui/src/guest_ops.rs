@@ -222,4 +222,21 @@ mod tests {
         assert_eq!(list[1].mount, "/media/My Disk");
         assert!(volumes(b"fs\n/dev/a 0 1 1 1% /").is_err());
     }
+
+    #[test]
+    fn guest_volume_limit_applies_to_accepted_paths_only() {
+        for n in [63, 64, 65] {
+            let mut input = String::from("fs blocks used available percent mount\n");
+            for i in 0..n {
+                input.push_str("tmpfs 1024 64 960 6% /tmp\n");
+                input.push_str(&format!("/dev/data 1024 64 960 6% /data/{i}\n"));
+            }
+            let listed = volumes(input.as_bytes()).unwrap();
+            assert_eq!(listed.len(), n.min(64));
+            assert_eq!(
+                listed.last().unwrap().mount,
+                format!("/data/{}", n.min(64) - 1)
+            );
+        }
+    }
 }
