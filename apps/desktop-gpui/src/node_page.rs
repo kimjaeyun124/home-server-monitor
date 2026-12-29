@@ -689,6 +689,67 @@ mod tests {
     }
 
     #[test]
+    fn vcpu_ranking_compares_unrounded_usage_on_the_running_node() {
+        let mut items = fixtures();
+        for (i, item) in items.iter_mut().enumerate() {
+            item.maxcpu = Some(if i == 1 { 8 } else { 2 });
+        }
+        items[0].cpu = Some(0.9);
+        items[1].cpu = Some(0.6);
+        let ranking = Ranking {
+            metric: Metric::Vcpu,
+            ..Ranking::default()
+        };
+        let ids = |items: &[Item]| {
+            ranking
+                .for_node(items, "lab")
+                .iter()
+                .map(|v| v.guest.vmid)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(Ranking::default().for_node(&items, "lab")[0].guest.vmid, 13);
+        assert_eq!(ids(&items), [12, 13, 14]);
+        assert_eq!(
+            vcpu_text(Metric::Vcpu.read(&items[1]).unwrap()),
+            "4.80 vCPU"
+        );
+        items[1].cpu = Some(0.225);
+        assert_eq!(ids(&items), [12, 13, 14]);
+        items[0].cpu = Some(0.900001);
+        assert_eq!(ids(&items), [13, 12, 14]);
+        items[1].cpu = Some(1.2);
+        assert_eq!(
+            vcpu_text(Metric::Vcpu.read(&items[1]).unwrap()),
+            "9.60 vCPU"
+        );
+        assert_eq!(vcpu_text(0.), "0.00 vCPU");
+        assert_eq!(vcpu_text(0.0001), "0.01 vCPU 미만");
+    }
+
+    #[test]
+    fn vcpu_ranking_omits_invalid_measurements_instead_of_inventing_a_zero() {
+        let mut items = fixtures();
+        let ranking = Ranking {
+            metric: Metric::Vcpu,
+            ..Ranking::default()
+        };
+        assert!(ranking.for_node(&items, "lab").is_empty());
+        items[0].maxcpu = Some(0);
+        assert!(Metric::Vcpu.read(&items[0]).is_none());
+        items[0].maxcpu = Some(2);
+        for cpu in [
+            None,
+            Some(-0.1),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(f64::MAX),
+        ] {
+            items[0].cpu = cpu;
+            assert!(ranking.for_node(&items, "lab").is_empty());
+        }
+    }
+
+    #[test]
     fn root_ranking_requires_a_local_running_container_and_a_measured_limit() {
         let mut items = fixtures();
         let ranking = Ranking {
