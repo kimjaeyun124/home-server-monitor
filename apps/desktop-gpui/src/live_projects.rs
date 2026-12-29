@@ -1272,7 +1272,10 @@ impl Dashboard {
 
 #[cfg(test)]
 mod tests {
-    use super::{Request, allowed_during_recovery};
+    use super::{
+        DeleteAttempt, DeleteResource, Project, Request, Response, Runtime,
+        allowed_during_recovery, delete_title, update_delete_warnings,
+    };
 
     #[test]
     fn recovery_preserves_open_drafts_until_the_form_is_closed() {
@@ -1302,15 +1305,17 @@ mod tests {
         }
     }
 
-    #[test]
-    fn deletion_choices_are_independent_and_only_apply_to_one_review() {
-        use super::{DeleteResource, Project, delete_title};
-
-        let project: Project = serde_json::from_value(serde_json::json!({
-            "name": "web", "config": {"generation": "current"}, "runtime": "stopped",
+    fn delete_project(name: &str) -> Project {
+        serde_json::from_value(serde_json::json!({
+            "name": name, "config": {"generation": "current"}, "runtime": "stopped",
             "history": [{"id":"latest","release":"rev","time":"","version":"","action":"배포","status":"성공"}]
         }))
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn deletion_choices_are_independent_and_only_apply_to_one_review() {
+        let project = delete_project("web");
         let check = |request: &Request, volumes: bool, images: bool| {
             let Request::Delete {
                 delete_volumes,
@@ -1342,5 +1347,83 @@ mod tests {
         check(&request, false, true);
         DeleteResource::Images.toggle(&mut request);
         check(&request, false, false);
+    }
+
+    fn list_reply(projects: Vec<Project>) -> Result<Response, &'static str> {
+        Ok(Response {
+            projects: Some(projects),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn failed_delete_keeps_the_warning_but_resets_both_choices_after_refresh() {
+        let mut request = delete_project("web").delete_request().unwrap();
+        DeleteResource::Volumes.toggle(&mut request);
+        DeleteResource::Images.toggle(&mut request);
+        let attempt = || DeleteAttempt::for_request(&request);
+        let mut warnings = Vec::new();
+        update_delete_warnings(&mut warnings, attempt(), &Err("승인 전 연결 실패"));
+        assert!(warnings.is_empty());
+
+        let failure = Ok(Response {
+            error: "삭제 실패".into(),
+            projects: Some(vec![]),
+            ..Default::default()
+        });
+        update_delete_warnings(&mut warnings, attempt(), &failure);
+        update_delete_warnings(&mut warnings, None, &failure);
+        let mut refreshed = delete_project("web");
+        refreshed.runtime = Some(Runtime::Missing);
+        refreshed.history[0].id = "older".into();
+        let list = list_reply(vec![refreshed]);
+        update_delete_warnings(&mut warnings, None, &list);
+        let projects = list.unwrap().projects.unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].matches(&projects[0]));
+        assert!(matches!(
+            projects[0].delete_request(),
+            Some(Request::Delete {
+                delete_volumes: false,
+                delete_images: false,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn lost_delete_replies_are_tracked_per_project_until_replaced_or_removed() {
+        let mut warnings = Vec::new();
+        let mut web = delete_project("web");
+        let api = delete_project("api");
+        let attempt = |p: &Project| DeleteAttempt::for_request(&p.delete_request().unwrap());
+        let lost = Err(crate::ssh::deploy::UNKNOWN);
+        for project in [&web, &api, &web] {
+            update_delete_warnings(&mut warnings, attempt(project), &lost);
+        }
+        assert_eq!(warnings.len(), 2);
+        web.config.as_mut().unwrap().generation = "new".into();
+        web.history[0].id = "new".into();
+        let list = list_reply(vec![web, delete_project("api")]);
+        update_delete_warnings(&mut warnings, None, &list);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].matches(&api));
+        update_delete_warnings(&mut warnings, attempt(&api), &list_reply(vec![]));
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn failed_first_deployment_requires_a_shared_event_even_with_the_same_name() {
+        let mut web = delete_project("web");
+        web.config = None;
+        web.runtime = Some(Runtime::Missing);
+        web.history[0].status = "실패".into();
+        let attempt = DeleteAttempt::for_request(&web.delete_request().unwrap()).unwrap();
+        let mut next = delete_project("web");
+        next.history[0].id = "other".into();
+        next.history.extend(web.history);
+        assert!(attempt.matches(&next));
+        next.history.pop();
+        assert!(!attempt.matches(&next));
     }
 }
