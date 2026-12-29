@@ -85,6 +85,18 @@ impl Project {
         };
         Some((generation, &last.id))
     }
+
+    // 추가 삭제 범위는 한 번의 확인에만 적용한다. 같은 프로젝트를 다시 열어도 모두 보존한다.
+    pub fn delete_request(&self) -> Option<Request> {
+        let (generation, last_event) = self.deletion_ids()?;
+        Some(Request::Delete {
+            name: self.name.clone(),
+            generation: generation.into(),
+            last_event: last_event.into(),
+            delete_volumes: false,
+            delete_images: false,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
@@ -159,6 +171,8 @@ pub enum Request {
         name: String,
         generation: String,
         last_event: String,
+        delete_volumes: bool,
+        delete_images: bool,
     },
 }
 

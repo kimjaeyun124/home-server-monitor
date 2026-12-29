@@ -42,7 +42,7 @@ def vm_deploy_check(listing=False):
     run(["docker", "compose", "ls", "-q"], "VM의 Docker Compose 설치 및 실행 권한 확인", timeout=15)
 
 
-def guest_docker_command(args, model):
+def guest_docker_command(args, model, cleanup=None):
     # 원본 YAML 해석과 레지스트리 조회는 SSH 사용자로 유지한다.
     if args[1:3] == ["buildx", "imagetools"] or args[-4:] == ["config", "--format", "json", "--no-env-resolution"]:
         return args, None
@@ -58,13 +58,18 @@ def guest_docker_command(args, model):
                 "배포 프로젝트와 Compose 경로를 다시 확인하세요.")
         command = SUDO_DOCKER + args[1:6] + ["--env-file", "/dev/null", "-f", "-"] + args[10:]
         return command, model if model is not None else frozen.read_bytes()
-    # 삭제 권한은 전체 ID와 앱이 만든 버전 태그에만 사용한다. 강제 삭제와 볼륨 삭제는 허용하지 않는다.
+    # 추가 삭제는 서버에서 다시 확인한 이름 하나만 허용한다. 강제 삭제나 일괄 정리는 하지 않는다.
+    if args[1:3] == ["volume", "rm"]:
+        require(len(args) == 4 and cleanup == ("volume", args[3])
+                and re.fullmatch(f"hsp-{NAME}_[a-zA-Z0-9._-]+", args[3]), CONFLICT)
+        return SUDO_DOCKER + args[1:], None
     if (args[1] in ("stop", "rm") and args[2:] != ["-f", ROUTER]) or args[1:3] == ["network", "rm"]:
         ids = args[3:] if args[1] == "network" else args[2:]
         require(ids and all(re.fullmatch("[0-9a-f]{64}", item) for item in ids), CONFLICT)
         return SUDO_DOCKER + args[1:], None
     if args[1:4] == ["image", "rm", "--no-prune"]:
-        require(len(args) == 5 and re.fullmatch(f"hsp-{NAME}-s[0-9]+:{REV}", args[4]), CONFLICT)
+        require(len(args) == 5 and (re.fullmatch(f"hsp-{NAME}-s[0-9]+:{REV}", args[4])
+                or (cleanup == ("image", args[4]) and guest_local_tag(args[4]) == args[4])), CONFLICT)
         return SUDO_DOCKER + args[1:], None
     require(args[1] in ("ps", "pull", "tag", "inspect")
             or args[1:4] == ["image", "ls", "--no-trunc"]
@@ -277,7 +282,7 @@ def guest_delete_resources(name, owner, release):
 
 
 def guest_delete_tags(name, base):
-    # 원본 태그와 볼륨은 보존한다. 배포 이후 다른 이미지에 재사용된 태그도 지우지 않는다.
+    # 배포 전용 태그가 다른 이미지에 재사용됐으면 중지 전 차단한다.
     tagged = {}
     for path in base.glob("*/ids.json"):
         for index, image in enumerate(read(path).values()):
@@ -295,7 +300,85 @@ def guest_delete_tags(name, base):
     return result
 
 
+def guest_delete_volumes(base, owner, containers):
+    project = "hsp-" + base.name
+    # Compose가 실제로 사용한 구성과 Docker의 두 소유권 라벨이 모두 일치해야 한다.
+    declared = set()
+    for path in base.glob("*/frozen.json"):
+        for key, spec in (read(path).get("volumes") or {}).items():
+            if (not spec.get("external") and not spec.get("driver_opts")
+                    and (spec.get("labels") or {}).get(OWNER) == owner):
+                declared.add(key)
+    names = run(["docker", "volume", "ls", "--filter", "label=com.docker.compose.project=" + project,
+                 "--format", "{{.Name}}"], "데이터 볼륨 목록 확인")
+    fmt = ('[{{json .Driver}},{{json .CreatedAt}},{{json (index .Labels "com.docker.compose.project")}},'
+           '{{json (index .Labels "com.docker.compose.volume")}},{{json (index .Labels "io.hsp.owner")}},'
+           '{{json .Options}}]')
+    volumes = {}
+    for name in names.splitlines():
+        require(name.startswith(project + "_") and re.fullmatch("[a-zA-Z0-9._-]+", name), CONFLICT)
+        driver, created, group, key, tag, options = json.loads(run(
+            ["docker", "volume", "inspect", "--format", fmt, name], "데이터 볼륨 소유 확인"))
+        require(group == project and tag == owner and key in declared and name == project + "_" + key
+                and driver == "local" and not options and created, "소유권을 확인할 수 없는 볼륨이 있습니다.")
+        users = run(["docker", "ps", "-aq", "--no-trunc", "--filter", "volume=" + name],
+                    "데이터 볼륨 사용 확인")
+        require(set(users.splitlines()).issubset(containers), "다른 컨테이너가 사용하는 볼륨은 삭제할 수 없습니다.")
+        volumes[name] = created
+    return volumes
+
+
+def guest_local_tag(image):
+    # 다이제스트 참조나 이미지 ID로 지우면 여러 태그에 영향을 줄 수 있다.
+    tag = image.removeprefix("docker.io/").removeprefix("library/")
+    if (not re.fullmatch(IMAGE, tag, re.ASCII) or "@" in tag or not tag[0].isalnum()
+            or tag.startswith("sha256:") or re.fullmatch("[a-f0-9]{12,64}", tag)
+            or re.fullmatch(f"hsp-{NAME}-s[0-9]+:{REV}", tag)):
+        return None
+    return tag if ":" in tag.rsplit("/", 1)[-1] else tag + ":latest"
+
+
+def guest_source_images(base, owner):
+    # 삭제 요청에서 임의의 이미지명을 받지 않는다. 서비스별로 고정해 둔 이미지 ID를 사용한다.
+    sources = {}
+    for path in base.glob("*/spec.json"):
+        spec = read(path)
+        require(spec.get("owner") == owner, CONFLICT)
+        ids = read(path.parent / "ids.json")
+        for service, origin in spec.get("images", {}).items():
+            image = origin["image"]
+            identity = ids[service]
+            require(re.fullmatch("sha256:[0-9a-f]{64}", identity), CONFLICT)
+            sources.setdefault(guest_local_tag(image) or image, set()).add(identity)
+    return sources
+
+
+def guest_remove_sources(sources):
+    # 프로젝트 전용 태그가 정리된 뒤에도 다른 참조나 사용자가 있으면 원본은 보존한다.
+    removed = 0
+    for tag, ids in sources.items():
+        if guest_local_tag(tag) != tag:
+            continue
+        rows = run(["docker", "image", "ls", "--no-trunc", "--format", "{{.Repository}}:{{.Tag}} {{.ID}}"],
+                   "원본 이미지 사용 확인")
+        tags = dict(row.split() for row in rows.splitlines())
+        identity = tags.get(tag)
+        if identity not in ids or any(v == identity and k != tag for k, v in tags.items()):
+            continue
+        if run(["docker", "ps", "-aq", "--no-trunc", "--filter", "ancestor=" + identity],
+               "다른 컨테이너의 이미지 사용 확인"):
+            continue
+        if run(["docker", "image", "inspect", tag, "--format", "{{.Id}}"], "원본 태그 재확인") != identity:
+            continue
+        run(["docker", "image", "rm", "--no-prune", tag], "로컬 원본 이미지 삭제", cleanup=("image", tag))
+        removed += 1
+    return removed
+
+
 def guest_delete(req, base):
+    delete_volumes = req.get("delete_volumes", False)
+    delete_images = req.get("delete_images", False)
+    require(type(delete_volumes) is bool and type(delete_images) is bool, "삭제 옵션을 다시 확인하세요.")
     name = base.name
     current = guest_delete_files(base, req)
     owner = read(base / "owner.json")
@@ -304,6 +387,8 @@ def guest_delete(req, base):
     release = current["release"] if current else None
     containers, networks = guest_delete_resources(name, owner, release)
     tags = guest_delete_tags(name, base)
+    volumes = guest_delete_volumes(base, owner, containers) if delete_volumes else {}
+    sources = guest_source_images(base, owner) if delete_images else {}
     units = []
     if (base / "watch.py").exists():
         folder = Path.home() / ".config/systemd/user"
@@ -339,9 +424,20 @@ def guest_delete(req, base):
         run(["systemctl", "--user", "daemon-reload"], "자동 배포 설정 정리")
     guest_delete_files(base, req)
     require(read(base / "owner.json") == owner, CONFLICT)
+    if delete_volumes:
+        # 볼륨에는 불변 ID가 없어 컨테이너를 정리한 뒤 생성 시각과 연결 상태를 다시 대조한다.
+        require(guest_delete_volumes(base, owner, []) == volumes,
+                "볼륨 상태가 변경되었습니다. 다시 확인하세요.")
+        for volume in volumes:
+            run(["docker", "volume", "rm", volume], "프로젝트 데이터 볼륨 삭제", cleanup=("volume", volume))
+    removed = guest_remove_sources(sources)
     shutil.rmtree(base)
-    return dict(message=name + " · 프로젝트를 삭제했습니다. 데이터 볼륨과 원본 이미지는 유지됩니다.",
-                projects=projects())
+    result = [name + " · 프로젝트를 삭제했습니다.",
+              f"전용 볼륨 {len(volumes)}개 삭제" if delete_volumes else "데이터 볼륨 유지",
+              f"로컬 원본 이미지 {removed}개 삭제" if delete_images else "원본 이미지 유지"]
+    if removed < len(sources):
+        result.append(f"사용 중이거나 변경·미확인된 원본 {len(sources) - removed}개 제외")
+    return dict(message=" · ".join(result), projects=projects())
 
 
 def guest_control(name, current, action):

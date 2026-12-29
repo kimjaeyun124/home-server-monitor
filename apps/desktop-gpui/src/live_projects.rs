@@ -250,6 +250,101 @@ fn delete_control(
         )
 }
 
+#[derive(Clone, Copy)]
+enum DeleteResource {
+    Volumes,
+    Images,
+}
+
+impl DeleteResource {
+    fn toggle(self, request: &mut Request) {
+        if let Request::Delete {
+            delete_volumes,
+            delete_images,
+            ..
+        } = request
+        {
+            let selected = match self {
+                Self::Volumes => delete_volumes,
+                Self::Images => delete_images,
+            };
+            *selected = !*selected;
+        }
+    }
+
+    fn checkbox(self, selected: bool, cx: &Context<Dashboard>) -> Stateful<Div> {
+        let (id, title, detail) = match self {
+            Self::Volumes => (
+                "delete-project-volumes",
+                "전용 데이터 볼륨",
+                "이 프로젝트가 소유한 이름 있는 Docker 볼륨과 그 안의 데이터",
+            ),
+            Self::Images => (
+                "delete-project-images",
+                "원본 이미지의 로컬 태그",
+                "이 게스트에서 다른 프로젝트나 컨테이너와 공유하지 않는 원본 태그",
+            ),
+        };
+        let action = if selected { "영구 삭제" } else { "보존" };
+        let color = if selected { 0xb22e36 } else { MUTED };
+        row()
+            .id(id)
+            .role(gpui::Role::CheckBox)
+            .aria_label(format!("{title} · {action} · {detail}"))
+            .aria_toggled(selected.into())
+            .gap(px(10.))
+            .p(px(10.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(if selected { 0xf1b9b8 } else { LINE }))
+            .bg(rgb(if selected { 0xfff0ee } else { 0xffffff }))
+            .hover(move |s| s.border_color(rgb(color)))
+            .cursor_pointer()
+            .child(
+                row()
+                    .size(px(16.))
+                    .flex_shrink_0()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(rgb(color))
+                    .when(selected, |v| {
+                        v.bg(rgb(color)).child(label("✓", 12., 0xffffff))
+                    }),
+            )
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(3.))
+                    .child(bold(title, 13.))
+                    .child(label(detail, 12., MUTED)),
+            )
+            .child(
+                label(action, 12., color)
+                    .flex_shrink_0()
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if event.click_count() == 1
+                    && let Some(request) = this.projects.pending.as_mut()
+                {
+                    self.toggle(request);
+                    cx.notify();
+                }
+            }))
+    }
+}
+
+fn delete_title(volumes: bool, images: bool) -> &'static str {
+    match (volumes, images) {
+        (false, false) => "프로젝트 영구 삭제",
+        (true, false) => "프로젝트와 볼륨 영구 삭제",
+        (false, true) => "프로젝트와 로컬 태그 영구 삭제",
+        (true, true) => "프로젝트·볼륨·로컬 태그 영구 삭제",
+    }
+}
+
 impl Dashboard {
     pub(super) fn load_guest_projects(&mut self, refresh: bool, cx: &mut Context<Self>) {
         let p = &self.projects;
@@ -844,7 +939,7 @@ impl Dashboard {
             );
         }
         if allowed && project.runtime.is_some() && self.monitor.read(cx).pve.active {
-            if let Some((generation, last_event)) = project.deletion_ids() {
+            if let Some(request) = project.delete_request() {
                 detail = detail.child(
                     row()
                         .border_t_1()
@@ -858,17 +953,8 @@ impl Dashboard {
                             MUTED,
                         ))
                         .child(
-                            self.project_button(
-                                "delete-project",
-                                "프로젝트 삭제",
-                                Request::Delete {
-                                    name: name.clone(),
-                                    generation: generation.into(),
-                                    last_event: last_event.into(),
-                                },
-                                cx,
-                            )
-                            .ml_auto(),
+                            self.project_button("delete-project", "프로젝트 삭제", request, cx)
+                                .ml_auto(),
                         ),
                 );
             } else {
@@ -948,6 +1034,8 @@ impl Dashboard {
         if let Request::Delete {
             generation,
             last_event,
+            delete_volumes,
+            delete_images,
             ..
         } = req
         {
@@ -964,7 +1052,10 @@ impl Dashboard {
                     .child(bold("실행 중인 서비스가 중단됩니다. 삭제 후에는 복구할 수 없습니다.", 14.).text_color(rgb(0xb22e36)))
                     .child(label("서비스 컨테이너, 전용 네트워크와 앱 전용 버전 태그를 삭제합니다.", 13., INK))
                     .child(label("프로젝트 설정, 환경 변수, 이력과 로그를 영구 삭제합니다. 앱이 만든 프록시 경로가 있으면 함께 삭제합니다.", 13., INK))
-                    .child(label("원본 이미지, 데이터 볼륨과 외부 DNS 레코드는 유지합니다.", 13., MUTED));
+                    .child(bold("추가 삭제 항목", 13.))
+                    .child(DeleteResource::Volumes.checkbox(*delete_volumes, cx))
+                    .child(DeleteResource::Images.checkbox(*delete_images, cx))
+                    .child(label("공유 중이거나 소유권이 불분명한 리소스는 보호합니다. 레지스트리 이미지와 외부 DNS 레코드는 유지합니다.", 12., MUTED));
             } else {
                 view = view.child(label(
                     "삭제 대상이나 배포 상태가 바뀌었습니다. 목록을 다시 조회하세요.",
@@ -1079,8 +1170,17 @@ impl Dashboard {
                     )),
                 )
                 .when(can_confirm, |v| {
-                    let confirm = if matches!(req, Request::Delete { .. }) {
-                        delete_control("confirm-project", "프로젝트 영구 삭제", true)
+                    let confirm = if let Request::Delete {
+                        delete_volumes,
+                        delete_images,
+                        ..
+                    } = req
+                    {
+                        delete_control(
+                            "confirm-project",
+                            delete_title(*delete_volumes, *delete_images),
+                            true,
+                        )
                     } else {
                         control("confirm-project", verb, true)
                     };

@@ -46,13 +46,13 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-def run(args, title, log=None, timeout=60, cwd=None, sensitive=False, model=None):
+def run(args, title, log=None, timeout=60, cwd=None, sensitive=False, model=None, cleanup=None):
     # Docker, Git의 진단 메시지에 포함된 명령 인자와 비밀 값을 그대로 내보내지 않는다.
     if log is not None:
         log.append("› " + title)
     payload = None
     if GUEST_HOST and VM_SUDO and args[0] == "docker":
-        args, payload = guest_docker_command(args, model)
+        args, payload = guest_docker_command(args, model, cleanup)
     try:
         with tempfile.TemporaryFile() as output:
             proc = subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL if payload is None else None,
