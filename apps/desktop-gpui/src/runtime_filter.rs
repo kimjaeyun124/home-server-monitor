@@ -181,6 +181,36 @@ mod tests {
     }
 
     #[test]
+    fn clearing_attention_within_one_project_preserves_the_exact_group() {
+        let mut catalog = Catalog::default();
+        catalog.compose.insert(
+            "hsp-api".into(),
+            vec![container("web", "running"), container("worker", "exited")],
+        );
+        catalog
+            .compose
+            .insert("hsp-api-dev".into(), vec![container("web", "exited")]);
+        catalog.local.push(container("web", "running"));
+        let mut f = Filter::for_project("api");
+        f.attention = true;
+        assert_eq!(f.select(&catalog, "").count, 1);
+        assert!(f.clear_project_attention());
+        assert_eq!(f.group.as_deref(), Some("hsp-api"));
+        assert!(f.scope == Scope::Compose && !f.attention);
+        assert_eq!(f.select(&catalog, "").count, 2);
+        assert!(!f.clear_project_attention());
+        for scope in [Scope::All, Scope::Compose, Scope::Swarm, Scope::Local] {
+            let mut unscoped = Filter {
+                scope,
+                attention: true,
+                ..Filter::default()
+            };
+            assert!(!unscoped.clear_project_attention());
+            assert!(unscoped.attention && unscoped.scope == scope);
+        }
+    }
+
+    #[test]
     fn deployment_group_does_not_admit_similar_names_or_unrelated_resources() {
         let mut c = Catalog::default();
         c.compose.insert(
