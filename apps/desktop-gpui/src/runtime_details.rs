@@ -1,10 +1,12 @@
 //! 실행 현황에 이미 조회된 값만 펼친다. 로그와 Swarm 작업 조회는 별도 버튼에서만 시작한다.
 use super::*;
+use runtime_filter::Origin;
 use std::cell::Cell;
 
 #[derive(Default)]
 pub(super) struct Selection {
     id: Option<String>,
+    pending: Option<Origin>,
     copied: Option<&'static str>,
     reveal: Cell<bool>,
 }
@@ -23,6 +25,7 @@ impl Selection {
     fn set(&mut self, id: Option<String>) {
         self.reveal.set(id.is_some());
         self.id = id;
+        self.pending = None;
         self.copied = None;
     }
 
@@ -31,11 +34,29 @@ impl Selection {
     }
 
     pub(super) fn close(&mut self) -> bool {
-        if self.id.is_none() {
-            return false;
-        }
+        let opened = self.id.is_some();
         self.set(None);
-        true
+        opened
+    }
+
+    pub(super) fn begin_refresh(&mut self, catalog: &Catalog) {
+        // 다른 화면에서 조회가 끝났다면 다음 진입 때까지 기존 복귀 대상을 유지한다.
+        let Some(id) = self.id.take() else {
+            return;
+        };
+        self.set(None);
+        self.pending = if catalog.services.iter().any(|s| s.id == id) {
+            Some(Origin::Service(id))
+        } else if catalog.local.iter().any(|c| c.id == id) {
+            Some(Origin::Container { project: None, id })
+        } else {
+            catalog.compose.iter().find_map(|(name, items)| {
+                items.iter().any(|c| c.id == id).then(|| Origin::Container {
+                    project: Some(name.clone()),
+                    id: id.clone(),
+                })
+            })
+        };
     }
 
     pub(super) fn restore_log(
@@ -45,11 +66,26 @@ impl Selection {
         query: &str,
         origin: LogOrigin,
     ) {
-        let rows = filter.select_with_origin(catalog, query, Some(&origin));
+        filter.page = origin.page;
+        self.pending = Some(Origin::Container {
+            project: origin.project,
+            id: origin.id,
+        });
+        self.restore(filter, catalog, query);
+    }
+
+    pub(super) fn restore(&mut self, filter: &mut Filter, catalog: &Catalog, query: &str) {
+        let origin = self.pending.take();
+        if origin.is_none() && filter.page == 0 {
+            return;
+        }
+        let rows = filter.select_with_origin(catalog, query, origin.as_ref());
         filter.page = rows
             .origin_page
-            .unwrap_or_else(|| origin.page.min(rows.count.saturating_sub(1) / PAGE));
-        self.set(rows.origin_page.map(|_| origin.id));
+            .unwrap_or_else(|| filter.page.min(rows.count.saturating_sub(1) / PAGE));
+        self.set(rows.origin_page.and(origin).map(|target| match target {
+            Origin::Container { id, .. } | Origin::Service(id) => id,
+        }));
     }
 
     pub(super) fn step(&mut self, filter: &mut Filter, catalog: &Catalog, query: &str, up: bool) {

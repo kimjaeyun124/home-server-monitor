@@ -46,7 +46,6 @@ impl Panel {
         let search = Input::new(cx, "프로젝트, 서비스, 이미지, ID 검색", "", false);
         cx.observe(&search, |this, field, cx| {
             if this.delivery.search == field {
-                this.delivery.log_origin = None;
                 this.delivery.go_to(0, cx);
             }
         })
@@ -71,10 +70,7 @@ impl Panel {
     }
 
     fn go_to(&mut self, page: usize, cx: &mut Context<Dashboard>) {
-        // 재조회가 목록을 비우는 동안에는 복귀 위치를 보존한다.
-        if self.catalog.is_some() {
-            self.log_origin = None;
-        }
+        self.log_origin = None;
         self.selection.close();
         self.filter.page = page;
         self.scroll.set_offset(Default::default());
@@ -321,8 +317,10 @@ impl Dashboard {
                 return;
             }
         } else {
-            p.catalog = None;
-            p.go_to(0, cx);
+            if let Some(catalog) = p.catalog.take() {
+                p.selection.begin_refresh(&catalog);
+            }
+            p.scroll.set_offset(Default::default());
         }
         p.details = None;
         p.history = Default::default();
@@ -353,14 +351,14 @@ impl Dashboard {
                     && this.page == Page::Deployments
                     && p.runtime()
                     && let Some(catalog) = &p.catalog
-                    && let Some(origin) = p.log_origin.take()
                 {
-                    p.selection.restore_log(
-                        &mut p.filter,
-                        catalog,
-                        &p.search.read(cx).text,
-                        origin,
-                    );
+                    let query = &p.search.read(cx).text;
+                    if let Some(origin) = p.log_origin.take() {
+                        p.selection
+                            .restore_log(&mut p.filter, catalog, query, origin);
+                    } else {
+                        p.selection.restore(&mut p.filter, catalog, query);
+                    }
                 }
                 cx.notify();
             });
@@ -416,9 +414,9 @@ impl Dashboard {
                             this.projects.cancel_confirmation();
                             if this.delivery.filter.group.is_some() {
                                 this.delivery.reset(cx);
+                            } else {
+                                this.delivery.go_to(0, cx);
                             }
-                            this.delivery.log_origin = None;
-                            this.delivery.selection.close();
                             this.delivery.tab = tab;
                             this.open_guest_deployments(cx);
                             w.focus(&this.focus, cx);
