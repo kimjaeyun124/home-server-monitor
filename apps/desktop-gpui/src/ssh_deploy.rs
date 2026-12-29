@@ -271,4 +271,66 @@ assert request == dict(op="stop", name="web", generation="current")
             Some(INVALID)
         );
     }
+
+    #[test]
+    fn deletion_requires_a_managed_guest_and_the_latest_completed_event() {
+        use crate::deploy_client::{Project, Runtime};
+
+        let mut project: Project = serde_json::from_value(serde_json::json!({
+            "name": "web", "config": {"generation": "current"}, "runtime": "running",
+            "history": [
+                {"id":"latest","release":"new","time":"","version":"","action":"배포","status":"실패"},
+                {"id":"older","release":"old","time":"","version":"","action":"배포","status":"성공"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(project.deletion_ids(), Some(("current", "latest")));
+        project.config.as_mut().unwrap().auto = true;
+        assert_eq!(project.deletion_ids(), None);
+        project.config.as_mut().unwrap().auto = false;
+        for runtime in [None, Some(Runtime::Conflict)] {
+            project.runtime = runtime;
+            assert_eq!(project.deletion_ids(), None);
+        }
+        project.runtime = Some(Runtime::Missing);
+        project.config = None;
+        assert_eq!(project.deletion_ids(), None);
+        project.history.pop();
+        assert_eq!(project.deletion_ids(), Some(("", "latest")));
+        project.history[0].status = "진행 중".into();
+        assert_eq!(project.deletion_ids(), None);
+        project.history[0].status = "실패".into();
+        project.history[0].id.clear();
+        assert_eq!(project.deletion_ids(), None);
+        project.history.clear();
+        assert_eq!(project.deletion_ids(), None);
+    }
+
+    #[test]
+    fn delete_needs_confirmation_and_a_fresh_list_without_the_project() {
+        let session = Arc::new(());
+        let target = Arc::downgrade(&session);
+        let request = Request::Delete {
+            name: "web".into(),
+            generation: "current".into(),
+            last_event: "latest".into(),
+        };
+        let start = r#"import json
+print("HSM-DEPLOY/1", flush=True)
+assert json.loads(input()) == dict(op="delete", name="web", generation="current", last_event="latest")
+"#;
+        let confirmed = format!("{start}print('CONFIRM', flush=True)\nassert input() == 'OK'\n");
+        let run = |script: &str, remaining: &str| {
+            let mut child = python(&format!(
+                "{script}print(json.dumps(dict(projects=[dict(name='{remaining}', history=[], runtime='running')])))"
+            ));
+            exchange(&mut child, &target, "unused", request.clone())
+        };
+        assert_eq!(run(start, "other").err(), Some(INVALID));
+        assert_eq!(run(&confirmed, "web").err(), Some(UNKNOWN));
+        let reply = run(&confirmed, "other").unwrap();
+        assert_eq!(reply.projects.unwrap()[0].name, "other");
+        drop(session);
+        assert_eq!(run(&confirmed, "other").err(), Some(CHANGED));
+    }
 }

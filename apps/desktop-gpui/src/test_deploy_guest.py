@@ -48,10 +48,23 @@ class GuestDeploy(unittest.TestCase):
         self.fail_up = False
         self.image = "sha256:" + "a" * 64
         self.foreign_volume = False
+        self.docker_calls = []
+        self.container_id = "c" * 64
+        self.network_id = "d" * 64
+        self.network_names = []
+        self.network_owner = None
+        self.network_attached = {}
+        self.volume_names = []
+        self.volume_owner = None
+        self.delete_container_owner = None
+        self.delete_container_release = None
+        self.delete_image_tags = None
 
     def run_cmd(self, args, title, log=None, *extra, **kw):
         if log is not None:
             log.append(title)
+        if args and args[0] == "docker":
+            self.docker_calls.append(tuple(args))
         if args[:2] == ["git", "ls-remote"]:
             return self.sha + "\trefs/heads/main"
         if args[:2] == ["git", "clone"]:
@@ -67,14 +80,56 @@ class GuestDeploy(unittest.TestCase):
         elif args[:2] == ["docker", "ps"]:
             if "-aq" in args:
                 return "some-id" if self.rows else ""
+            if "--no-trunc" in args:
+                lines = []
+                for index, (owner, release, _) in enumerate(self.rows):
+                    container_id = self.container_id if index == 0 else format(index + 1, "064x")
+                    lines.append(json.dumps([
+                        container_id, "hsp-web",
+                        self.delete_container_owner or owner,
+                        self.delete_container_release or release,
+                    ]))
+                return "\n".join(lines)
             return "\n".join(json.dumps(["hsp-web", *row]) for row in self.rows)
-        elif args[1] in ("network", "volume"):
-            if args[1] == "volume" and self.foreign_volume:
-                return "hsp-web_store" if args[2] == "ls" else "not-owned"
+        elif args[1] == "network":
+            if args[2] == "ls":
+                return "\n".join(self.network_names)
+            if args[2] == "inspect":
+                fmt = args[args.index("--format") + 1]
+                if "{{json .Id}}" in fmt:
+                    return json.dumps([
+                        self.network_id, "hsp-web", self.network_owner, self.network_attached,
+                    ])
+                if "io.hsp.owner" in fmt:
+                    return self.network_owner or ""
+            if args[2] == "rm":
+                self.network_names.clear()
+                self.network_attached = {}
+                return ""
+        elif args[1] == "volume":
+            if args[2] == "ls":
+                if self.foreign_volume:
+                    return "hsp-web_store"
+                return "\n".join(self.volume_names)
+            if args[2] == "inspect":
+                if self.foreign_volume:
+                    return "not-owned"
+                return self.volume_owner or ""
+            if args[2] == "rm":
+                return ""
         elif args[1] == "image":
+            if args[2] == "ls" and "--no-trunc" in args:
+                return self.delete_image_tags or ""
+            if args[2] == "rm":
+                return ""
             if "{{.Id}}" in args:
                 return self.image
             return json.dumps(dict(id=self.image, refs=["test@" + self.image]))
+        elif args[1] in ("stop", "rm"):
+            if args[1] == "rm":
+                self.rows.clear()
+                self.network_attached = {}
+            return ""
         elif args[1] == "buildx":
             return "Digest: " + self.image
         elif args[1] == "compose":
@@ -113,6 +168,29 @@ class GuestDeploy(unittest.TestCase):
                                 engine=source(), **fields))
         self.assertNotIn("example-sensitive", json.dumps(report))
         return report["projects"][0]
+
+    def delete_project(self, project, **fields):
+        current = self.current()
+        req = dict(op="delete", name="web", generation=current["generation"] if current else "",
+                   last_event=project["history"][0]["id"])
+        req.update(fields)
+        return self.call(req)
+
+    def configure_delete_resources(self):
+        owner = self.rows[0][0] if self.rows else self.g["read"](self.base / "owner.json")
+        self.network_names = ["hsp-web_default"]
+        self.network_owner = owner
+        self.volume_names = ["hsp-web_store"]
+        self.volume_owner = owner
+        self.network_attached = {self.container_id: {"name": "hsp-web-app"}}
+        current = self.current()
+        if current:
+            self.delete_image_tags = (f"hsp-web-s0:{current['release']} {self.image}\n"
+                                      f"example/web:edge {self.image}")
+
+    def destructive_docker_calls(self):
+        return [call for call in self.docker_calls if call[1] in ("stop", "rm") or
+                call[1:3] in (("network", "rm"), ("image", "rm"), ("volume", "rm"))]
 
     def test_listing_and_branch_query_create_no_project(self):
         self.assertEqual(self.call(dict(op="list")), {"projects": []})
@@ -435,6 +513,159 @@ class GuestDeploy(unittest.TestCase):
             self.assertFalse((self.base / failed["id"] / name).exists())
         with self.assertRaises(self.failure):
             self.change("rollback", target=failed["id"])
+
+    def test_guest_delete_removes_owned_resources_and_keeps_volume_and_source_image(self):
+        project = self.change("publish", spec=spec())
+        self.configure_delete_resources()
+        current = self.current()
+        managed_tag = f"hsp-web-s0:{current['release']}"
+
+        result = self.delete_project(project)
+
+        self.assertEqual(result["projects"], [])
+        self.assertFalse(self.base.exists())
+        destructive = [call for call in self.docker_calls if call[1] in ("stop", "rm") or
+                       call[1:3] in (("network", "rm"), ("image", "rm"), ("volume", "rm"))]
+        self.assertEqual(destructive, [
+            ("docker", "stop", self.container_id),
+            ("docker", "rm", self.container_id),
+            ("docker", "network", "rm", self.network_id),
+            ("docker", "image", "rm", "--no-prune", managed_tag),
+        ])
+        self.assertFalse(any(call[1:3] == ("volume", "rm") for call in self.docker_calls))
+        self.assertNotIn("example/web:edge", json.dumps(destructive))
+        self.assertIn("hsp-web_store", self.volume_names)
+
+    def test_guest_delete_uses_empty_generation_for_project_without_current_release(self):
+        self.fail_up = True
+        project = self.change("publish", spec=spec())
+        self.assertIsNone(project["config"])
+
+        result = self.delete_project(project)
+
+        self.assertEqual(result["projects"], [])
+        self.assertFalse(self.base.exists())
+
+    def test_guest_delete_blocks_automatic_deployment(self):
+        project = self.change("publish", spec=spec("git") | {"auto": True})
+        self.configure_delete_resources()
+        before = self.destructive_docker_calls()
+
+        with self.assertRaises(self.failure):
+            self.delete_project(project)
+
+        self.assertTrue(self.base.exists())
+        self.assertEqual(self.destructive_docker_calls(), before)
+
+    def test_guest_delete_blocks_stale_generation_and_event(self):
+        project = self.change("publish", spec=spec())
+        self.configure_delete_resources()
+        before = self.destructive_docker_calls()
+
+        with self.assertRaises(self.failure):
+            self.delete_project(project, generation="stale-generation")
+        with self.assertRaises(self.failure):
+            self.delete_project(project, last_event="stale-event")
+
+        self.assertTrue(self.base.exists())
+        self.assertEqual(self.destructive_docker_calls(), before)
+
+    def test_guest_delete_blocks_foreign_container_or_network_ownership(self):
+        project = self.change("publish", spec=spec())
+        self.configure_delete_resources()
+        before = self.destructive_docker_calls()
+
+        self.delete_container_owner = "foreign-owner"
+        with self.assertRaises(self.failure):
+            self.delete_project(project)
+        self.delete_container_owner = None
+        self.network_owner = "foreign-owner"
+        with self.assertRaises(self.failure):
+            self.delete_project(project)
+
+        self.assertTrue(self.base.exists())
+        self.assertEqual(self.destructive_docker_calls(), before)
+
+    def test_guest_delete_blocks_invalid_container_or_network_ids(self):
+        project = self.change("publish", spec=spec())
+        self.configure_delete_resources()
+        before = self.destructive_docker_calls()
+
+        self.container_id = "invalid-container-id"
+        with self.assertRaises(self.failure):
+            self.delete_project(project)
+        self.container_id = "c" * 64
+        self.network_id = "invalid-network-id"
+        self.configure_delete_resources()
+        with self.assertRaises(self.failure):
+            self.delete_project(project)
+
+        self.assertTrue(self.base.exists())
+        self.assertEqual(self.destructive_docker_calls(), before)
+
+    def test_guest_delete_rejects_shared_network_and_retagged_image_before_stop(self):
+        project = self.change("publish", spec=spec())
+        self.configure_delete_resources()
+        self.network_attached["f" * 64] = {"name": "outside"}
+        with self.assertRaisesRegex(self.failure, "다른 컨테이너"):
+            self.delete_project(project)
+        self.configure_delete_resources()
+        self.delete_image_tags = self.delete_image_tags.replace(self.image, "sha256:" + "f" * 64)
+        with self.assertRaisesRegex(self.failure, "태그가 변경"):
+            self.delete_project(project)
+        self.assertEqual(self.destructive_docker_calls(), [])
+        self.assertTrue(self.base.exists())
+
+    def test_guest_delete_after_network_failure_preserves_state_for_explicit_retry(self):
+        project = self.change("publish", spec=spec())
+        self.configure_delete_resources()
+
+        def fail_network(args, *rest, **kwargs):
+            if args[:3] == ["docker", "network", "rm"]:
+                raise self.failure("network busy")
+            return self.run_cmd(args, *rest, **kwargs)
+
+        with patch.dict(self.g, run=fail_network), self.assertRaisesRegex(self.failure, "network busy"):
+            self.delete_project(project)
+        self.assertTrue((self.base / "current.json").is_file())
+        self.assertEqual(self.rows, [])
+        refreshed = self.call(dict(op="list"))["projects"][0]
+        self.assertEqual(self.delete_project(refreshed)["projects"], [])
+        self.assertEqual(sum(cmd[1] == "stop" for cmd in self.docker_calls), 1)
+
+    def test_guest_delete_blocks_when_deploy_lock_is_held(self):
+        project = self.change("publish", spec=spec())
+        self.configure_delete_resources()
+        before = self.destructive_docker_calls()
+        with (self.g["ROOT"] / "deploy.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.assertRaises(self.failure):
+                self.delete_project(project)
+
+        self.assertTrue(self.base.exists())
+        self.assertEqual(self.destructive_docker_calls(), before)
+
+    def test_guest_delete_rejects_path_traversal_without_deleting_outside_data(self):
+        outside = self.home / "outside-project-data"
+        outside.mkdir()
+        g = {"__name__": "isolated"}
+        exec(source(), g)
+
+        with self.assertRaises(g["Failure"]):
+            g["handle"](dict(op="delete", name="../outside-project-data",
+                             generation="", last_event="fixture-event"))
+
+        self.assertTrue(outside.is_dir())
+
+    def test_guest_delete_is_rejected_by_non_guest_handler(self):
+        g = {"__name__": "isolated"}
+        exec(source().replace('GUEST_HOST = "fixture"', "GUEST_HOST = None", 1), g)
+        before = g["ROOT"].exists()
+
+        with self.assertRaises(g["Failure"]):
+            g["handle"](dict(op="delete", name="web", generation="", last_event="fixture-event"))
+
+        self.assertEqual(g["ROOT"].exists(), before)
 
 
 if __name__ == "__main__":
