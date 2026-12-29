@@ -295,15 +295,15 @@ def guest_delete_tags(name, base):
             require(isinstance(image, str) and re.fullmatch("sha256:[0-9a-f]{64}", image), CONFLICT)
             tagged[f"hsp-{name}-s{index}:{path.parent.name}"] = image
     if not tagged:
-        return []
+        return {}
     images = run(["docker", "image", "ls", "--no-trunc", "--format", "{{.Repository}}:{{.Tag}} {{.ID}}"],
                  "배포 이미지 태그 확인")
-    result = []
+    result = {}
     for line in images.splitlines():
         tag, identity = line.split()
         if tag in tagged:
             require(identity == tagged[tag], "배포 이미지 태그가 변경됐습니다. Docker에서 확인하세요.")
-            result.append(tag)
+            result[tag] = identity
     return result
 
 
@@ -479,7 +479,10 @@ def guest_delete(req, base):
         run(["docker", "network", "rm", *networks], "프로젝트 네트워크 삭제")
     require(guest_delete_resources(name, owner, release) == ([], []),
             "프로젝트 실행 자원이 남았습니다. 목록을 새로고침하세요.")
-    for tag in tags:
+    for tag, expected in tags.items():
+        # 컨테이너와 네트워크를 정리하는 사이에 같은 태그가 다른 이미지로 옮겨질 수 있다.
+        current_id = run(["docker", "image", "inspect", tag, "--format", "{{.Id}}"], "배포 전용 태그 재확인")
+        require(current_id == expected, "배포 이미지 태그가 변경됐습니다. Docker에서 확인하세요.")
         run(["docker", "image", "rm", "--no-prune", tag], "배포 전용 이미지 태그 삭제")
     for path in units:
         path.unlink()
