@@ -4,24 +4,27 @@ use gpui::{CursorStyle, MouseButton, Pixels, Point};
 use std::{cell::Cell, rc::Rc};
 
 const GRIP: f32 = 8.;
+// 긴 컨테이너 이름과 분석·셸·재시도 버튼을 한 줄에 표시할 공간을 남긴다.
+const LOG_COLUMN_MIN: f32 = 420.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Divider {
     Side,
     Stack,
+    Columns,
 }
 
 impl Divider {
     fn coordinate(self, point: Point<Pixels>) -> f32 {
         match self {
-            Self::Side => point.x.into(),
+            Self::Side | Self::Columns => point.x.into(),
             Self::Stack => point.y.into(),
         }
     }
 
     fn cursor(self) -> CursorStyle {
         match self {
-            Self::Side => CursorStyle::ResizeLeftRight,
+            Self::Side | Self::Columns => CursorStyle::ResizeLeftRight,
             Self::Stack => CursorStyle::ResizeUpDown,
         }
     }
@@ -30,13 +33,14 @@ impl Divider {
         match self {
             Self::Side => (344., 300.),
             Self::Stack => (138., 138.),
+            Self::Columns => (LOG_COLUMN_MIN, LOG_COLUMN_MIN),
         }
     }
 
     fn initial(self) -> f32 {
         match self {
             Self::Side => 0.58,
-            Self::Stack => 0.5,
+            Self::Stack | Self::Columns => 0.5,
         }
     }
 }
@@ -66,6 +70,9 @@ impl Drag {
 pub(super) struct LogLayout {
     side: f32,
     stack: f32,
+    columns: f32,
+    prefer_columns: bool,
+    columns_fit: bool,
     drag: Option<Drag>,
 }
 
@@ -74,6 +81,9 @@ impl Default for LogLayout {
         Self {
             side: Divider::Side.initial(),
             stack: Divider::Stack.initial(),
+            columns: Divider::Columns.initial(),
+            prefer_columns: false,
+            columns_fit: false,
             drag: None,
         }
     }
@@ -84,7 +94,66 @@ impl LogLayout {
         match divider {
             Divider::Side => self.side = ratio,
             Divider::Stack => self.stack = ratio,
+            Divider::Columns => self.columns = ratio,
         }
+    }
+
+    pub(super) fn log_divider(&self, tree_open: bool) -> Divider {
+        if tree_open && self.prefer_columns && self.columns_fit {
+            Divider::Columns
+        } else {
+            Divider::Stack
+        }
+    }
+
+    pub(super) fn measure_width(&mut self, width: Pixels) -> bool {
+        let before = self.log_divider(true);
+        self.columns_fit = width >= px(LOG_COLUMN_MIN * 2. + GRIP);
+        if self.log_divider(true) == before {
+            return false;
+        }
+        // 배치가 달라지면 이전 손잡이가 사라져 마우스를 놓아도 드래그가 끝나지 않는다.
+        self.cancel();
+        true
+    }
+
+    pub(super) fn comparison_controls(
+        &self,
+        colors: &'static Palette,
+        cx: &Context<Workspace>,
+    ) -> Div {
+        let choice = |id: &'static str, title: &'static str, columns: bool| {
+            let selected = self.prefer_columns == columns;
+            action(colors, id, title, selected)
+                .aria_toggled(selected.into())
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.log_layout.cancel();
+                    this.log_layout.prefer_columns = columns;
+                    cx.notify();
+                }))
+        };
+        col()
+            .flex_shrink_0()
+            .px(px(10.))
+            .pb(px(9.))
+            .gap(px(5.))
+            .child(
+                row()
+                    .gap(px(6.))
+                    .child(choice("logs-stack", "상하 분할", false))
+                    .child(choice("logs-columns", "좌우 분할", true))
+                    .child(
+                        action(colors, "logs-swap", "순서 변경", false)
+                            .ml_auto()
+                            .aria_label("두 로그 순서 변경")
+                            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                            .on_click(cx.listener(|this, _, _, cx| this.swap_logs(cx))),
+                    ),
+            )
+            .when(self.prefer_columns && !self.columns_fit, |r| {
+                r.child(label("현재 상하 · 넓히면 좌우로 전환", 12., colors.muted))
+            })
     }
 
     fn finish(&mut self, divider: Divider, point: Point<Pixels>) -> bool {
@@ -135,7 +204,7 @@ impl LogLayout {
         colors: &'static Palette,
         cx: &Context<Workspace>,
     ) -> Div {
-        let side = divider == Divider::Side;
+        let side = divider != Divider::Stack;
         let (id, hint, ratio) = match divider {
             Divider::Side => (
                 "log-width",
@@ -146,6 +215,11 @@ impl LogLayout {
                 "log-height",
                 "로그 높이 조절 · 두 번 클릭하면 같은 높이",
                 self.stack,
+            ),
+            Divider::Columns => (
+                "log-column-width",
+                "두 로그 너비 조절 · 두 번 클릭하면 같은 너비",
+                self.columns,
             ),
         };
         let geometry = Rc::new(Cell::new(None));

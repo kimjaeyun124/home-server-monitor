@@ -156,8 +156,8 @@ fn exit_targets<'a>(
     for (index, target) in tabs.into_iter().enumerate() {
         targets.push(entry(format!("셸 탭 {}", index + 1), target));
     }
-    // 위 로그를 먼저 닫은 경우에도 남은 로그의 원래 위치를 표시한다.
-    for (position, target) in ["위 로그", "아래 로그"].into_iter().zip(logs) {
+    // 분할 방향이 바뀌거나 첫 로그를 닫아도 화면과 같은 번호를 표시한다.
+    for (position, target) in ["로그 1", "로그 2"].into_iter().zip(logs) {
         if let Some(target) = target {
             targets.push(entry(position.to_owned(), target));
         }
@@ -1104,6 +1104,16 @@ impl Workspace {
             })
     }
 
+    fn swap_logs(&mut self, cx: &mut Context<Self>) {
+        if self.tree.incoming.is_some() || self.logs.iter().any(Option::is_none) {
+            return;
+        }
+        self.log_layout.cancel();
+        self.logs.swap(0, 1);
+        self.tree.slot = 1 - self.tree.slot;
+        cx.notify();
+    }
+
     fn logs(&self, colors: &'static Palette, cx: &Context<Self>) -> Div {
         let mut area = col().h_full().min_w_0().when(self.tree.open, |r| {
             r.flex_1().border_l_1().border_color(rgb(colors.rule))
@@ -1155,13 +1165,12 @@ impl Workspace {
                             },
                             compare.is_some(),
                         )
+                        .on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default())
                         .on_click(cx.listener(move |this, _, w, cx| {
                             if let Some(slot) = compare {
                                 this.pick_log(slot, w, cx);
                             } else {
-                                this.logs.swap(0, 1);
-                                this.tree.slot = 1 - this.tree.slot;
-                                cx.notify();
+                                this.swap_logs(cx);
                             }
                         })),
                     )
@@ -1183,7 +1192,7 @@ impl Workspace {
                     )),
             );
         }
-        let mut top = None;
+        let mut first_panel = None;
         for (slot, pane) in self.logs.iter().enumerate() {
             let Some(p) = pane else { continue };
             let panel = col().min_h_0().overflow_hidden();
@@ -1321,15 +1330,25 @@ impl Workspace {
                         ),
                 )
                 .child(div().flex_1().min_h_0().child(p.clone()));
-            if let Some(first) = top {
-                return area.child(
-                    self.log_layout
-                        .pair(Divider::Stack, first, panel, colors, cx),
-                );
+            if let Some(first) = first_panel {
+                let divider = self.log_layout.log_divider(self.tree.open);
+                if self.tree.open {
+                    // 사이드바와 컨테이너 목록을 제외한 두 로그의 실제 표시 폭을 사용한다.
+                    area = area.overflow_hidden().on_children_prepainted(cx.processor(
+                        |this, children: Vec<gpui::Bounds<gpui::Pixels>>, w, _| {
+                            if let Some(pair) = children.last()
+                                && this.log_layout.measure_width(pair.size.width)
+                            {
+                                w.request_animation_frame();
+                            }
+                        },
+                    ));
+                }
+                return area.child(self.log_layout.pair(divider, first, panel, colors, cx));
             }
-            top = Some(panel);
+            first_panel = Some(panel);
         }
-        area.children(top.map(|p| p.flex_1()))
+        area.children(first_panel.map(|p| p.flex_1()))
     }
 }
 
