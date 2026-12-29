@@ -655,12 +655,23 @@ impl Dashboard {
         true
     }
 
-    fn guest_usage_filter(&mut self, usage: Option<UsageFilter>, cx: &mut Context<Self>) {
-        self.pve.list.usage = usage;
-        self.pve.list.page = 0;
-        self.pve.list.cursor = None;
+    fn guest_filter_changed(&mut self, cx: &mut Context<Self>) {
+        let input = self.pve.search.read(cx);
+        let query = if self.pve.compare.is_some() || input.composing() {
+            ""
+        } else {
+            input.text.as_str()
+        };
+        self.pve
+            .list
+            .search_changed(&self.monitor.read(cx).pve.items, query);
         self.pve.pending = None;
         cx.notify();
+    }
+
+    fn guest_usage_filter(&mut self, usage: Option<UsageFilter>, cx: &mut Context<Self>) {
+        self.pve.list.usage = usage;
+        self.guest_filter_changed(cx);
     }
 
     fn usage_picker(&self, filter: UsageFilter, cx: &Context<Self>) -> Div {
@@ -802,10 +813,7 @@ impl Dashboard {
                             .when(p.updated.is_some(), |b| b.child(label(count.to_string(), 11., MUTED)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pve.list.kind = kind;
-                                this.pve.list.cursor = None;
-                                this.pve.list.page = 0;
-                                this.pve.pending = None;
-                                cx.notify();
+                                this.guest_filter_changed(cx);
                             }))
                     }))
                     .child(
@@ -849,10 +857,7 @@ impl Dashboard {
                         button(title, title, list.state == state).px(px(8.)).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.pve.list.state = state;
-                                this.pve.list.cursor = None;
-                                this.pve.list.page = 0;
-                                this.pve.pending = None;
-                                cx.notify();
+                                this.guest_filter_changed(cx);
                             },
                         ))
                     })))
