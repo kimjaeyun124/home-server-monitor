@@ -541,6 +541,53 @@ mod tests {
     }
 
     #[test]
+    fn last_inventory_keeps_guest_values_but_loses_live_state_until_refresh() {
+        let mut pve = crate::proxmox::State::default();
+        pve.updated = Some("14:21:02".into());
+        for kind in ["qemu", "lxc"] {
+            let mut i = item(110);
+            i.guest.kind = kind.into();
+            for (paused, error, expected) in [
+                (false, None, ("실행 중", GREEN)),
+                (true, None, ("조회 시 실행", MUTED)),
+                (false, Some("목록 조회 실패"), ("조회 시 실행", MUTED)),
+                (false, None, ("실행 중", GREEN)),
+            ] {
+                pve.error = error;
+                let previous = pve.previous_inventory(paused);
+                let status = (expected.0.to_owned(), expected.1);
+                assert_eq!(inventory_status(Some(&i), previous), status);
+                assert_eq!(guest_page::power_status(&i.guest.status, previous), status);
+                assert_eq!(Metric::Uptime.value(&i).as_deref(), Some("1일 1시간 1분"));
+            }
+        }
+    }
+
+    #[test]
+    fn last_inventory_never_calls_a_missing_or_locked_guest_running() {
+        let mut i = item(110);
+        i.guest.status = "stopped".into();
+        assert_eq!(inventory_status(Some(&i), false), ("정지".into(), MUTED));
+        assert_eq!(
+            inventory_status(Some(&i), true),
+            ("조회 시 정지".into(), MUTED)
+        );
+        i.guest.status = "running".into();
+        i.lock = Some("backup".into());
+        assert_eq!(
+            inventory_status(Some(&i), true),
+            ("조회 시 잠금".into(), MUTED)
+        );
+        assert_eq!(inventory_status(Some(&i), false), ("잠금".into(), ORANGE));
+        for previous in [false, true] {
+            assert_eq!(
+                inventory_status(None, previous),
+                ("목록에 없음".into(), ORANGE)
+            );
+        }
+    }
+
+    #[test]
     fn vcpu_differences_use_allocations_not_percentage_points() {
         let mut base = item(410);
         let mut other = item(411);
