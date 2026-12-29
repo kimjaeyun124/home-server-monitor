@@ -251,4 +251,17 @@ mod tests {
             "직전 0개  ·  직후 2개"
         );
     }
+
+    #[test]
+    fn recent_keeps_the_three_latest_distinct_days_from_unordered_ancestors() {
+        let points =
+            [0_i64, 2, -1, 2, 1, 3, -2, 1].map(|days| point(Some(MIDNIGHT + days * 86_400)));
+        assert_eq!(
+            recent(&points)
+                .iter()
+                .map(Date::to_string)
+                .collect::<Vec<_>>(),
+            ["2026-12-31", "2026-12-30", "2026-12-29"]
+        );
+    }
 }

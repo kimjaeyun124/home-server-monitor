@@ -766,4 +766,87 @@ mod tests {
             ["CurrentImage"]
         );
     }
+
+    // 2026-12-28 한국 시각 자정 전후의 초 단위 차이.
+    fn timed(name: &str, parent: Option<&str>, seconds: i64) -> Point {
+        Point {
+            time: Some(1_798_383_600 + seconds),
+            ..sample(name, parent)
+        }
+    }
+
+    #[test]
+    fn path_ignores_a_closer_sibling_and_keeps_current_before_parent() {
+        let points = [
+            timed("current", Some("base"), 10),
+            timed("sibling", Some("base"), 0),
+            timed("base", Some("root"), -10),
+            timed("root", None, -86_401),
+        ];
+        let (mut path, _) = select(&points, Some("current"), Scope::Path, "");
+        let result = search_time(Scope::Path, &mut path, "2026-12-28 00:00");
+        assert_eq!(names(&path), ["current", "base"]);
+        assert_eq!(result.note, "직전 1개  ·  직후 1개");
+        assert_eq!(result.days.len(), 3);
+    }
+
+    #[test]
+    fn ram_and_query_limit_nearest_ties_unknown_count_and_recent_days() {
+        let ram = |point: Point| Point { ram: true, ..point };
+        let points = [
+            timed("db-disk-new", None, 172_800),
+            ram(timed("other", None, 86_400)),
+            ram(timed("db-a", None, 8)),
+            ram(timed("db-b", None, 8)),
+            ram(timed("other-exact", None, 0)),
+            timed("db-disk", None, 0),
+            ram(timed("db-before", None, -8)),
+            ram(sample("db-unknown", None)),
+            sample("db-disk-unknown", None),
+        ];
+        let (mut rows, _) = select(&points, None, Scope::Ram, "db");
+        let result = search_time(Scope::Ram, &mut rows, "2026-12-28 00:00");
+        assert_eq!(names(&rows), ["db-before", "db-a", "db-b"]);
+        assert_eq!(result.note, "직전 1개  ·  직후 2개  ·  시각 미상 1개 제외");
+        assert_eq!(result.days.len(), 2);
+    }
+
+    #[test]
+    fn blank_time_keeps_rows_and_invalid_time_hides_rows_but_keeps_date_choices() {
+        let points = [timed("now", None, 0), timed("old", None, -1)];
+        let mut rows = points.iter().collect();
+        let blank = search_time(Scope::All, &mut rows, "  ");
+        assert!(!blank.invalid && blank.target.is_none());
+        assert_eq!(names(&rows), ["now", "old"]);
+        let invalid = search_time(Scope::All, &mut rows, "2026-12-28 25:00");
+        assert!(invalid.invalid && invalid.target.is_none());
+        assert!(rows.is_empty());
+        assert_eq!(invalid.days, blank.days);
+        assert_eq!(invalid.days.len(), 2);
+    }
+
+    #[test]
+    fn time_hit_reveals_a_folded_parent_as_context_even_at_the_same_second() {
+        let points = [
+            timed("db-later", Some("root"), 1),
+            timed("db-hit", Some("root"), 0),
+            timed("root", None, 0),
+        ];
+        let folds = HashSet::from(["root".into()]);
+        let (mut hits, _) = select(&points, None, Scope::Branches, "db");
+        let result = search_time(Scope::Branches, &mut hits, "2026-12-28 00:00");
+        assert_eq!(result.note, "직전 0개  ·  시각 일치 1개");
+        let found = hierarchy::layout(&points, None, Some(&hits), &folds);
+        assert_eq!(
+            found
+                .rows
+                .iter()
+                .map(|b| (b.point.name.as_str(), b.context))
+                .collect::<Vec<_>>(),
+            [("root", true), ("db-hit", false)]
+        );
+        let restored = hierarchy::layout(&points, None, None, &folds);
+        assert_eq!(restored.rows.len(), 1);
+        assert_eq!(restored.rows[0].point.name, "root");
+    }
 }
