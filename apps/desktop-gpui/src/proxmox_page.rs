@@ -873,12 +873,14 @@ impl Dashboard {
                     })))
                     .child(row().gap(px(3.)).ml_auto().children(Order::OPTIONS.into_iter().map(|(order, title)| {
                         button(title, title, list.order == order).px(px(8.)).on_click(cx.listener(
-                            move |this, _, _, cx| {
+                            move |this, _, w, cx| {
+                                let previous = this.pve.list.cursor.take();
                                 this.pve.list.order = order;
-                                this.pve.list.cursor = None;
-                                this.pve.list.page = 0;
-                                this.pve.pending = None;
-                                cx.notify();
+                                this.guest_filter_changed(w, cx);
+                                // 정렬 직전에 목록이 갱신돼 다른 게스트만 남은 경우 자동으로 열지 않는다.
+                                if this.pve.list.cursor != previous {
+                                    this.pve.list.cursor = None;
+                                }
                             },
                         ))
                     }))),
