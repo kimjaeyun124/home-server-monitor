@@ -123,3 +123,96 @@ impl Dashboard {
         box_view
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending(volumes: bool, images: bool) -> Request {
+        Request::Delete {
+            name: "web".into(),
+            generation: "v1".into(),
+            last_event: "event".into(),
+            delete_volumes: volumes,
+            delete_images: images,
+        }
+    }
+
+    #[test]
+    fn inspection_drops_options_and_only_blocks_the_unverified_choice() {
+        let selection = pending(true, true);
+        let probe = request(&selection).unwrap();
+        assert!(matches!(probe, Request::DeletePreview { .. }));
+        assert!(request(&probe).is_none());
+        assert!(allows(None, &selection));
+        let mut preview = DeletePreview {
+            name: "web".into(),
+            generation: "v1".into(),
+            last_event: "event".into(),
+            containers: 1,
+            networks: 0,
+            tags: 0,
+            volumes: None,
+            images: Some(ResourceNames {
+                total: 0,
+                names: vec![],
+            }),
+        };
+        for volumes in [false, true] {
+            for images in [false, true] {
+                assert_eq!(allows(Some(&preview), &pending(volumes, images)), !volumes);
+            }
+        }
+        preview.volumes = preview.images.take();
+        assert!(allows(Some(&preview), &pending(true, false)));
+        assert!(!allows(Some(&preview), &pending(false, true)));
+        preview.last_event = "stale".into();
+        assert!(!allows(Some(&preview), &pending(false, false)));
+    }
+
+    #[test]
+    fn incomplete_or_foreign_names_never_appear_as_the_projects_resources() {
+        let mut preview = DeletePreview {
+            name: "web".into(),
+            generation: "v1".into(),
+            last_event: "event".into(),
+            containers: 0,
+            networks: 0,
+            tags: 0,
+            volumes: Some(ResourceNames {
+                total: 25,
+                names: (0..12).map(|i| format!("hsp-web_{i:02}")).collect(),
+            }),
+            images: Some(ResourceNames {
+                total: 1,
+                names: vec!["server/app:latest".into()],
+            }),
+        };
+        let safe = pending(false, false);
+        assert!(allows(Some(&preview), &safe));
+        for name in [
+            "hsp-other_00",
+            "hsp-web_01",
+            "hsp-web_",
+            "hsp-web_/bad",
+            "hsp-web_0\n",
+        ] {
+            preview.volumes.as_mut().unwrap().names[0] = name.into();
+            assert!(!allows(Some(&preview), &safe));
+        }
+        preview.volumes.as_mut().unwrap().names[0] = "hsp-web_00".into();
+        preview.volumes.as_mut().unwrap().names.pop();
+        assert!(!allows(Some(&preview), &safe));
+        preview.volumes = None;
+        for name in [
+            "",
+            "-a:1",
+            "server:5050/no-tag",
+            "line\nbreak:tag",
+            "x@y:tag",
+        ] {
+            preview.images.as_mut().unwrap().names[0] = name.into();
+            assert!(!allows(Some(&preview), &safe));
+        }
+    }
+}
