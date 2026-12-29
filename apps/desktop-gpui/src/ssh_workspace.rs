@@ -16,6 +16,7 @@ mod pair_search;
 use log_layout::{Divider, LogLayout};
 
 const TERM: &str = "M3 4h18v16H3z M7 9l3 3-3 3 M13 15h4";
+const SHELL_TAB_LIMIT: usize = 8;
 
 #[derive(Clone, Copy)]
 struct ShellSplit {
@@ -290,6 +291,11 @@ fn action(
         ))
 }
 
+// 탭 한도에 막힌 클릭이 입력 포커스를 빼앗지 않도록 실제 이동은 select에 맡긴다.
+fn keep_shell_focus(_: &gpui::MouseDownEvent, w: &mut Window, _: &mut gpui::App) {
+    w.prevent_default();
+}
+
 impl Workspace {
     fn tab_name(&self, target: &Target) -> String {
         if matches!(target, Target::Host) {
@@ -361,9 +367,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let index = found.unwrap_or(self.tabs.len());
-        if index >= 8 {
-            self.error = Some("셸 탭은 최대 8개입니다. 사용하지 않는 탭을 먼저 닫으세요.");
-            self.select(None, w, cx);
+        if index >= SHELL_TAB_LIMIT {
             return;
         }
         if found.is_none() || !self.tabs[index].read(cx).active() {
@@ -426,9 +430,6 @@ impl Workspace {
                 Some(index - usize::from(index > i))
             }
         });
-        if self.tabs.len() < 8 && !self.items.is_empty() {
-            self.error = None;
-        }
         self.select(next, w, cx);
     }
 
@@ -865,6 +866,7 @@ impl Workspace {
                     "셸 열기",
                     true,
                 )
+                .on_mouse_down(gpui::MouseButton::Left, keep_shell_focus)
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if this.items.contains(&shell) {
                         this.shell(Target::Shell(shell.clone()), w, cx)
@@ -1178,6 +1180,7 @@ impl Workspace {
                                     if self.tree.open { "셸 열기" } else { "셸" },
                                     true,
                                 )
+                                .on_mouse_down(gpui::MouseButton::Left, keep_shell_focus)
                                 .on_click(cx.listener(
                                     move |this, _, w, cx| {
                                         this.shell(Target::Shell(selected.clone()), w, cx)
@@ -1283,6 +1286,27 @@ impl Render for Workspace {
                     ),
             );
         }
+        let new_tab = if self.tabs.len() >= SHELL_TAB_LIMIT {
+            let hint: SharedString =
+                format!("셸 탭은 최대 {SHELL_TAB_LIMIT}개입니다. 탭을 하나 닫고 다시 시도하세요.")
+                    .into();
+            row()
+                .id("new-host-tab")
+                .role(gpui::Role::Status)
+                .aria_label(hint.clone())
+                .tooltip(move |_, cx| cx.new(|_| ToolLabel(hint.clone())).into())
+                .flex_shrink_0()
+                .h(px(29.))
+                .px(px(9.))
+                .child(label(
+                    format!("셸 {}/{SHELL_TAB_LIMIT}", self.tabs.len()),
+                    12.,
+                    colors.warning,
+                ))
+        } else {
+            action(colors, "new-host-tab", "＋  ⌘T", false)
+                .on_click(cx.listener(|this, _, w, cx| this.open_tab(Target::Host, None, w, cx)))
+        };
         let header = row()
             .h(px(49.))
             .flex_shrink_0()
@@ -1312,6 +1336,7 @@ impl Render for Workspace {
                         },
                         stacked == Some(false),
                     )
+                    .on_mouse_down(gpui::MouseButton::Left, keep_shell_focus)
                     .on_click(cx.listener(|this, _, w, cx| this.split_shell(false, w, cx))),
                 )
                 .child(
@@ -1325,11 +1350,13 @@ impl Render for Workspace {
                         },
                         stacked == Some(true),
                     )
+                    .on_mouse_down(gpui::MouseButton::Left, keep_shell_focus)
                     .on_click(cx.listener(|this, _, w, cx| this.split_shell(true, w, cx))),
                 )
             })
             .child(
                 action(colors, "host-ssh", "서버 셸", true)
+                    .on_mouse_down(gpui::MouseButton::Left, keep_shell_focus)
                     .on_click(cx.listener(|this, _, w, cx| this.shell(Target::Host, w, cx))),
             )
             .when(!self.tree.open && (self.active.is_some() || logs), |r| {
@@ -1447,11 +1474,9 @@ impl Render for Workspace {
                         },
                     )
                     .child(
-                        action(colors, "new-host-tab", "＋  ⌘T", false)
+                        new_tab
                             .mx(px(8.))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.open_tab(Target::Host, None, w, cx)
-                            })),
+                            .on_mouse_down(gpui::MouseButton::Left, keep_shell_focus),
                     ),
             )
             .child(
