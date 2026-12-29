@@ -294,7 +294,8 @@ impl Dashboard {
         let mut items = f.view.items(list, &f.mode, filter);
         let browsing = matches!(f.mode, Mode::Browse);
         let usage = f.usage.as_ref().filter(|_| browsing).map(|panel| {
-            let chart = self.file_usage(panel, &items, !filter.trim().is_empty(), cx);
+            let filtered = !filter.trim().is_empty() || f.view.min_bytes > 0;
+            let chart = self.file_usage(panel, &items, filtered, cx);
             panel.filter(&mut items);
             chart
         });
@@ -320,6 +321,9 @@ impl Dashboard {
             .gap(px(4.))
             .when(browsing, |v| {
                 v.child(self.file_filters(!filter.is_empty(), cx))
+            })
+            .when(browsing && f.view.scope == Scope::Files, |v| {
+                v.child(self.file_size_filters(cx))
             })
             .when_some(usage, |v, chart| v.child(chart))
             .child(summary)
@@ -391,7 +395,7 @@ impl Dashboard {
             tabs = tabs.child(
                 button(("file-type", id), title, self.files.view.scope == scope).on_click(
                     cx.listener(move |this, _, _, cx| {
-                        this.files.view.scope = scope;
+                        this.files.view.set_scope(scope);
                         this.files.usage = None;
                         this.files.page = 0;
                         cx.notify();
@@ -420,6 +424,32 @@ impl Dashboard {
                 )
             },
         )
+    }
+
+    fn file_size_filters(&self, cx: &Context<Self>) -> Div {
+        let mut choices = row()
+            .gap(px(4.))
+            .flex_wrap()
+            .child(label("최소 크기", 12., MUTED));
+        for (bytes, title) in [
+            (0u64, "모든 크기"),
+            (100 << 20, "100 MiB 이상"),
+            (1 << 30, "1 GiB 이상"),
+            (10 << 30, "10 GiB 이상"),
+        ] {
+            let active = self.files.view.min_bytes == bytes;
+            choices = choices.child(control(("file-min-bytes", bytes), title, active).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.files.view.min_bytes = bytes;
+                    this.files.page = 0;
+                    if let Some(panel) = &mut this.files.usage {
+                        panel.page = 0;
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+        choices
     }
 
     fn file_column(

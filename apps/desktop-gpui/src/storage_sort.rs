@@ -21,11 +21,19 @@ pub(super) enum Column {
 #[derive(Default, PartialEq)]
 pub(super) struct View {
     pub scope: Scope,
+    pub min_bytes: u64,
     pub column: Column,
     pub descending: bool,
 }
 
 impl View {
+    pub(super) fn set_scope(&mut self, scope: Scope) {
+        self.scope = scope;
+        if scope != Scope::Files {
+            self.min_bytes = 0;
+        }
+    }
+
     pub(super) fn sort_by(&mut self, column: Column) {
         self.descending = if self.column == column {
             !self.descending
@@ -51,7 +59,7 @@ impl View {
                 } else {
                     match self.scope {
                         Scope::All => true,
-                        Scope::Files => item.kind == Kind::File,
+                        Scope::Files => item.kind == Kind::File && item.size >= self.min_bytes,
                         Scope::Folders => item.kind == Kind::Folder,
                         Scope::Other => matches!(item.kind, Kind::Link | Kind::Other),
                     }
@@ -171,6 +179,7 @@ mod tests {
         };
         let view = View {
             scope: Scope::Files,
+            min_bytes: 0,
             column: Column::Size,
             descending: true,
         };
