@@ -39,6 +39,10 @@ impl Panel {
         let search = Input::new(cx, "프로젝트, 서비스, 이미지, ID 검색", "", false);
         cx.observe(&search, |this, field, cx| {
             if this.delivery.search == field {
+                let input = field.read(cx);
+                if !input.composing() {
+                    this.delivery.filter.apply_query(&input.text);
+                }
                 this.delivery.go_to(0, cx);
             }
         })
@@ -66,6 +70,20 @@ impl Panel {
         self.filter.page = page;
         self.scroll.set_offset(Default::default());
         cx.notify();
+    }
+
+    fn change_filter(&mut self, cx: &mut Context<Dashboard>, change: impl FnOnce(&mut Filter)) {
+        let input = self.search.read(cx);
+        if input.composing() {
+            return;
+        }
+        change(&mut self.filter);
+        if self.filter.conflicts_with_health(&input.text) {
+            let text = runtime_filter::with_failures(&input.text, false);
+            self.search.update(cx, |f, cx| f.set(text, cx));
+        } else {
+            self.go_to(0, cx);
+        }
     }
 
     fn reset(&mut self, cx: &mut Context<Dashboard>) {
@@ -441,7 +459,11 @@ impl Dashboard {
 
     fn runtime_filters(&self, results: &Results<'_>, cx: &Context<Self>) -> Div {
         let p = &self.delivery;
-        let failed = runtime_filter::filters_failures(&p.search.read(cx).text);
+        let query = &p.search.read(cx).text;
+        let failed = runtime_filter::filters_failures(query);
+        let attention = p.catalog.as_ref().map_or(results.attention, |catalog| {
+            p.filter.attention_count(catalog, query, results)
+        });
         let mut line = row().gap(px(5.)).flex_wrap();
         if let Some(group) = &p.filter.group {
             line = line
@@ -460,8 +482,8 @@ impl Dashboard {
                 line = line.child(
                     button(("runtime-scope", index), title, p.filter.scope == value).on_click(
                         cx.listener(move |this, _, _, cx| {
-                            this.delivery.filter.scope = value;
-                            this.delivery.go_to(0, cx);
+                            this.delivery
+                                .change_filter(cx, |filter| filter.scope = value);
                         }),
                     ),
                 );
@@ -476,48 +498,43 @@ impl Dashboard {
                 line.child(
                     button("runtime-attention", "미실행 · 부족", p.filter.attention)
                         .child(label(
-                            results.attention.to_string(),
+                            attention.to_string(),
                             12.,
-                            if results.attention > 0 { ORANGE } else { MUTED },
+                            if attention > 0 { ORANGE } else { MUTED },
                         ))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.delivery.filter.attention = !this.delivery.filter.attention;
-                            this.delivery.go_to(0, cx);
+                            this.delivery
+                                .change_filter(cx, |filter| filter.attention = !filter.attention);
                         })),
                 )
-                .when(
-                    failed || (p.filter.scope != Scope::Swarm && !p.filter.attention),
-                    |v| {
-                        v.child(
-                            button("runtime-health", "검사 실패", failed)
-                                .role(gpui::Role::Button)
-                                .aria_label(if failed {
-                                    "검사 실패 조건 해제"
-                                } else {
-                                    "검사 실패 컨테이너만 표시"
-                                })
-                                .tooltip(|_, cx| {
-                                    cx.new(|_| {
-                                        console::ToolLabel(
-                                            "검색 조건  ·  검사:실패  검사:정상  검사:진행".into(),
-                                        )
-                                    })
-                                    .into()
-                                })
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    let search = &this.delivery.search;
-                                    let input = search.read(cx);
-                                    if input.composing() {
-                                        return;
-                                    }
-                                    let enabled = !runtime_filter::filters_failures(&input.text);
-                                    let text = runtime_filter::with_failures(&input.text, enabled);
-                                    let focus = input.focus.clone();
-                                    search.update(cx, |f, c| f.set(text, c));
-                                    w.focus(&focus, cx);
-                                })),
-                        )
-                    },
+                .child(
+                    button("runtime-health", "검사 실패", failed)
+                        .role(gpui::Role::Button)
+                        .aria_label(if failed {
+                            "검사 실패 조건 해제"
+                        } else {
+                            "검사 실패 컨테이너만 표시"
+                        })
+                        .tooltip(|_, cx| {
+                            cx.new(|_| {
+                                console::ToolLabel(
+                                    "검색 조건  ·  검사:실패  검사:정상  검사:진행".into(),
+                                )
+                            })
+                            .into()
+                        })
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            let search = &this.delivery.search;
+                            let input = search.read(cx);
+                            if input.composing() {
+                                return;
+                            }
+                            let enabled = !runtime_filter::filters_failures(&input.text);
+                            let text = runtime_filter::with_failures(&input.text, enabled);
+                            let focus = input.focus.clone();
+                            search.update(cx, |f, c| f.set(text, c));
+                            w.focus(&focus, cx);
+                        })),
                 )
                 .child(div().ml_auto())
                 .when(changed, |v| {

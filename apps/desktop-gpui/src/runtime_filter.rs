@@ -73,7 +73,40 @@ pub(super) fn with_failures(query: &str, enabled: bool) -> String {
         .join(" ")
 }
 
+fn has_health(query: &str) -> bool {
+    query
+        .split_whitespace()
+        .any(|word| health_term(word).is_some())
+}
+
 impl Filter {
+    pub(super) fn conflicts_with_health(&self, query: &str) -> bool {
+        (self.attention || self.scope == Scope::Swarm) && has_health(query)
+    }
+
+    pub(super) fn apply_query(&mut self, query: &str) {
+        if self.conflicts_with_health(query) {
+            self.attention = false;
+            if self.scope == Scope::Swarm {
+                self.scope = Scope::All;
+            }
+        }
+    }
+
+    pub(super) fn attention_count(
+        &self,
+        catalog: &Catalog,
+        query: &str,
+        results: &Results<'_>,
+    ) -> usize {
+        // 전환할 때 빠지는 검사 조건만 제외한다. 일반 검색과 로그 복귀의 페이지 계산은 그대로 둔다.
+        if has_health(query) {
+            self.select(catalog, &with_failures(query, false)).attention
+        } else {
+            results.attention
+        }
+    }
+
     pub(super) fn for_project(name: &str) -> Self {
         // 직접 배포에서 쓰는 Compose -p 값이다. 소유권 또는 버전 판정에는 사용하지 않는다.
         Self {
