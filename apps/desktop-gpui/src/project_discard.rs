@@ -266,6 +266,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_local_yaml_draft_needs_replacement_review() {
+        assert!(yaml_losses(false, false).is_empty());
+        assert!(yaml_losses(false, true).is_empty());
+        assert_eq!(yaml_losses(true, false).len(), 1);
+        let fields = yaml_losses(true, true);
+        assert_eq!(fields.len(), 2);
+        assert!(fields.iter().any(|field| field.contains("변수 점검")));
+    }
+
+    #[test]
     fn only_an_empty_unsaved_row_can_be_removed_immediately() {
         assert!(variable_losses(false, false, false).is_empty());
         for saved in [true, false] {

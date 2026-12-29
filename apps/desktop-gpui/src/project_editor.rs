@@ -1095,7 +1095,45 @@ impl Dashboard {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, issue_position, next_field, route_preview};
+    use super::{
+        Kind, compose_variables::Inspector, issue_position, next_field, replace_yaml, route_preview,
+    };
+
+    #[test]
+    fn rejected_or_identical_yaml_keeps_draft_and_inspection() {
+        let source = "services:\n  web:\n    image: ${IMAGE}\n";
+        let mut draft = Some(source.to_string());
+        let mut inspection = Some(Inspector::open(source));
+        for value in [
+            None,
+            Some(String::new()),
+            Some(" \r\n\t".into()),
+            Some("services:\0\n".into()),
+            Some("가".repeat(128 * 1024 / 3 + 1)),
+        ] {
+            assert!(replace_yaml(&mut draft, &mut inspection, value).is_err());
+            assert_eq!(draft.as_deref(), Some(source));
+            assert!(inspection.is_some());
+        }
+        replace_yaml(&mut draft, &mut inspection, Some(source.into())).unwrap();
+        assert_eq!(draft.as_deref(), Some(source));
+        assert!(inspection.is_some());
+    }
+
+    #[test]
+    fn replacing_yaml_accepts_the_byte_limit_and_clears_old_references() {
+        let mut draft = None;
+        let mut inspection = None;
+        let source = "image: ${OLD}\n";
+        replace_yaml(&mut draft, &mut inspection, Some(source.into())).unwrap();
+        assert_eq!(draft.as_deref(), Some(source));
+        inspection = Some(Inspector::open(source));
+        let next = format!("#{}\n", "한".repeat((128 * 1024 - 2) / 3));
+        assert_eq!(next.len(), 128 * 1024);
+        replace_yaml(&mut draft, &mut inspection, Some(next.clone())).unwrap();
+        assert_eq!(draft, Some(next));
+        assert!(inspection.is_none());
+    }
 
     #[test]
     fn draft_paths_distinguish_local_only_and_public_protocols() {
