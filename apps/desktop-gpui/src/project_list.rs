@@ -920,6 +920,143 @@ mod tests {
     }
 
     #[test]
+    fn peer_revisions_compare_full_commit_ids_independently_of_current_runtime() {
+        let spec = Spec {
+            kind: Kind::Git,
+            source: "https://github.com/Lab/API".into(),
+            branch: "main".into(),
+            file: "Dockerfile".into(),
+            commit: "a".repeat(40),
+            ..Default::default()
+        };
+        let entry = |name: &str, state, commit: &str| Project {
+            name: name.into(),
+            runtime: state,
+            history: vec![],
+            config: Some(Spec {
+                source: "git@github.com:lab/api.git".into(),
+                commit: commit.into(),
+                ..spec.clone()
+            }),
+        };
+        let projects = [
+            entry("api", Some(Runtime::Running), &spec.commit),
+            entry("staging", Some(Runtime::Stopped), &"A".repeat(40)),
+            entry(
+                "canary",
+                Some(Runtime::Running),
+                &format!("{}b", "a".repeat(39)),
+            ),
+            entry("incomplete", None, "aaaaaaaaaa"),
+            entry("other", None, &"a".repeat(64)),
+            entry("invalid", None, &"z".repeat(40)),
+        ];
+        let peers = revision_peers("api", &spec, &projects);
+        assert_eq!(
+            peers.iter().map(|v| v.name).collect::<Vec<_>>(),
+            ["staging", "canary", "incomplete", "other", "invalid"]
+        );
+        assert_eq!(peers[0].comparison, RevisionMatch::Same);
+        assert!(peers[0].runtime == Some(Runtime::Stopped));
+        assert_eq!(peers[1].comparison, RevisionMatch::Different);
+        assert_eq!(peers[2].comparison, RevisionMatch::Unknown);
+        assert_eq!(peers[3].comparison, RevisionMatch::Different);
+        assert!(peers[4].commit.is_none());
+        let long = Spec {
+            commit: "A".repeat(64),
+            ..spec.clone()
+        };
+        assert_eq!(
+            revision_peers("api", &long, &projects)[3].comparison,
+            RevisionMatch::Same
+        );
+        let missing = Spec {
+            commit: String::new(),
+            ..spec
+        };
+        assert!(
+            revision_peers("api", &missing, &projects)
+                .iter()
+                .all(|p| p.comparison == RevisionMatch::Unknown)
+        );
+    }
+
+    #[test]
+    fn compare_only_complete_matching_github_project_sources() {
+        let spec = Spec {
+            kind: Kind::Compose,
+            source: "git@github.com:team/app.git".into(),
+            branch: "Release".into(),
+            file: "ops/compose.yml".into(),
+            ..Default::default()
+        };
+        let peer = |config| Project {
+            name: "other".into(),
+            runtime: None,
+            history: vec![],
+            config,
+        };
+        let mut entries = vec![
+            peer(None),
+            peer(Some(Spec {
+                kind: Kind::Git,
+                ..spec.clone()
+            })),
+            peer(Some(Spec {
+                kind: Kind::Yaml,
+                ..spec.clone()
+            })),
+            peer(Some(Spec {
+                branch: "release".into(),
+                ..spec.clone()
+            })),
+            peer(Some(Spec {
+                file: "OPS/compose.yml".into(),
+                ..spec.clone()
+            })),
+        ];
+        for url in [
+            "https://github.com/team/app?key=demo",
+            "https://token@github.com/team/app",
+            "https://github.com/team/.git",
+            "git@github.com:team/else.git",
+            "https://github.com/team/app/more",
+        ] {
+            entries.push(peer(Some(Spec {
+                source: url.into(),
+                ..spec.clone()
+            })));
+        }
+        assert!(revision_peers("current", &spec, &entries).is_empty());
+        let valid = Spec {
+            source: "https://github.com/TEAM/app".into(),
+            ..spec.clone()
+        };
+        entries.push(peer(Some(valid)));
+        assert_eq!(revision_peers("current", &spec, &entries).len(), 1);
+        for invalid in [
+            Spec {
+                kind: Kind::Image,
+                ..spec.clone()
+            },
+            Spec {
+                file: String::new(),
+                ..spec.clone()
+            },
+            Spec {
+                branch: String::new(),
+                ..spec.clone()
+            },
+            Spec {
+                source: "https://github.com/bad".into(),
+                ..spec
+            },
+        ] {
+            assert!(revision_peers("current", &invalid, &entries).is_empty());
+        }
+    }
+
+    #[test]
     fn source_only_shows_metadata_applicable_to_the_configured_deployment_method() {
         let mut spec = Spec {
             source: "https://github.com/example/web".into(),
