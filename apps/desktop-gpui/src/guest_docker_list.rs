@@ -9,15 +9,17 @@ pub(super) enum Scope {
     Stopped,
     Restarting,
     Other,
+    MemoryPressure,
 }
 
 impl Scope {
-    pub const OPTIONS: [(Self, &'static str); 5] = [
+    pub const OPTIONS: [(Self, &'static str); 6] = [
         (Self::All, "전체"),
         (Self::Running, "실행 중"),
         (Self::Stopped, "정지"),
         (Self::Restarting, "재시작 중"),
         (Self::Other, "기타"),
+        (Self::MemoryPressure, "메모리 85% 이상"),
     ];
 
     fn of(c: &Container) -> Self {
@@ -137,8 +139,12 @@ impl List {
             .map(str::to_ascii_lowercase)
             .collect();
         let mut rows = Vec::new();
+        let state = match self.scope {
+            Scope::MemoryPressure => Scope::Running,
+            scope => scope,
+        };
         for item in &docker.items {
-            if self.scope != Scope::All && self.scope != Scope::of(item) {
+            if state != Scope::All && state != Scope::of(item) {
                 continue;
             }
             if !words.is_empty() {
@@ -169,6 +175,12 @@ impl List {
                 measured.map_or(("", ""), |(_, s)| s.split_once('/').unwrap_or((s, "")));
             let memory = bytes(used).map(|n| (used.trim(), n));
             let limit = memory.and_then(|(_, n)| Limit::read(n, total));
+            // 화면에 85.0%로 표시되는 경계부터 포함하고, 정렬에는 원래 비율을 쓴다.
+            if self.scope == Scope::MemoryPressure
+                && !limit.is_some_and(|v| (v.percent * 10.).round_ties_even() / 10. >= 85.)
+            {
+                continue;
+            }
             rows.push(Row {
                 item,
                 cpu,

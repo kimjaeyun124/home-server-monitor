@@ -188,11 +188,14 @@ impl Dashboard {
     pub(super) fn docker_groups(&self, entries: &[Row<'_>], cx: &Context<Self>) -> Div {
         let groups = summarize(entries, self.guest_tools.list.order);
         let by_limit = self.guest_tools.list.order == Order::Limit;
+        let pressure = self.guest_tools.list.scope == Scope::MemoryPressure;
         let mut table = col()
             .child(
                 label(
                     if by_limit {
                         "그룹마다 메모리 한도 대비 사용률이 가장 높은 컨테이너를 기준으로 비교합니다."
+                    } else if pressure {
+                        "필터 결과만 합산합니다. ‘최고’는 그룹 내 가장 높은 메모리 한도 대비 사용률입니다."
                     } else {
                         "검색 결과에서 실행 중인 컨테이너의 측정값만 합산합니다."
                     },
@@ -296,7 +299,16 @@ impl Dashboard {
                                 },
                             )
                     } else {
-                        group.memory.cell(group.running, memory)
+                        group.memory.cell(group.running, memory).when_some(
+                            group.highest.filter(|_| pressure),
+                            |r, highest| {
+                                r.child(
+                                    label(format!("최고 {}", ratio_text(highest)), 11., MUTED)
+                                        .max_w_full()
+                                        .truncate(),
+                                )
+                            },
+                        )
                     })
                     .child(
                         label("›", 18., MUTED)
