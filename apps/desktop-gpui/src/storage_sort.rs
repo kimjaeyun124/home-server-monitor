@@ -171,6 +171,54 @@ mod tests {
     }
 
     #[test]
+    fn minimum_size_is_inclusive_before_name_sort_and_total() {
+        for minimum in [100_u64 << 20, 1 << 30, 10 << 30] {
+            let mut list = listing();
+            list.entries[0].size = minimum;
+            list.entries[2].size = minimum;
+            list.entries[3].size = minimum + 1;
+            list.entries[4].size = minimum - 1;
+            list.entries[5].size = u64::MAX;
+            let mut view = View {
+                scope: Scope::Files,
+                min_bytes: minimum,
+                ..View::default()
+            };
+            view.sort_by(Column::Size);
+            let results = view.items(&list, &Mode::Browse, "");
+            assert_eq!(results.len(), 2);
+            assert_eq!(results[0].name, "b.zip");
+            assert_eq!(regular_bytes(&results), Some(2 * minimum + 1));
+            assert_eq!(
+                regular_bytes(&view.items(&list, &Mode::Browse, " A.ZIP ")),
+                Some(minimum)
+            );
+            assert!(view.items(&list, &Mode::Browse, "empty").is_empty());
+            view.min_bytes = 0;
+            assert_eq!(view.items(&list, &Mode::Browse, "").len(), 3);
+        }
+    }
+
+    #[test]
+    fn leaving_files_clears_the_size_condition_but_preserves_sort_order() {
+        let list = listing();
+        for other in [Scope::Folders, Scope::All, Scope::Other] {
+            let mut view = View {
+                scope: Scope::Files,
+                min_bytes: 1 << 30,
+                ..View::default()
+            };
+            view.sort_by(Column::Modified);
+            view.set_scope(other);
+            view.set_scope(Scope::Files);
+            assert_eq!(view.min_bytes, 0);
+            let files = view.items(&list, &Mode::Browse, "");
+            assert_eq!(files.len(), 3);
+            assert_eq!(files[0].name, "empty");
+        }
+    }
+
+    #[test]
     fn moving_ignores_file_filter_and_excludes_only_the_original_folder() {
         let mut list = listing();
         let mode = Mode::Move {
@@ -179,7 +227,7 @@ mod tests {
         };
         let view = View {
             scope: Scope::Files,
-            min_bytes: 0,
+            min_bytes: 10 << 30,
             column: Column::Size,
             descending: true,
         };
