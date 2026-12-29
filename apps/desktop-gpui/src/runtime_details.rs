@@ -307,4 +307,75 @@ mod tests {
         pick.step(&mut f, &catalog, "", true);
         assert!(pick.opened(&container(4).id));
     }
+
+    #[test]
+    fn returning_from_a_log_follows_the_container_across_swarm_rows_and_pages() {
+        let mut catalog = mixed();
+        let mut filter = Filter::default();
+        let mut selected = Selection::default();
+        let origin = || LogOrigin {
+            project: None,
+            id: container(16).id,
+            page: 1,
+        };
+        selected.restore_log(&mut filter, &catalog, "", origin());
+        assert_eq!(filter.page, 1);
+        assert!(selected.opened(&container(16).id) && selected.reveal.get());
+        catalog.services.clear();
+        selected.restore_log(&mut filter, &catalog, "", origin());
+        assert_eq!(filter.page, 0);
+        assert!(selected.opened(&container(16).id));
+        catalog.local[0].id = container(17).id;
+        selected.restore_log(&mut filter, &catalog, "", origin());
+        assert_eq!(filter.page, 0);
+        assert!(selected.id.is_none() && !selected.reveal.get());
+    }
+
+    #[test]
+    fn log_return_requires_a_matching_project_and_a_visible_result() {
+        let mut catalog = mixed();
+        let mut filter = Filter::default();
+        let mut selected = Selection::default();
+        let origin = || LogOrigin {
+            project: Some("site".into()),
+            id: container(4).id,
+            page: 1,
+        };
+        selected.restore_log(&mut filter, &catalog, "worker-4", origin());
+        assert_eq!(filter.page, 0);
+        assert!(selected.opened(&container(4).id));
+        selected.restore_log(&mut filter, &catalog, "absent", origin());
+        assert!(selected.id.is_none());
+        assert_eq!(filter.page, 0);
+        let items = catalog.compose.remove("site").unwrap();
+        catalog.compose.insert("new-site".into(), items);
+        selected.restore_log(&mut filter, &catalog, "", origin());
+        assert!(selected.id.is_none());
+        assert_eq!(filter.page, 1);
+        catalog = Catalog::default();
+        selected.restore_log(&mut filter, &catalog, "", origin());
+        assert!(selected.id.is_none());
+        assert_eq!(filter.page, 0);
+    }
+
+    #[test]
+    fn a_log_origin_hidden_by_the_attention_filter_does_not_select_a_neighbor() {
+        let catalog = mixed();
+        let mut selected = Selection::default();
+        let mut filter = Filter {
+            attention: true,
+            ..Default::default()
+        };
+        let from_site = |i| LogOrigin {
+            project: Some("site".into()),
+            id: container(i).id,
+            page: 0,
+        };
+        selected.restore_log(&mut filter, &catalog, "", from_site(4));
+        assert!(selected.opened(&container(4).id));
+        selected.copied = Some("image");
+        selected.restore_log(&mut filter, &catalog, "", from_site(3));
+        assert!(selected.id.is_none() && selected.copied.is_none());
+        assert!(!selected.reveal.get());
+    }
 }
