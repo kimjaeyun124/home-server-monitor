@@ -480,6 +480,58 @@ mod tests {
     }
 
     #[test]
+    fn narrowing_with_filters_alone_marks_only_a_unique_guest() {
+        let mut items = [item(110), item(111), item(112)];
+        items[1].guest.kind = "lxc".into();
+        items[2].guest.kind = "lxc".into();
+        items[2].guest.status = "stopped".into();
+        let mut list = GuestList {
+            kind: "lxc",
+            state: StatusFilter::Stopped,
+            page: 1,
+            cursor: Some(items[0].guest.clone()),
+            ..Default::default()
+        };
+        reset_results(&mut list, &items, "  ", false);
+        assert_eq!(list.page, 0);
+        assert!(list.cursor.as_ref() == Some(&items[2].guest));
+        list.state = StatusFilter::All;
+        reset_results(&mut list, &items, "", false);
+        assert!(list.cursor.is_none());
+        list.kind = "qemu";
+        reset_results(&mut list, &items, "", false);
+        assert!(list.cursor.as_ref() == Some(&items[0].guest));
+        list.kind = "";
+        reset_results(&mut list, &items[..1], "", false);
+        assert!(list.cursor.is_none());
+    }
+
+    #[test]
+    fn jump_respects_composition_and_rechecks_the_lock_on_refresh() {
+        let mut items = [item(110), item(111)];
+        items[0].lock = Some("backup".into());
+        let mut list = GuestList {
+            state: StatusFilter::Locked,
+            ..Default::default()
+        };
+        for query in ["", "node:lab tag:web"] {
+            reset_results(&mut list, &items, query, true);
+            assert!(list.cursor.is_none());
+        }
+        reset_results(&mut list, &items, "tag:dev", false);
+        assert!(list.cursor.is_none());
+        let query = "node:lab tag:web";
+        reset_results(&mut list, &items, query, false);
+        let target = list.cursor.as_ref().unwrap();
+        assert_eq!(target.vmid, 110);
+        assert!(visible(&list, &items, query, target));
+        items[0].lock = None;
+        items[1].lock = Some("backup".into());
+        assert!(!visible(&list, &items, query, target));
+        assert_eq!(list.pointed(&list.select(&items, query)), None);
+    }
+
+    #[test]
     fn jump_requires_a_target_on_the_current_page_that_still_matches() {
         let mut items: Vec<_> = (0..=PAGE_SIZE as u32).map(item).collect();
         let target = items.last().unwrap().guest.clone();
