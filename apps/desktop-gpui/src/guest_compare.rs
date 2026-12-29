@@ -527,6 +527,71 @@ mod tests {
     }
 
     #[test]
+    fn vcpu_differences_use_allocations_not_percentage_points() {
+        let mut base = item(410);
+        let mut other = item(411);
+        base.guest.kind = "qemu".into();
+        base.cpu = Some(0.60);
+        base.maxcpu = Some(8);
+        other.cpu = Some(0.90);
+        assert_eq!(
+            Metric::Cpu.difference(&other, &base).as_deref(),
+            Some("+30.0%p")
+        );
+        assert_eq!(Metric::Vcpu.value(&base).as_deref(), Some("4.80 vCPU"));
+        assert_eq!(Metric::Vcpu.value(&other).as_deref(), Some("1.80 vCPU"));
+        assert_eq!(
+            Metric::Vcpu.difference(&other, &base).as_deref(),
+            Some("−3.00 vCPU")
+        );
+        assert_eq!(
+            Metric::Vcpu.difference(&base, &other).as_deref(),
+            Some("+3.00 vCPU")
+        );
+        for (a, n, b, m, expected) in [
+            (0.1, 3, 0.3, 1, "동일"),
+            (0.29, 1, 0.28, 1, "+0.01 vCPU"),
+            (0.28, 1, 0.29, 1, "−0.01 vCPU"),
+            (0.0, 5, 0.001, 2, "−0.01 vCPU 미만"),
+            (0.0002, 3, 0., 1, "+0.01 vCPU 미만"),
+            (0., 4, 0., 2, "동일"),
+        ] {
+            base.cpu = Some(a);
+            base.maxcpu = Some(n);
+            other.cpu = Some(b);
+            other.maxcpu = Some(m);
+            assert_eq!(
+                Metric::Vcpu.difference(&base, &other).as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn vcpu_comparison_distinguishes_stopped_or_unmeasured_guests_from_zero() {
+        let healthy = item(410);
+        let mut guest = item(411);
+        guest.cpu = Some(0.);
+        assert_eq!(Metric::Vcpu.value(&guest).as_deref(), Some("0.00 vCPU"));
+        for (status, allocation, ratio) in [
+            ("stopped", Some(4), Some(0.9)),
+            ("running", None, Some(0.35)),
+            ("running", Some(0), Some(0.1)),
+            ("running", Some(2), Some(f64::MAX)),
+            ("running", Some(2), Some(-0.1)),
+            ("running", Some(1), None),
+            ("running", Some(2), Some(f64::NAN)),
+        ] {
+            guest.guest.status = status.to_string();
+            guest.maxcpu = allocation;
+            guest.cpu = ratio;
+            assert_eq!(Metric::Vcpu.value(&guest), None);
+            assert_eq!(Metric::Vcpu.difference(&guest, &healthy), None);
+            assert_eq!(Metric::Vcpu.difference(&healthy, &guest), None);
+        }
+    }
+
+    #[test]
     fn status_changes_follow_the_same_guest_but_reused_numbers_do_not() {
         let a = item(410).guest;
         let mut b = a.clone();
