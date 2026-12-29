@@ -344,6 +344,55 @@ mod tests {
     }
 
     #[test]
+    fn only_the_log_view_restores_columns_when_both_panes_fit() {
+        let mut layout = LogLayout::default();
+        assert!(!layout.measure_width(px(1008.)));
+        assert_eq!(layout.log_divider(true), Divider::Stack);
+        layout.prefer_columns = true;
+        assert_eq!(layout.log_divider(true), Divider::Columns);
+        assert_eq!(layout.log_divider(false), Divider::Stack);
+
+        layout.set(Divider::Columns, 0.55);
+        layout.drag = Some(Drag {
+            divider: Divider::Columns,
+            ..side_drag()
+        });
+        assert!(!layout.measure_width(px(848.)));
+        assert!(layout.drag.is_some());
+        assert!(layout.measure_width(px(847.)));
+        assert_eq!(layout.log_divider(true), Divider::Stack);
+        assert!(!layout.finish(Divider::Columns, point(px(653.), px(300.))));
+        assert!(layout.measure_width(px(848.)));
+        assert_eq!(layout.log_divider(true), Divider::Columns);
+        assert_eq!(layout.columns, 0.55);
+    }
+
+    #[test]
+    fn resizing_or_resetting_log_columns_keeps_the_shell_and_stack_ratios() {
+        let drag = Drag {
+            divider: Divider::Columns,
+            ..side_drag()
+        };
+        assert_eq!(drag.line(0.), 420.);
+        assert_eq!(drag.line(1500.), 580.);
+        let mut layout = LogLayout {
+            side: 0.7,
+            stack: 0.6,
+            drag: Some(drag),
+            ..Default::default()
+        };
+        let release = point(px(653.), px(300.));
+        assert!(!layout.finish(Divider::Side, release));
+        assert!(layout.finish(Divider::Columns, release));
+        assert_eq!(
+            (layout.columns, layout.side, layout.stack),
+            (0.45, 0.7, 0.6)
+        );
+        layout.set(Divider::Columns, Divider::Columns.initial());
+        assert_eq!((layout.columns, layout.side, layout.stack), (0.5, 0.7, 0.6));
+    }
+
+    #[test]
     fn pointer_is_relative_to_the_panes_and_preserves_the_grab_offset() {
         let drag = side_drag();
         assert_eq!(drag.line(703.), 500.);

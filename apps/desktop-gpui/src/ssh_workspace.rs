@@ -1644,9 +1644,9 @@ mod tests {
             Target::Shell(named_container('a')),
             Target::Host,
         ];
-        let top = Target::Logs(named_container('b'));
-        let bottom = Target::Logs(named_container('c'));
-        let entries = exit_targets("VM 110", &tabs, [Some(&top), Some(&bottom)]);
+        let first = Target::Logs(named_container('b'));
+        let second = Target::Logs(named_container('c'));
+        let entries = exit_targets("VM 110", &tabs, [Some(&first), Some(&second)]);
         let labels = entries
             .iter()
             .map(|t| (t.position.as_str(), t.name.as_str(), t.short_id.as_deref()))
@@ -1657,18 +1657,18 @@ mod tests {
                 ("셸 탭 1", "VM 110", None),
                 ("셸 탭 2", "worker", Some("aaaaaaaaaaaa")),
                 ("셸 탭 3", "VM 110", None),
-                ("위 로그", "worker", Some("bbbbbbbbbbbb")),
-                ("아래 로그", "worker", Some("cccccccccccc")),
+                ("로그 1", "worker", Some("bbbbbbbbbbbb")),
+                ("로그 2", "worker", Some("cccccccccccc")),
             ]
         );
     }
 
     #[test]
-    fn exit_does_not_move_a_lone_lower_log_to_the_top() {
-        let bottom = Target::Logs(named_container('d'));
-        let entries = exit_targets("LXC 201", [], [None, Some(&bottom)]);
+    fn exit_keeps_the_second_log_number_when_the_first_is_closed() {
+        let second = Target::Logs(named_container('d'));
+        let entries = exit_targets("LXC 201", [], [None, Some(&second)]);
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].position, "아래 로그");
+        assert_eq!(entries[0].position, "로그 2");
         assert_eq!(entries[0].short_id.as_deref(), Some("dddddddddddd"));
         assert!(exit_targets("G10", [], [None, None]).is_empty());
     }
