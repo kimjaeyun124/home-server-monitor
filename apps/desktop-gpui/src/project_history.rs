@@ -827,6 +827,62 @@ mod tests {
         }
     }
     #[test]
+    fn clicking_another_row_keeps_the_page_but_replaces_the_keyboard_target() {
+        let all = [project(
+            "api",
+            (0..PER_PAGE + 3)
+                .map(|i| record(&format!("job-{i}"), "배포", "성공", "26 12:00"))
+                .collect(),
+        )];
+        let rows = Entry::select(Zone::Utc, &all, "", Scope::All);
+        let mut c = HistoryCursor {
+            page: 1,
+            ..Default::default()
+        };
+        c.step(&rows, false);
+        assert_eq!(c.position(&rows), Some(PER_PAGE));
+        assert!(c.reveal.get());
+        c.click(&rows, "api", &rows[PER_PAGE + 2].event.id);
+        assert_eq!(c.page, 1);
+        assert_eq!(c.position(&rows), Some(PER_PAGE + 2));
+        assert!(!c.reveal.get());
+        c.click(&rows, "api", &rows[0].event.id);
+        assert_eq!(c.page, 1);
+        assert!(c.selected.is_none());
+    }
+
+    #[test]
+    fn a_clicked_run_must_be_unique_to_its_project_and_still_present() {
+        let run = |id| record(id, "자동 배포", "성공", "26 12:00");
+        let all = [
+            project(
+                "web",
+                vec![run("common"), run("dup"), run("dup"), run(""), run(" ")],
+            ),
+            project("db", vec![run("common")]),
+        ];
+        let rows = Entry::select(Zone::Utc, &all, "", Scope::All);
+        let mut c = HistoryCursor::default();
+        // 필터로 한 행만 남아도 실제 로그 요청에서 두 실행을 구분할 수 없다.
+        let hit = rows.iter().find(|r| r.event.id == "dup").unwrap();
+        c.click(std::slice::from_ref(hit), "web", "dup");
+        assert!(c.selected.is_none());
+        for (name, id) in [
+            ("web", "dup"),
+            ("web", ""),
+            ("web", " "),
+            ("web", "gone"),
+            ("unknown", "common"),
+        ] {
+            c.click(&rows, "db", "common");
+            let row = &rows[c.position(&rows).unwrap()];
+            assert_eq!(row.project.name, "db");
+            c.click(&rows, name, id);
+            assert!(c.selected.is_none(), "{name}/{id}");
+        }
+    }
+
+    #[test]
     fn crosses_partial_pages_in_both_directions_and_clamps_to_the_ends() {
         let all = [project(
             "app",
