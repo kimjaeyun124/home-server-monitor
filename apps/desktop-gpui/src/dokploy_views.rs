@@ -498,4 +498,46 @@ mod tests {
         item.created.clear();
         assert_eq!(timing(&item), "시각 정보 없음");
     }
+
+    #[test]
+    fn recent_history_groups_keep_server_order_and_unfamiliar_states() {
+        use HistoryStatus::*;
+        let rows = [
+            "queued",
+            "error",
+            "idle",
+            "done",
+            "pending",
+            "cancelled",
+            "running",
+            "canceled",
+            "unknown",
+            "error",
+        ]
+        .into_iter()
+        .map(|status| Deployment {
+            id: String::new(),
+            title: String::new(),
+            status: status.into(),
+            created: String::new(),
+            started: None,
+            finished: None,
+        })
+        .collect::<Vec<_>>();
+        let selected = |filter| {
+            history_rows(&rows, filter)
+                .map(|item| item.status.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(selected(None).len(), rows.len());
+        assert_eq!(selected(Some(Success)), ["done"]);
+        assert_eq!(selected(Some(Failed)), ["error", "error"]);
+        assert_eq!(selected(Some(InProgress)), ["queued", "pending", "running"]);
+        assert_eq!(selected(Some(Canceled)), ["cancelled", "canceled"]);
+        assert_eq!(selected(Some(Other)), ["idle", "unknown"]);
+        assert_eq!(history_rows(&rows[..1], Some(Failed)).count(), 0);
+        assert_eq!(history_rows(&[], None).count(), 0);
+        assert_eq!(status_info("done", true).1, "성공");
+        assert_eq!(status_info("done", false).1, "배포 완료");
+    }
 }

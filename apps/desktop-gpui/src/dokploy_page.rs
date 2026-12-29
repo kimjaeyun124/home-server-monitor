@@ -395,6 +395,38 @@ mod tests {
     }
 
     #[test]
+    fn recent_history_filter_follows_only_the_selected_service() {
+        let mut d = review();
+        d.history_filter = Some(HistoryStatus::Failed);
+        // 확인 중이거나 조회 중인 요청은 화면을 실제로 떠나지 않는다.
+        assert!(!d.begin(&Request::List));
+        assert_eq!(d.history_filter, Some(HistoryStatus::Failed));
+        d.pending = None;
+        let read = Request::Read { target: current() };
+        assert!(d.begin(&read));
+        assert!(!d.begin(&Request::List));
+        assert_eq!(d.history_filter, Some(HistoryStatus::Failed));
+        d.finish(
+            read,
+            Ok(Reply::Detail {
+                projects: vec![],
+                detail: details("new", "done"),
+            }),
+            Instant::now(),
+        );
+        assert_eq!(d.history_filter, Some(HistoryStatus::Failed));
+        let mut other = current();
+        other.environment_id = "another".into();
+        assert!(d.begin(&Request::Read { target: other }));
+        assert_eq!(d.history_filter, None);
+        let mut d = review();
+        d.pending = None;
+        d.history_filter = Some(HistoryStatus::InProgress);
+        assert!(d.begin(&Request::List));
+        assert_eq!(d.history_filter, None);
+    }
+
+    #[test]
     fn confirmation_is_single_use_and_only_valid_for_the_current_revision() {
         let mut d = review();
         assert!(!d.begin(&Request::List));
