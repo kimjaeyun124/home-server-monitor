@@ -664,14 +664,56 @@ image: example:${TAG} # ${OFF3}"###;
     }
 
     #[test]
-    fn ignores_comments_doubled_dollars_bare_text_and_malformed_names() {
+    fn recognizes_unbraced_names_and_skips_comments_escapes_and_malformed_names() {
         let yaml = "# ${IGNORE}\n  # ${KEY:-défaut}\n$${SKIP} $UNBRACED ${A/unsupported} ${A:} ${3BAD} ${한글}\n${UNCLOSED\n$$${_YES1} ${case} ${CASE}";
         let rows = candidates(yaml);
         assert_eq!(
             rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
-            ["CASE", "_YES1", "case"]
+            ["UNBRACED", "CASE", "_YES1", "case"]
         );
-        assert!(rows.iter().all(|r| r.first == 5));
+        assert_eq!(
+            rows.iter().map(|r| r.first).collect::<Vec<_>>(),
+            [3, 5, 5, 5]
+        );
+    }
+
+    #[test]
+    fn compose_short_names_share_first_use_and_operator_priority_with_braced_names() {
+        let yaml = r#"image: example.invalid/api:$TAG
+labels:
+  "io.$KEY": "$TAG.$USER 한글$TAG끝"
+  other: "D=$$IGNORED $$$USER $3bad $"
+  check: "${TAG:?required} ${DEFAULT:-$BACKUP}" # $COMMENT
+  adjacent: "$_A$B_2"
+"#;
+        let rows = candidates(yaml);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.name.as_str(), r.first, r.count, r.expression))
+                .collect::<Vec<_>>(),
+            [
+                ("TAG", 1, 4, Expression::Required),
+                ("USER", 3, 2, Expression::Direct),
+                ("B_2", 6, 1, Expression::Direct),
+                ("_A", 6, 1, Expression::Direct),
+                ("DEFAULT", 5, 1, Expression::Default),
+                ("BACKUP", 5, 1, Expression::Nested),
+            ]
+        );
+    }
+
+    #[test]
+    fn overlong_short_names_never_offer_a_truncated_form_variable() {
+        let name = "A".repeat(128);
+        let source = format!("value: $AA{name} $한글 $0 ${name} $X{name}$LAST");
+        let result = candidates(&source);
+        assert_eq!(
+            result
+                .iter()
+                .map(|r| (r.name.as_str(), r.count))
+                .collect::<Vec<_>>(),
+            [(name.as_str(), 1), ("LAST", 1)]
+        );
     }
 
     #[test]
