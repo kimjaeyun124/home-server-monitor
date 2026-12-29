@@ -1605,7 +1605,54 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{LogAction, exit_summary};
+    use super::{Container, LogAction, Target, exit_summary, exit_targets};
+
+    fn named_container(id: char) -> Container {
+        Container::from_snapshot(
+            &serde_json::from_value(serde_json::json!({
+                "id": id.to_string().repeat(64), "name": "worker", "state": "running",
+                "image": "worker:current"
+            }))
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn exit_lists_every_tab_once_and_keeps_guest_and_log_identities() {
+        let tabs = [
+            Target::Host,
+            Target::Shell(named_container('a')),
+            Target::Host,
+        ];
+        let top = Target::Logs(named_container('b'));
+        let bottom = Target::Logs(named_container('c'));
+        let entries = exit_targets("VM 110", &tabs, [Some(&top), Some(&bottom)]);
+        let labels = entries
+            .iter()
+            .map(|t| (t.position.as_str(), t.name.as_str(), t.short_id.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [
+                ("셸 탭 1", "VM 110", None),
+                ("셸 탭 2", "worker", Some("aaaaaaaaaaaa")),
+                ("셸 탭 3", "VM 110", None),
+                ("위 로그", "worker", Some("bbbbbbbbbbbb")),
+                ("아래 로그", "worker", Some("cccccccccccc")),
+            ]
+        );
+    }
+
+    #[test]
+    fn exit_does_not_move_a_lone_lower_log_to_the_top() {
+        let bottom = Target::Logs(named_container('d'));
+        let entries = exit_targets("LXC 201", [], [None, Some(&bottom)]);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].position, "아래 로그");
+        assert_eq!(entries[0].short_id.as_deref(), Some("dddddddddddd"));
+        assert!(exit_targets("G10", [], [None, None]).is_empty());
+    }
 
     #[test]
     fn only_an_empty_workspace_can_exit_without_review() {
