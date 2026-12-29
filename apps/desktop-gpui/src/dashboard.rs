@@ -482,6 +482,37 @@ impl Dashboard {
         self.navigate(Page::Overview, cx);
     }
 
+    fn project_status_button(
+        state: WorkStatus,
+        narrow: bool,
+        palette: &Palette,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let button = if narrow {
+            row()
+                .p(px(4.))
+                .rounded(px(5.))
+                .child(icon(state.symbol(), state.color(palette), 15.))
+        } else {
+            state.badge(palette).ml_auto()
+        };
+        let description = format!("프로젝트 탭 열기  ·  {}", state.label());
+        button
+            .id("guest-project-status")
+            .role(gpui::Role::Button)
+            .aria_label(description.clone())
+            .tooltip(move |_, cx| {
+                cx.new(|_| console::ToolLabel(description.clone().into()))
+                    .into()
+            })
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(palette.hover)))
+            .on_click(cx.listener(|this, _, w, cx| {
+                cx.stop_propagation();
+                this.open_guest_project_status(w, cx);
+            }))
+    }
+
     fn navigation(&self, narrow: bool, colors: &'static Palette, cx: &Context<Self>) -> Div {
         let is_pve = self.monitor.read(cx).pve.active;
         let mut links = [
@@ -575,6 +606,7 @@ impl Dashboard {
                     Page::Storage => self.files.work_status(),
                     _ => None,
                 };
+                let project_shortcut = is_pve && page == Page::Deployments;
                 let palette = if dark { colors } else { &terminal_theme::LIGHT };
                 let color = match (dark, active) {
                     (true, true) => colors.accent,
@@ -610,8 +642,15 @@ impl Dashboard {
                         }
                     }))
                     .child(match status.filter(|_| narrow) {
-                        Some(state) => icon(state.symbol(), state.color(palette), 15.),
-                        None => icon(path, color, if narrow { 15. } else { 17. }),
+                        Some(state) if project_shortcut => {
+                            Self::project_status_button(state, true, palette, cx).into_any_element()
+                        }
+                        Some(state) => {
+                            icon(state.symbol(), state.color(palette), 15.).into_any_element()
+                        }
+                        None => {
+                            icon(path, color, if narrow { 15. } else { 17. }).into_any_element()
+                        }
                     })
                     .child(
                         label(title, if narrow { 12. } else { 13. }, color)
@@ -622,11 +661,15 @@ impl Dashboard {
                         |el| el.child(self.guest_jump_button(cx).ml_auto()),
                     )
                     .when_some(status, |el, state| {
-                        let hint = match page {
-                            Page::Deployments if is_pve => "배포 관리 → 프로젝트",
-                            _ => title,
-                        };
-                        let description = format!("{hint}  ·  {}", state.label());
+                        if project_shortcut {
+                            return el
+                                .role(gpui::Role::Button)
+                                .aria_label("배포 관리 마지막 탭 열기")
+                                .when(!narrow, |el| {
+                                    el.child(Self::project_status_button(state, false, palette, cx))
+                                });
+                        }
+                        let description = format!("{title}  ·  {}", state.label());
                         el.role(gpui::Role::Button)
                             .aria_label(description.clone())
                             .tooltip(move |_, cx| {

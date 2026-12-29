@@ -69,6 +69,19 @@ impl Panel {
         self.tab == Tab::Runtime
     }
 
+    fn select_tab(&mut self, tab: Tab, cx: &mut Context<Dashboard>) -> bool {
+        if self.tab == tab {
+            return false;
+        }
+        if self.filter.group.is_some() {
+            self.reset(cx);
+        } else {
+            self.go_to(0, cx);
+        }
+        self.tab = tab;
+        true
+    }
+
     fn go_to(&mut self, page: usize, cx: &mut Context<Dashboard>) {
         self.log_origin = None;
         self.selection.close();
@@ -248,6 +261,17 @@ fn container_line(
 }
 
 impl Dashboard {
+    pub(super) fn open_guest_project_status(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.pve.current(self.monitor.read(cx)).is_none()
+            || self.projects.work_status().is_none()
+        {
+            return;
+        }
+        // 메뉴 진입 시 선택된 탭을 조회하므로 실행 현황을 먼저 읽지 않게 한다.
+        self.delivery.select_tab(Tab::Projects, cx);
+        self.guest_navigate(Page::Deployments, w, cx);
+    }
+
     pub(super) fn show_guest_runtime(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.page != Page::Deployments || !self.delivery.native() || self.delivery.busy {
             return;
@@ -407,17 +431,11 @@ impl Dashboard {
                         .border_1()
                         .border_color(rgb(LINE))
                         .on_click(cx.listener(move |this, _, w, cx| {
-                            if this.delivery.tab == tab {
+                            if !this.delivery.select_tab(tab, cx) {
                                 return;
                             }
                             this.dokploy.dismiss(cx);
                             this.projects.cancel_confirmation();
-                            if this.delivery.filter.group.is_some() {
-                                this.delivery.reset(cx);
-                            } else {
-                                this.delivery.go_to(0, cx);
-                            }
-                            this.delivery.tab = tab;
                             this.open_guest_deployments(cx);
                             w.focus(&this.focus, cx);
                             cx.notify();
