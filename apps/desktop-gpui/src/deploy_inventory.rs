@@ -3,7 +3,7 @@ use super::{Destination, INVALID, Result, guest::GuestRoute, read_docker, valid_
 use std::collections::{BTreeMap, HashSet};
 
 // Swarm이 꺼져 있거나 이 노드가 작업자여도 로컬 컨테이너는 볼 수 있어야 한다.
-const INVENTORY: &str = r#"docker_read 8 ps -a --no-trunc --format '[{{json .ID}},{{json .Names}},{{json .Image}},{{json .State}},{{json .CreatedAt}},{{json (.Label "com.docker.compose.project")}},{{json (.Label "com.docker.swarm.service.id")}},{{json (.Label "com.docker.swarm.service.name")}}]' || exit $?
+const INVENTORY: &str = r#"docker_read 8 ps -a --no-trunc --format '[{{json .ID}},{{json .Names}},{{json .Image}},{{json .State}},{{json .CreatedAt}},{{json (.Label "com.docker.compose.project")}},{{json (.Label "com.docker.swarm.service.id")}},{{json (.Label "com.docker.swarm.service.name")}},{{json .Status}}]' || exit $?
 printf '\036'
 case "$(docker_read 4 info --format '{{.Swarm.LocalNodeState}}/{{.Swarm.ControlAvailable}}' 2>/dev/null)" in
   active/true) printf 'manager\n'; docker_read 7 service ls --format '[{{json .ID}},{{json .Name}},{{json .Image}},{{json .Replicas}}]' || printf '\036partial' ;;
@@ -39,9 +39,14 @@ pub struct Catalog {
     pub services: Vec<Service>,
     pub local: Vec<Container>,
     pub partial: bool,
+    health_by_id: BTreeMap<String, super::Health>,
 }
 
 impl Catalog {
+    pub fn health(&self, id: &str) -> Option<super::Health> {
+        self.health_by_id.get(id).copied()
+    }
+
     // 로그는 같은 그룹에서 확인한 전체 ID로만 연다. 교체된 동명 컨테이너는 포함하지 않는다.
     pub fn log_target(&self, project: Option<&str>, id: &str) -> Option<super::Target> {
         if !valid_id(id) {
@@ -56,20 +61,33 @@ impl Catalog {
             id: c.id.clone(),
             name: c.name.clone(),
             state: c.state.clone(),
-            health: None,
+            health: self.health(&c.id),
             project: project.map(str::to_owned),
             image: c.image.clone(),
         }))
     }
 }
 
-fn fields<const N: usize>(line: &str) -> Result<[String; N]> {
+fn validated_fields(line: &str) -> Result<Vec<String>> {
     let values: Vec<String> = serde_json::from_str(line).map_err(|_| INVALID)?;
     if values
         .iter()
         .any(|s| s.len() > 1024 || s.chars().any(char::is_control))
     {
         return Err(INVALID);
+    }
+    Ok(values)
+}
+
+fn fields<const N: usize>(line: &str) -> Result<[String; N]> {
+    validated_fields(line)?.try_into().map_err(|_| INVALID)
+}
+
+fn container_fields(line: &str) -> Result<[String; 9]> {
+    let mut values = validated_fields(line)?;
+    // 이전 8열 응답에는 Docker 검사 결과가 없다.
+    if values.len() == 8 {
+        values.push(String::new());
     }
     values.try_into().map_err(|_| INVALID)
 }
@@ -111,6 +129,7 @@ fn parse(data: &[u8]) -> Result<Catalog> {
         Some("partial" | "manager") => result.partial = true,
         _ => return Err(INVALID),
     }
+    let mut container_ids = HashSet::new();
     for (i, line) in local.lines().enumerate() {
         let [
             id,
@@ -121,13 +140,21 @@ fn parse(data: &[u8]) -> Result<Catalog> {
             project,
             service,
             swarm_name,
-        ] = fields(line)?;
-        if !valid_id(&id) || name.is_empty() || i >= 2048 {
+            status,
+        ] = container_fields(line)?;
+        if !valid_id(&id)
+            || name.is_empty()
+            || i >= 2048
+            || !container_ids.insert(id.to_ascii_lowercase())
+        {
             return Err(INVALID);
         }
         // 관리 노드의 목록에 실제로 있는 서비스만 중복 제거한다.
         if swarm_id(&service) && ids.contains(&service[..12]) {
             continue;
+        }
+        if let Some(health) = super::Health::from_status(&state, &status) {
+            result.health_by_id.insert(id.clone(), health);
         }
         let container = Container {
             id,
