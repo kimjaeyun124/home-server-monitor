@@ -528,6 +528,87 @@ mod tests {
     }
 
     #[test]
+    fn exact_search_normalizes_relative_names_and_zone_boundaries() {
+        let z = zone();
+        let f = Filter {
+            exact: true,
+            ..Filter::default()
+        };
+        let api = record("A", "api.lab.test", Some(false));
+        for query in ["api", "API", "api.lab.test", " Api.LAB.Test. ", ""] {
+            assert!(f.matches(query, &z, &api), "{query}");
+        }
+        for query in [
+            "api.",
+            "api.dev",
+            "api dev",
+            "api lab",
+            "*.lab.test",
+            "api.example.",
+            "lab.test",
+            "@",
+            "private",
+            "private-id",
+            "api.lab.test..",
+        ] {
+            assert!(!f.matches(query, &z, &api), "{query}");
+        }
+        for (host, term) in [
+            ("api-dev.lab.test", "api"),
+            ("v2.api.lab.test", "api"),
+            ("xlab.test", "x"),
+            ("notlab.test", "lab.test"),
+            ("api.lab.test.lab.test", "api.lab.test"),
+        ] {
+            assert!(
+                !f.matches(term, &z, &record("AAAA", host, Some(false))),
+                "{host}"
+            );
+        }
+        let root = record("TXT", "lab.test", None);
+        for query in ["@", "LAB.TEST", "lab.test."] {
+            assert!(f.matches(query, &z, &root));
+        }
+        for (host, q) in [
+            ("v2.api.lab.test", "v2.Api"),
+            ("_svc._tcp.lab.test", "_svc._tcp"),
+            ("*.lab.test", "*"),
+            ("*.dev.lab.test", "*.dev"),
+        ] {
+            assert!(f.matches(q, &z, &record("TXT", host, None)), "{q}");
+        }
+        assert!(!f.matches("*", &z, &record("A", "x.lab.test", Some(false))));
+    }
+
+    #[test]
+    fn exact_names_combined_with_type_and_proxy_preserve_original_ids() {
+        let z = zone();
+        let rows = [
+            ("api-dev.lab.test", "AAAA", true),
+            ("api.lab.test", "A", true),
+            ("api.lab.test", "AAAA", false),
+            ("api.lab.test", "AAAA", true),
+        ]
+        .map(|(name, kind, proxy)| record(kind, name, Some(proxy)));
+        let selected = |f: &Filter| {
+            rows.iter()
+                .enumerate()
+                .filter_map(|(i, r)| f.matches("api", &z, r).then_some(i))
+                .collect::<Vec<_>>()
+        };
+        let mut f = Filter::default();
+        assert_eq!(selected(&f), [0, 1, 2, 3]);
+        f.exact = true;
+        assert_eq!(selected(&f), [1, 2, 3]);
+        f.kind = Some("AAAA");
+        assert_eq!(selected(&f), [2, 3]);
+        f.proxy = Some(true);
+        assert_eq!(selected(&f), [3]);
+        f.exact = false;
+        assert_eq!(selected(&f), [0, 3]);
+    }
+
+    #[test]
     fn same_hostname_requires_both_type_and_proxy_and_keeps_the_source_row() {
         let z = zone();
         let entries = [
