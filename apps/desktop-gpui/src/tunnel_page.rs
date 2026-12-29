@@ -293,9 +293,9 @@ impl Dashboard {
             .iter()
             .enumerate()
             .filter_map(|(i, app)| {
-                let (host, name) = finder::access_row(&z.name, app)?;
+                let app = finder::access_row(&z.name, app)?;
                 total += 1;
-                finder::matches(&query, &[host, name]).then_some((i, host, name))
+                app.matches(&query).then_some((i, app))
             })
             .collect::<Vec<_>>();
         let count = apps.len();
@@ -303,32 +303,38 @@ impl Dashboard {
             .child(row().gap(px(8.)).child(bold("Access 로그인 보호",15.)).child(finder::count(count,total))
                 .when(write,|r|r.child(self.act("protect","＋ 이메일 인증",prompt(Prompt::Protect),cx).ml_auto().bg(rgb(BLUE_BG)))))
             .child(label("서비스를 연결하기 전에 호스트별 허용 이메일을 등록하세요. 다른 앱이나 공유 정책은 콘솔에서 관리하세요.",12.,MUTED));
-        for (i, host, name) in apps {
-            let target = host.to_owned();
-            v =
-                v.child(
-                    item()
-                        .child(
-                            col()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(4.))
-                                .child(bold(host.to_owned(), 13.).truncate())
-                                .child(label(name.to_owned(), 12., MUTED).truncate()),
+        for (i, app) in apps {
+            let target = app.policy_target(z);
+            v = v.child(
+                item()
+                    .items_start()
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(4.))
+                            .children(
+                                app.addresses
+                                    .into_iter()
+                                    .map(|address| bold(address, 13.).truncate()),
+                            )
+                            .child(label(app.name.to_owned(), 12., MUTED).truncate()),
+                    )
+                    .when_some(target, |r, host| {
+                        let host = host.to_owned();
+                        r.child(
+                            button(("policy", i), "허용 목록", true).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.tunnel_job(Job::Policy(host.clone()), cx)
+                                },
+                            )),
                         )
-                        .when(
-                            hostname(z, host).as_deref() == Ok(host)
-                                && name == format!("Home Server · {host}"),
-                            |r| {
-                                r.child(button(("policy", i), "허용 목록", true).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.tunnel_job(Job::Policy(target.clone()), cx)
-                                    }),
-                                ))
-                            },
-                        ),
-                );
-            if let Some(p) = t.protection.as_ref().filter(|p| p.host == host) {
+                    })
+                    .when(target.is_none(), |r| r.child(label("조회만", 12., MUTED))),
+            );
+            if let Some(host) = target
+                && let Some(p) = t.protection.as_ref().filter(|p| p.host == host)
+            {
                 v = v.child(
                     row()
                         .gap(px(6.))

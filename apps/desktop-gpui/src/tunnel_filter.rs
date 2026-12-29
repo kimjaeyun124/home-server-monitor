@@ -24,14 +24,81 @@ pub(super) fn visible_origin(service: &str) -> &str {
     }
 }
 
-// 경로가 붙은 앱도 호스트를 기준으로 현재 도메인에 속하는지 먼저 확인한다.
-pub(super) fn access_row<'a>(zone: &str, app: &'a Value) -> Option<(&'a str, &'a str)> {
-    let host = app["domain"].as_str()?;
-    let primary = host.split('/').next()?;
-    if primary != zone && !primary.ends_with(&format!(".{zone}")) {
+pub(super) struct AccessRow<'a> {
+    pub(super) addresses: Vec<String>,
+    pub(super) name: &'a str,
+    primary: Option<&'a str>,
+}
+
+impl<'a> AccessRow<'a> {
+    pub(super) fn matches(&self, query: &str) -> bool {
+        query.is_empty() || matches(query, &[self.name, &self.addresses.join(" ")])
+    }
+
+    // 보조 주소나 표시용으로 정규화한 주소를 관리 대상으로 승격하지 않는다.
+    pub(super) fn policy_target(&self, zone: &Zone) -> Option<&'a str> {
+        let host = self.primary?;
+        (hostname(zone, host).as_deref() == Ok(host)
+            && self.name == format!("Home Server · {host}"))
+        .then_some(host)
+    }
+}
+
+fn access_address(zone: &str, raw: &str) -> Option<String> {
+    if raw.contains(['\\', '@', '?', '#'])
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return None;
     }
-    Some((host, app["name"].as_str().unwrap_or("")))
+    // 경로는 대소문자를 구분하므로 호스트만 정규화한다.
+    let (host, path) = raw.split_at(raw.find('/').unwrap_or(raw.len()));
+    let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    let domain = host.strip_prefix("*.").unwrap_or(&host);
+    if host.len() > 253
+        || domain.contains('_')
+        || !crate::dns::domain(domain)
+        || !(domain == zone || domain.strip_suffix(zone).is_some_and(|p| p.ends_with('.')))
+    {
+        return None;
+    }
+    Some(format!("{host}{path}"))
+}
+
+pub(super) fn access_row<'a>(zone: &str, app: &'a Value) -> Option<AccessRow<'a>> {
+    let zone = zone.strip_suffix('.').unwrap_or(zone).to_ascii_lowercase();
+    let domain = app["domain"].as_str();
+    let primary_address = domain.and_then(|raw| access_address(&zone, raw));
+    let primary = domain.filter(|_| primary_address.is_some());
+    let mut addresses: Vec<_> = primary_address.into_iter().collect();
+    let hosted = app["self_hosted_domains"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    let destinations = app["destinations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["uri"].as_str());
+    for raw in hosted.chain(destinations) {
+        if let Some(address) = access_address(&zone, raw)
+            && !addresses.contains(&address)
+        {
+            addresses.push(address);
+        }
+    }
+    if addresses.is_empty() {
+        return None;
+    }
+    let mut name = app["name"].as_str().unwrap_or("");
+    if primary.is_none() && domain.is_some() && name.strip_prefix("Home Server · ") == domain {
+        name = "Home Server";
+    }
+    Some(AccessRow {
+        addresses,
+        name,
+        primary,
+    })
 }
 
 pub(super) fn count(shown: usize, total: usize) -> Div {
@@ -225,10 +292,10 @@ mod tests {
         ] {
             let app =
                 json!({"domain":host,"name":"영업","policy":{"email":"internal@example.com"}});
-            let (address, name) = access_row("example.com", &app).unwrap();
-            assert_eq!(address, host);
-            assert!(matches("영업", &[address, name]));
-            assert!(!matches("internal", &[address, name]));
+            let row = access_row("example.com", &app).unwrap();
+            assert_eq!(row.addresses, [host]);
+            assert!(row.matches("영업"));
+            assert!(!row.matches("internal"));
         }
         for host in [
             "notexample.com",
