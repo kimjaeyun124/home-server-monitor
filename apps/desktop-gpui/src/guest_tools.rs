@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 #[path = "guest_docker_groups.rs"]
 mod guest_docker_groups;
-use guest_docker_groups::View;
+use guest_docker_groups::{View, headroom_text};
 #[path = "guest_docker_keys.rs"]
 mod guest_docker_keys;
 #[path = "guest_docker_list.rs"]
@@ -20,6 +20,20 @@ use guest_docker_list::{List, Order, Scope, ratio_text};
 enum Reading {
     Containers(Docker),
     Storage(Vec<Volume>),
+}
+
+fn headroom_label(bytes: f64) -> String {
+    let title = if bytes < 0. { "한도" } else { "여유" };
+    format!("{title} {}", headroom_text(bytes))
+}
+
+fn memory_hint(used: &str, limit: guest_docker_list::Limit<'_>) -> String {
+    format!(
+        "Docker 메모리  {used} / {}  ·  한도 대비 {}  ·  {}",
+        limit.label,
+        ratio_text(limit.percent),
+        headroom_label(limit.headroom)
+    )
 }
 
 pub(super) fn docker_read_error(title: &'static str, message: &'static str) -> Div {
@@ -471,17 +485,11 @@ impl Dashboard {
                     r.child(label(format!("Compose    {p}"), 12., MUTED))
                 });
         if let Some((used, _)) = entry.memory
-            && (entry.limit.is_some() || t.list.order == Order::Limit)
+            && (entry.limit.is_some() || matches!(t.list.order, Order::Limit | Order::Headroom))
         {
             let limit_text = entry.limit.map_or_else(
                 || format!("메모리  {used}  ·  한도 미확인"),
-                |limit| {
-                    format!(
-                        "메모리  {used} / {}  ·  한도 대비 {}",
-                        limit.label,
-                        ratio_text(limit.percent)
-                    )
-                },
+                |limit| memory_hint(used, limit),
             );
             detail = detail.child(label(limit_text, 12., INK));
         }
@@ -597,10 +605,19 @@ impl Dashboard {
             };
             return panel.child(label(hint, 13., MUTED).py(px(16.)).text_center());
         }
+        let by_headroom = t.list.order == Order::Headroom;
+        if by_headroom {
+            panel = panel.child(label(
+                "여유는 Docker가 표시한 메모리 한도에서 사용량을 뺀 추정치로, 호스트의 여유 메모리와 다를 수 있습니다.",
+                12.,
+                MUTED,
+            ));
+        }
         if t.view == View::Groups {
             return panel.child(self.docker_groups(&rows, cx));
         }
         let by_limit = t.list.order == Order::Limit;
+        let memory_width = px(if by_headroom { 108. } else { 92. });
         if pressure {
             panel = panel.child(label(
                 "Docker 메모리 한도의 85.0% 이상을 쓰는 실행 중 컨테이너만 표시합니다.",
@@ -628,15 +645,15 @@ impl Dashboard {
                     .child(label("CPU", 12., MUTED).w(px(70.)).text_right())
                     .child(
                         label(
-                            if by_limit {
-                                "한도 대비"
-                            } else {
-                                "메모리"
+                            match t.list.order {
+                                Order::Headroom => "메모리 여유",
+                                Order::Limit => "한도 대비",
+                                _ => "메모리",
                             },
                             12.,
                             MUTED,
                         )
-                        .w(px(92.))
+                        .w(memory_width)
                         .text_right(),
                     )
                     .child(label("작업", 12., MUTED).w(px(186.)).text_center()),
@@ -656,7 +673,6 @@ impl Dashboard {
             let memory = entry.memory.map_or("—", |v| v.0);
             let ratio = entry.limit.map(|value| ratio_text(value.percent));
             let ratio = ratio.as_deref().unwrap_or("—");
-            let display = if by_limit { ratio } else { memory };
             let name = match &c.project {
                 Some(project) => format!("{project}  ·  {}", c.image),
                 None if c.image.is_empty() => format!("ID  {}", &id[..12]),
@@ -669,17 +685,21 @@ impl Dashboard {
                 .child(bold(c.name.clone(), 13.).truncate())
                 .child(label(name, 12., MUTED).truncate())
                 .when(narrow, |r| {
-                    if by_limit || pressure {
+                    if by_headroom || by_limit || pressure {
                         r.child(
                             row()
                                 .flex_wrap()
                                 .gap(px(5.))
                                 .when(!by_limit, |r| {
-                                    r.child(
-                                        label(format!("메모리  {memory}"), 12., INK)
-                                            .max_w_full()
-                                            .truncate(),
-                                    )
+                                    let usage = if by_headroom {
+                                        entry.limit.map_or_else(
+                                            || "여유  —".into(),
+                                            |limit| headroom_label(limit.headroom),
+                                        )
+                                    } else {
+                                        format!("메모리  {memory}")
+                                    };
+                                    r.child(label(usage, 12., INK).max_w_full().truncate())
                                 })
                                 .child(
                                     label(format!("한도 대비  {ratio}"), 12., INK).flex_shrink_0(),
@@ -789,6 +809,13 @@ impl Dashboard {
                         .child(label(c.label(), 12., color)),
                 )
                 .when(!narrow, |r| {
+                    let display = match t.list.order {
+                        Order::Headroom => entry
+                            .limit
+                            .map_or_else(|| "—".into(), |limit| headroom_text(limit.headroom)),
+                        Order::Limit => ratio.to_owned(),
+                        _ => memory.to_owned(),
+                    };
                     r.child(
                         label(cpu.to_owned(), 13., INK)
                             .w(px(70.))
@@ -798,19 +825,16 @@ impl Dashboard {
                     .child(
                         col()
                             .id(SharedString::from(format!("inside-mem-{id}")))
-                            .w(px(92.))
+                            .w(memory_width)
                             .items_end()
                             .gap(px(4.))
                             .flex_shrink_0()
-                            .child(label(display.to_owned(), 13., INK).max_w_full().truncate())
+                            .child(label(display, 13., INK).max_w_full().truncate())
                             .when(pressure && !by_limit, |r| {
                                 r.child(label(ratio.to_owned(), 12., MUTED).max_w_full().truncate())
                             })
                             .when_some(entry.limit, |r, limit| {
-                                let hint = format!(
-                                    "메모리  {memory} / {}  ·  한도 대비 {ratio}",
-                                    limit.label
-                                );
+                                let hint = memory_hint(memory, limit);
                                 r.tooltip(move |_, cx| {
                                     cx.new(|_| console::ToolLabel(hint.clone().into())).into()
                                 })

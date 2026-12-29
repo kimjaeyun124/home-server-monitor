@@ -69,6 +69,7 @@ pub(super) struct Group<'a> {
     cpu: Metric,
     memory: Metric,
     highest: Option<f64>,
+    min_headroom: Option<f64>,
     with_limit: usize,
 }
 
@@ -78,6 +79,7 @@ impl Group<'_> {
             Order::Cpu => self.cpu.value(),
             Order::Memory => self.memory.value(),
             Order::Limit => self.highest,
+            Order::Headroom => self.min_headroom,
             _ => None,
         }
     }
@@ -99,6 +101,11 @@ pub(super) fn summarize<'a>(rows: &[Row<'a>], order: Order) -> Vec<Group<'a>> {
             if let Some(limit) = entry.limit {
                 // 분모가 같은 호스트 메모리일 수 있어 한도를 더하지 않는다.
                 group.highest = Some(limit.percent.max(group.highest.unwrap_or(0.)));
+                group.min_headroom = Some(
+                    group
+                        .min_headroom
+                        .map_or(limit.headroom, |v| v.min(limit.headroom)),
+                );
                 group.with_limit += 1;
             }
         }
@@ -108,9 +115,8 @@ pub(super) fn summarize<'a>(rows: &[Row<'a>], order: Order) -> Vec<Group<'a>> {
         if order == Order::Default && (a.running == 0) != (b.running == 0) {
             return (a.running == 0).cmp(&(b.running == 0));
         }
-        b.total(order)
-            .partial_cmp(&a.total(order))
-            .unwrap_or(std::cmp::Ordering::Equal)
+        order
+            .compare(a.total(order), b.total(order))
             .then_with(|| a.name.is_none().cmp(&b.name.is_none()))
             .then_with(|| a.name.cmp(&b.name))
     });
@@ -128,6 +134,19 @@ fn memory(mut bytes: f64) -> String {
         }
     }
     format!("{:.2} EiB", bytes / 1024.)
+}
+
+pub(super) fn headroom_text(bytes: f64) -> String {
+    let amount = if bytes != 0. && bytes.abs() < 1. {
+        "<1 B".into()
+    } else {
+        memory(bytes.abs())
+    };
+    if bytes < 0. {
+        format!("초과 {amount}")
+    } else {
+        amount
+    }
 }
 
 fn cpu(percent: f64) -> String {
@@ -188,11 +207,19 @@ impl Dashboard {
     pub(super) fn docker_groups(&self, entries: &[Row<'_>], cx: &Context<Self>) -> Div {
         let groups = summarize(entries, self.guest_tools.list.order);
         let by_limit = self.guest_tools.list.order == Order::Limit;
+        let by_headroom = self.guest_tools.list.order == Order::Headroom;
         let pressure = self.guest_tools.list.scope == Scope::MemoryPressure;
+        let memory_title = match self.guest_tools.list.order {
+            Order::Headroom => "최소 여유",
+            Order::Limit => "한도 대비 최고",
+            _ => "메모리 합계",
+        };
         let mut table = col()
             .child(
                 label(
-                    if by_limit {
+                    if by_headroom {
+                        "검색과 필터를 적용한 뒤 그룹별로 메모리 여유가 가장 적은 컨테이너를 비교합니다."
+                    } else if by_limit {
                         "그룹마다 메모리 한도 대비 사용률이 가장 높은 컨테이너를 기준으로 비교합니다."
                     } else if pressure {
                         "필터 결과만 합산합니다. ‘최고’는 그룹 내 가장 높은 메모리 한도 대비 사용률입니다."
@@ -214,7 +241,7 @@ impl Dashboard {
                     .child(label(format!("그룹 {}개", groups.len()), 12., MUTED).flex_1())
                     .child(label("실행 / 전체", 12., MUTED).w(px(86.)).text_center())
                     .child(label("CPU 합계", 12., MUTED).w(px(108.)).text_right())
-                    .child(label(if by_limit {"한도 대비 최고"}else{"메모리 합계"}, 12., MUTED).w(px(108.)).text_right())
+                    .child(label(memory_title, 12., MUTED).w(px(108.)).text_right())
                     .child(div().w(px(20.))),
             );
         for group in groups {
@@ -273,34 +300,40 @@ impl Dashboard {
                             )),
                     )
                     .child(group.cpu.cell(group.running, cpu))
-                    .child(if by_limit {
-                        col()
-                            .w(px(108.))
-                            .items_end()
-                            .flex_shrink_0()
-                            .child(
-                                bold(
-                                    group
-                                        .highest
-                                        .map_or_else(|| "—".into(), guest_docker_list::ratio_text),
-                                    13.,
+                    .child(
+                        if by_limit || by_headroom {
+                            let value = if by_headroom {
+                                group.min_headroom.map(headroom_text)
+                            } else {
+                                group.highest.map(ratio_text)
+                            };
+                            col()
+                                .w(px(108.))
+                                .items_end()
+                                .flex_shrink_0()
+                                .child(
+                                    bold(value.unwrap_or_else(|| "—".into()), 13.)
+                                        .max_w_full()
+                                        .truncate(),
                                 )
-                                .max_w_full()
-                                .truncate(),
-                            )
-                            .when(
-                                group.with_limit > 0 && group.with_limit < group.running,
-                                |r| {
-                                    r.child(label(
-                                        format!("{}/{}개 측정", group.with_limit, group.running),
-                                        11.,
-                                        ORANGE,
-                                    ))
-                                },
-                            )
-                    } else {
-                        group.memory.cell(group.running, memory).when_some(
-                            group.highest.filter(|_| pressure),
+                                .when(
+                                    group.with_limit > 0 && group.with_limit < group.running,
+                                    |r| {
+                                        r.child(label(
+                                            format!(
+                                                "{}/{}개 측정",
+                                                group.with_limit, group.running
+                                            ),
+                                            11.,
+                                            ORANGE,
+                                        ))
+                                    },
+                                )
+                        } else {
+                            group.memory.cell(group.running, memory)
+                        }
+                        .when_some(
+                            group.highest.filter(|_| pressure && !by_limit),
                             |r, highest| {
                                 r.child(
                                     label(format!("최고 {}", ratio_text(highest)), 11., MUTED)
@@ -308,8 +341,8 @@ impl Dashboard {
                                         .truncate(),
                                 )
                             },
-                        )
-                    })
+                        ),
+                    )
                     .child(
                         label("›", 18., MUTED)
                             .flex_shrink_0()

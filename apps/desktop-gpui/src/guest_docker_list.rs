@@ -40,16 +40,27 @@ pub(super) enum Order {
     Memory,
     Limit,
     Name,
+    Headroom,
 }
 
 impl Order {
-    pub const OPTIONS: [(Self, &'static str); 5] = [
+    pub const OPTIONS: [(Self, &'static str); 6] = [
         (Self::Default, "기본"),
         (Self::Limit, "한도 대비 ↓"),
         (Self::Cpu, "CPU ↓"),
         (Self::Memory, "메모리 ↓"),
         (Self::Name, "이름 ↑"),
+        (Self::Headroom, "여유 ↑"),
     ];
+
+    pub(super) fn compare(self, a: Option<f64>, b: Option<f64>) -> std::cmp::Ordering {
+        // 여유만 오름차순으로 비교하되 미측정은 정렬 방향과 관계없이 마지막에 둔다.
+        match (a, b) {
+            (Some(a), Some(b)) if self == Self::Headroom => a.partial_cmp(&b),
+            _ => b.partial_cmp(&a),
+        }
+        .unwrap_or(std::cmp::Ordering::Equal)
+    }
 }
 
 fn nonnegative(s: &str) -> Option<f64> {
@@ -85,6 +96,7 @@ fn bytes(s: &str) -> Option<f64> {
 pub(super) struct Limit<'a> {
     pub label: &'a str,
     pub percent: f64,
+    pub headroom: f64,
 }
 
 impl<'a> Limit<'a> {
@@ -95,7 +107,11 @@ impl<'a> Limit<'a> {
             return None;
         }
         let percent = used / denominator * 100.;
-        percent.is_finite().then_some(Self { label, percent })
+        percent.is_finite().then_some(Self {
+            label,
+            percent,
+            headroom: denominator - used,
+        })
     }
 }
 
@@ -120,6 +136,7 @@ impl Row<'_> {
             Order::Cpu => self.cpu,
             Order::Memory => self.memory,
             Order::Limit => return self.limit.map(|v| v.percent),
+            Order::Headroom => return self.limit.map(|v| v.headroom),
             _ => None,
         }
         .map(|(_, value)| value)
@@ -191,9 +208,8 @@ impl List {
         // 기본 목록에는 실행 중인 컨테이너가 먼저 온다. 미측정은 실제 0보다 뒤에 둔다.
         if self.order != Order::Default {
             rows.sort_unstable_by(|a, b| {
-                b.usage(self.order)
-                    .partial_cmp(&a.usage(self.order))
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                self.order
+                    .compare(a.usage(self.order), b.usage(self.order))
                     .then_with(|| a.item.name.cmp(&b.item.name))
                     .then_with(|| a.item.identifier().cmp(b.item.identifier()))
             });
