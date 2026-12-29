@@ -109,6 +109,13 @@ impl Tools {
         self.scroll.set_offset(Default::default());
     }
 
+    fn resume_search(&self, w: &mut Window, cx: &mut Context<Dashboard>) {
+        let field = self.search.read(cx);
+        if !field.text.trim().is_empty() {
+            w.focus(&field.focus.clone(), cx);
+        }
+    }
+
     pub fn search_key(
         &mut self,
         e: &KeyDownEvent,
@@ -404,10 +411,11 @@ impl Dashboard {
                             .map(|(i, (scope, title))| {
                                 button(("inside-scope", i), title, t.list.scope == scope)
                                     .when(narrow, |b| b.px(px(8.)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, w, cx| {
                                         let t = &mut this.guest_tools;
                                         t.list.scope = scope;
-                                        t.list_changed();
+                                        t.search_changed(cx);
+                                        t.resume_search(w, cx);
                                         cx.notify();
                                     }))
                             }),
@@ -420,10 +428,11 @@ impl Dashboard {
                             .children(Order::OPTIONS.into_iter().enumerate().map(
                                 |(i, (order, title))| {
                                     button(("inside-order", i), title, t.list.order == order)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_click(cx.listener(move |this, _, w, cx| {
                                             let t = &mut this.guest_tools;
                                             t.list.order = order;
-                                            t.list_changed();
+                                            t.search_changed(cx);
+                                            t.resume_search(w, cx);
                                             cx.notify();
                                         }))
                                 },
