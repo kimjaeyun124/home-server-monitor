@@ -40,6 +40,32 @@ pub(super) enum Scope {
     All,
     Running,
     Other,
+    Unhealthy,
+}
+
+impl Scope {
+    pub(super) const OPTIONS: [Self; 4] = [Self::All, Self::Running, Self::Other, Self::Unhealthy];
+
+    pub(super) fn button(
+        self,
+        colors: &'static Palette,
+        id: impl Into<gpui::ElementId>,
+        selected: Self,
+    ) -> Stateful<Div> {
+        let (title, hint) = match self {
+            Self::All => ("전체", "모든 컨테이너"),
+            Self::Running => ("실행", "실행 중인 컨테이너"),
+            Self::Other => ("그 외", "실행 중이 아닌 컨테이너"),
+            Self::Unhealthy => ("검사 실패", "실행 중이지만 상태 검사에 실패한 컨테이너"),
+        };
+        let active = self == selected;
+        action(colors, id, title, active)
+            .aria_label(format!(
+                "{title}, {hint}{}",
+                if active { ", 선택됨" } else { "" }
+            ))
+            .tooltip(move |_, cx| cx.new(|_| ToolLabel(hint.into())).into())
+    }
 }
 
 #[derive(Default)]
@@ -76,7 +102,13 @@ impl Filter {
     }
 
     pub(super) fn matches(&self, c: &Container) -> bool {
-        if self.scope != Scope::All && c.running() != (self.scope == Scope::Running) {
+        let in_scope = match self.scope {
+            Scope::All => true,
+            Scope::Running => c.running(),
+            Scope::Other => !c.running(),
+            Scope::Unhealthy => health_failed(c),
+        };
+        if !in_scope {
             return false;
         }
         if self.words.is_empty() {
@@ -285,6 +317,9 @@ impl Workspace {
         colors: &'static Palette,
         cx: &Context<Self>,
     ) -> Div {
+        let description = |c: &Container| -> SharedString {
+            format!("{} · {}\n{}", c.name, container_status(c), c.identifier()).into()
+        };
         let identity = |c: &Container| {
             let name: SharedString = c.name.clone().into();
             row()
@@ -300,9 +335,11 @@ impl Workspace {
                             format!("{}  ·  {}", &c.identifier()[..12], c.label()),
                             11.,
                             colors.muted,
-                        )),
+                        ))
+                        .when(health_failed(c), |r| r.child(health_warning(colors))),
                 )
         };
+        let incoming = description(target);
         let mut list = col()
             .id("log-replacement")
             .overflow_y_scroll()
@@ -321,11 +358,9 @@ impl Workspace {
             .child(
                 col()
                     .id("incoming-log")
-                    .tooltip({
-                        let name: SharedString =
-                            format!("{}\n{}", target.name, target.identifier()).into();
-                        move |_, cx| cx.new(|_| ToolLabel(name.clone())).into()
-                    })
+                    .role(gpui::Role::ListItem)
+                    .aria_label(incoming.clone())
+                    .tooltip(move |_, cx| cx.new(|_| ToolLabel(incoming.clone())).into())
                     .p(px(10.))
                     .rounded(px(8.))
                     .bg(rgb(colors.tint))
@@ -348,12 +383,18 @@ impl Workspace {
             };
             let previous = pane.entity_id();
             let next = target.identifier().to_owned();
-            let name: SharedString = format!("{}\n{}", old.name, old.identifier()).into();
+            // 열린 로그의 접속 당시 상태보다 같은 전체 ID의 최근 조회 결과를 우선한다.
+            let old = self
+                .items
+                .iter()
+                .find(|c| c.identifier() == old.identifier())
+                .unwrap_or(old);
+            let name = description(old);
             list = list.child(
                 col()
                     .id(("replace-log", slot))
                     .role(gpui::Role::Button)
-                    .aria_label(format!("{title} · {} · {}", old.name, old.identifier()))
+                    .aria_label(format!("{title} · {name}"))
                     .tooltip(move |_, cx| cx.new(|_| ToolLabel(name.clone())).into())
                     .cursor_pointer()
                     .rounded(px(8.))
@@ -595,15 +636,19 @@ impl Workspace {
                     colors.muted
                 };
                 let target = c.clone();
-                let detail: SharedString =
-                    format!("{}  ·  {}", c.name, &c.identifier()[..8]).into();
+                let detail: SharedString = format!(
+                    "{}  ·  {}  ·  {}",
+                    c.name,
+                    container_status(c),
+                    &c.identifier()[..8]
+                )
+                .into();
                 branch = branch.child(
                     row()
                         .id(SharedString::from(format!("tree-{}", c.identifier())))
                         .role(gpui::Role::Button)
                         .aria_label(format!(
-                            "{} 로그 보기{}",
-                            c.name,
+                            "{detail} 로그 보기{}",
                             if cursor { ", 키보드 선택" } else { "" }
                         ))
                         .tooltip(move |_, cx| cx.new(|_| ToolLabel(detail.clone())).into())
@@ -645,6 +690,7 @@ impl Workspace {
                             .flex_1()
                             .truncate(),
                         )
+                        .when(health_failed(c), |r| r.child(health_warning(colors)))
                         .when_some(selected, |r, slot| {
                             r.child(label((slot + 1).to_string(), 11., colors.accent))
                         })
@@ -763,32 +809,29 @@ impl Workspace {
                 row()
                     .px(px(10.))
                     .mt(px(7.))
-                    .gap(px(4.))
+                    .gap(px(3.))
+                    .flex_wrap()
                     .flex_shrink_0()
                     .children(
-                        [
-                            (Scope::All, "전체"),
-                            (Scope::Running, "실행"),
-                            (Scope::Other, "그 외"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, (scope, title))| {
-                            action(colors, ("log-scope", i), title, filter.scope == scope).on_click(
-                                cx.listener(move |this, _, _, cx| {
+                        // 242px 목록에 초기화까지 담고 더 좁은 선택기에서는 줄바꿈한다.
+                        Scope::OPTIONS.into_iter().enumerate().map(|(i, scope)| {
+                            scope
+                                .button(colors, ("log-scope", i), filter.scope)
+                                .px(px(4.))
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     let tree = &mut this.tree;
                                     if tree.filter.change(&tree.search.read(cx).text, scope) {
                                         tree.clear_cursor();
                                         tree.scroll.set_offset(Default::default());
                                         cx.notify();
                                     }
-                                }),
-                            )
+                                }))
                         }),
                     )
                     .when(filtering, |r| {
                         r.child(
                             action(colors, "clear-log-filter", "초기화", false)
+                                .px(px(4.))
                                 .ml_auto()
                                 .on_click(cx.listener(|this, _, _, cx| this.tree.reset(cx))),
                         )
