@@ -429,6 +429,66 @@ mod tests {
     use super::{Rail, log_position};
 
     #[test]
+    fn option_click_picks_the_visible_match_at_either_end_of_a_small_log() {
+        let rail = Rail {
+            start: 42.,
+            height: 114.,
+            top: 96.,
+            thumb: 18.,
+            history: 600,
+        };
+        // 검색 표시는 양 끝에서 안쪽으로 그려진다. 표시의 중심을 클릭해도
+        // 보관 행이 많으면 전체 높이로 환산한 위치는 이웃한 결과에 더 가깝다.
+        for (center, matches, expected) in [
+            (112.5, [-6_i64, 5], 5),
+            (112., [-9, 5], 5),
+            (1.5, [-600, -589], -600),
+        ] {
+            let line = rail.line(rail.start + center, 6);
+            let nearest = matches.into_iter().min_by_key(|m| m.abs_diff(line));
+            assert_eq!(nearest, Some(expected), "{center} -> {line}");
+        }
+    }
+
+    #[test]
+    fn both_search_markers_share_the_clickable_center_across_the_full_log() {
+        for (height, rows, history) in [(114., 6, 600), (237.5, 11, 55), (40., 2, 7)] {
+            let rail = Rail {
+                start: 74.5,
+                height,
+                top: 0.,
+                thumb: 18.,
+                history,
+            };
+            for line in -(history as i64)..i64::from(rows) {
+                for active in [false, true] {
+                    let (y, h) = super::log_marker(height, rows, history, line, active);
+                    assert!(y >= 0. && y + h <= height);
+                    assert_eq!(rail.line(rail.start + y + h / 2., rows), line);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn search_markers_stay_within_a_collapsed_or_single_row_log() {
+        for height in [0., 1., 2.5, 3., 90.] {
+            for active in [false, true] {
+                let (y, h) = super::log_marker(height, 1, 0, 0, active);
+                assert!(y >= 0. && y + h <= height);
+                let rail = Rail {
+                    start: 31.,
+                    height,
+                    top: 0.,
+                    thumb: 0.,
+                    history: 0,
+                };
+                assert_eq!(rail.line(31. + y + h / 2., 1), 0);
+            }
+        }
+    }
+
+    #[test]
     fn track_includes_history_at_the_top_and_visible_rows_at_the_bottom() {
         let rail = Rail {
             start: 30.,
