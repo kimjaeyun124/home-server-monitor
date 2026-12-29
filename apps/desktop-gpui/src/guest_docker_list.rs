@@ -285,6 +285,31 @@ mod tests {
     }
 
     #[test]
+    fn full_id_search_does_not_substitute_a_renamed_or_recreated_container() {
+        let id = "a".repeat(64);
+        let exact = format!("id:{id}");
+        let mut docker = Docker::default();
+        for key in [format!("{}b", &id[..63]), id.to_uppercase()] {
+            let snapshot = serde_json::from_value(serde_json::json!({
+                "id":key, "name":"web", "state":"running", "image":format!("registry/{exact}")
+            }))
+            .unwrap();
+            docker
+                .items
+                .push(Container::from_snapshot(&snapshot).unwrap());
+        }
+        let list = List::default();
+        assert_eq!(
+            ids(list.select(&docker, &format!("WEB {}", exact.to_uppercase()))),
+            "A"
+        );
+        assert_eq!(ids(list.select(&docker, "registry/id:aaaa")), "aA");
+        assert_eq!(ids(list.select(&docker, "id:aaaa")), "aA");
+        docker.items.pop();
+        assert!(list.select(&docker, &exact).is_empty());
+    }
+
+    #[test]
     fn search_matches_words_across_fields_and_disambiguates_equal_names() {
         let docker = inventory();
         let list = List::default();
