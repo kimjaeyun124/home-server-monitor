@@ -44,13 +44,18 @@ impl Matches {
 pub(super) struct Inventory {
     pub(super) preview: DeletePreview,
     search: Entity<Input>,
+    scroll: gpui::ScrollHandle,
     query: String,
     volumes: Matches,
     images: Matches,
 }
 
 impl Inventory {
-    pub(super) fn new(preview: DeletePreview, cx: &mut Context<Dashboard>) -> Self {
+    pub(super) fn new(
+        preview: DeletePreview,
+        scroll: &gpui::ScrollHandle,
+        cx: &mut Context<Dashboard>,
+    ) -> Self {
         let search = Input::new(cx, "볼륨·이미지 이름 찾기  ⌘F", "", false);
         cx.observe(&search, |this, field, cx| {
             let Some(view) = this
@@ -77,6 +82,7 @@ impl Inventory {
         Self {
             preview,
             search,
+            scroll: scroll.clone(),
             query: String::new(),
             volumes: Matches::default(),
             images: Matches::default(),
@@ -101,7 +107,12 @@ impl Inventory {
         }
         let field = self.search.read(cx);
         match (e.keystroke.modifiers.platform, e.keystroke.key.as_str()) {
-            (true, "f") => w.focus(&field.focus.clone(), cx),
+            (true, "f") => {
+                w.focus(&field.focus.clone(), cx);
+                // 이미 입력 칸에 포커스가 있어도 목록 끝에서 다시 찾을 수 있어야 한다.
+                self.scroll.set_offset(Default::default());
+                cx.notify();
+            }
             (false, "escape") if field.focus.is_focused(w) => {
                 if field.composing() || e.is_held {
                     return true;
