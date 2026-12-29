@@ -655,7 +655,7 @@ impl Dashboard {
         true
     }
 
-    fn guest_filter_changed(&mut self, cx: &mut Context<Self>) {
+    fn guest_filter_changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let input = self.pve.search.read(cx);
         let query = if self.pve.compare.is_some() || input.composing() {
             ""
@@ -666,12 +666,21 @@ impl Dashboard {
             .list
             .search_changed(&self.monitor.read(cx).pve.items, query);
         self.pve.pending = None;
+        // 필터 클릭 직후에도 검색창에서 방향키와 Enter를 이어서 처리한다.
+        if !query.trim().is_empty() {
+            w.focus(&input.focus.clone(), cx);
+        }
         cx.notify();
     }
 
-    fn guest_usage_filter(&mut self, usage: Option<UsageFilter>, cx: &mut Context<Self>) {
+    fn guest_usage_filter(
+        &mut self,
+        usage: Option<UsageFilter>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.pve.list.usage = usage;
-        self.guest_filter_changed(cx);
+        self.guest_filter_changed(w, cx);
     }
 
     fn usage_picker(&self, filter: UsageFilter, cx: &Context<Self>) -> Div {
@@ -707,9 +716,10 @@ impl Dashboard {
                             .map(|(i, (resource, title))| {
                                 button(("usage-resource", i), title, resource == filter.resource)
                                     .px(px(8.))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, w, cx| {
                                         this.guest_usage_filter(
                                             Some(UsageFilter { resource, ..filter }),
+                                            w,
                                             cx,
                                         );
                                     }))
@@ -729,8 +739,8 @@ impl Dashboard {
                         )
                         .px(px(8.))
                         .aria_label(format!("사용률 {percent}% 이상"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.guest_usage_filter(Some(UsageFilter { percent, ..filter }), cx);
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.guest_usage_filter(Some(UsageFilter { percent, ..filter }), w, cx);
                         }))
                     }))
                     .child(label("이상", 12., MUTED).ml(px(3.))),
@@ -811,9 +821,9 @@ impl Dashboard {
                         };
                         button(title, title, list.kind == kind)
                             .when(p.updated.is_some(), |b| b.child(label(count.to_string(), 11., MUTED)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, w, cx| {
                                 this.pve.list.kind = kind;
-                                this.guest_filter_changed(cx);
+                                this.guest_filter_changed(w, cx);
                             }))
                     }))
                     .child(
@@ -822,9 +832,9 @@ impl Dashboard {
                             if list.usage.is_some() { "사용률 해제 ×" } else { "사용률 필터" },
                             list.usage.is_some(),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, w, cx| {
                             let next = this.pve.list.usage.is_none().then_some(UsageFilter::INITIAL);
-                            this.guest_usage_filter(next, cx);
+                            this.guest_usage_filter(next, w, cx);
                         })),
                     )
                     .child(self.facet_toggle(cx))
@@ -855,9 +865,9 @@ impl Dashboard {
                     .flex_wrap()
                     .child(row().gap(px(3.)).children(StatusFilter::OPTIONS.into_iter().map(|(state, title)| {
                         button(title, title, list.state == state).px(px(8.)).on_click(cx.listener(
-                            move |this, _, _, cx| {
+                            move |this, _, w, cx| {
                                 this.pve.list.state = state;
-                                this.guest_filter_changed(cx);
+                                this.guest_filter_changed(w, cx);
                             },
                         ))
                     })))
