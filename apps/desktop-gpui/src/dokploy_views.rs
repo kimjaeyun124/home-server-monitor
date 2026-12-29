@@ -469,6 +469,43 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_matches_all_words_in_any_order_across_names() {
+        let path = ["Team Portal", "Production", "Billing API"];
+        let terms: Vec<_> = "  api\tteam   prod  ".split_whitespace().collect();
+        assert!(matches_path(&terms, &path));
+        assert!(matches_path(&["prod", "portal", "billing", "api"], &path));
+        assert!(!matches_path(&["team", "prod", "worker"], &path));
+        assert!(!matches_path(&["portalprod"], &path));
+    }
+
+    #[test]
+    fn path_keeps_sibling_services_and_environments_separate() {
+        let api = ["Portal", "Production", "API"];
+        let worker = ["Portal", "Production", "Worker"];
+        let staging_api = ["Portal", "Staging", "API"];
+        assert!(matches_path(&["prod", "api"], &api));
+        assert!(!matches_path(&["prod", "api"], &worker));
+        assert!(!matches_path(&["prod", "api"], &staging_api));
+        for path in [api, worker, staging_api] {
+            assert!(!matches_path(&["api", "worker"], &path));
+            assert!(!matches_path(&["prod", "staging"], &path));
+        }
+    }
+
+    #[test]
+    fn empty_projects_and_environments_match_only_their_own_names() {
+        let project = ["Team Portal"];
+        let environment = ["Team Portal", "QA"];
+        assert!(matches_path(&[], &project));
+        assert!(matches_path(&[], &environment));
+        assert!(matches_path(&["portal", "team"], &project));
+        assert!(!matches_path(&["qa", "team"], &project));
+        assert!(matches_path(&["qa", "team"], &environment));
+        assert!(!matches_path(&["qa", "api"], &environment));
+    }
+
     #[test]
     fn history_display_handles_day_boundaries_and_incomplete_durations() {
         let mut item = Deployment {
