@@ -56,6 +56,24 @@ fn same_log(target: &Target, container: &Container) -> bool {
     matches!(target, Target::Logs(current) if current.identifier() == container.identifier())
 }
 
+fn health_failed(c: &Container) -> bool {
+    c.running() && c.health == Some(ssh::Health::Unhealthy)
+}
+
+fn container_status(c: &Container) -> &str {
+    if health_failed(c) {
+        "실행 중 · 상태 검사 실패"
+    } else {
+        c.label()
+    }
+}
+
+fn health_warning(colors: &Palette) -> Div {
+    label("검사 실패", 11., colors.danger)
+        .font_weight(FontWeight::SEMIBOLD)
+        .flex_shrink_0()
+}
+
 fn keep_log(target: &Target, container: &Container, active: bool) -> bool {
     // 실행 여부에 따라 docker logs의 --follow 옵션이 달라진다.
     active
@@ -871,22 +889,11 @@ impl Workspace {
             .child(label("⌘F", 11., colors.muted).flex_shrink_0());
         let scopes = row()
             .gap(px(5.))
+            .flex_wrap()
             .flex_shrink_0()
-            .children(
-                [
-                    (Scope::All, "전체"),
-                    (Scope::Running, "실행"),
-                    (Scope::Other, "그 외"),
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(i, (scope, title))| {
-                    action(
-                        colors,
-                        ("docker-scope", i),
-                        title,
-                        self.docker.filter.scope == scope,
-                    )
+            .children(Scope::OPTIONS.into_iter().enumerate().map(|(i, scope)| {
+                scope
+                    .button(colors, ("docker-scope", i), self.docker.filter.scope)
                     .on_click(cx.listener(move |this, _, w, cx| {
                         let field = this.docker.search.read(cx);
                         let focus = field.focus.clone();
@@ -895,8 +902,7 @@ impl Workspace {
                         }
                         w.focus(&focus, cx);
                     }))
-                }),
-            )
+            }))
             .child(
                 action(colors, "docker-clear", "초기화", false)
                     .when(!self.docker.filter.active(), |r| r.invisible())
@@ -930,12 +936,15 @@ impl Workspace {
             (Some(project), true) => project.clone(),
             (None, _) => c.image.clone(),
         };
-        let details: SharedString = format!("{}  ·  {id}  {source}", c.name).into();
+        let details: SharedString =
+            format!("{}  ·  {}  ·  {id}  {source}", c.name, container_status(c)).into();
         let title = row()
             .id(SharedString::from(format!(
                 "ssh-container-{}",
                 c.identifier()
             )))
+            .role(gpui::Role::ListItem)
+            .aria_label(details.clone())
             .tooltip(move |_, cx| cx.new(|_| ToolLabel(details.clone())).into())
             .gap(px(9.))
             .min_w_0()
@@ -977,7 +986,8 @@ impl Workspace {
                     },
                 )
                 .flex_shrink_0(),
-            );
+            )
+            .when(health_failed(c), |r| r.child(health_warning(colors)));
         let mut actions = row().gap(px(5.)).flex_shrink_0();
         if self.no_shell(c, cx) {
             actions = actions.child(label("셸 미지원", 12., colors.muted).mr(px(6.)));
