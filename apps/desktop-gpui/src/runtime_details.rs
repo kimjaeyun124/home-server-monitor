@@ -345,6 +345,36 @@ mod tests {
     }
 
     #[test]
+    fn returning_from_a_log_takes_priority_over_the_pending_swarm_selection() {
+        let before = mixed();
+        let mut after = mixed();
+        after.compose.clear();
+        let origin = || LogOrigin {
+            project: None,
+            id: container(16).id,
+            page: 1,
+        };
+        let mut selected = Selection::default();
+        let mut filter = Filter::default();
+        for replaced in [false, true] {
+            selected.set(Some(before.services[1].id.clone()));
+            selected.begin_refresh(&before);
+            if replaced {
+                // 같은 이름과 ID 접두사를 가진 새 컨테이너도 원래 로그의 대상이 아니다.
+                after.local[0].id = container(17).id;
+            }
+            selected.restore_log(&mut filter, &after, "", origin());
+            assert_eq!(filter.page, 0);
+            assert_eq!(selected.opened(&container(16).id), !replaced);
+            assert_eq!(selected.reveal.get(), !replaced);
+            assert!(selected.pending.is_none());
+            if replaced {
+                assert!(selected.id.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn returning_from_a_log_follows_the_container_across_swarm_rows_and_pages() {
         let mut catalog = mixed();
         let mut filter = Filter::default();
