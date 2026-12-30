@@ -422,7 +422,7 @@ impl Dashboard {
                 .vm_input
                 .update(cx, |input, c| input.set(String::new(), c));
             self.pve.selected = Some(Selection {
-                client,
+                client: client.clone(),
                 guest: target.clone(),
                 session: Arc::new(()),
                 vm: None,
@@ -431,6 +431,7 @@ impl Dashboard {
             });
         }
         self.navigate(Page::Overview, cx);
+        self.pve.recent.record(client, target);
         w.focus(&self.focus, cx);
     }
 }
