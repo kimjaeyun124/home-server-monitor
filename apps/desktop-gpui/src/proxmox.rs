@@ -484,6 +484,41 @@ mod tests {
     }
 
     #[test]
+    fn tray_guest_indicator_follows_measured_node_instead_of_connection_alias() {
+        use crate::tray::node_title;
+        let mut m = Monitor::demo();
+        m.node_bar.visible = [false, false, false, false, false, true];
+        m.node_bar.show_names = true;
+        m.pve = connected();
+        m.pve.client = Some(demo_client());
+        m.pve.items = serde_json::from_value(json!([
+            {"node":"pve","name":"app","vmid":1,"type":"qemu","status":"running"},
+            {"node":"pve","name":"cache","vmid":2,"type":"lxc","status":"stopped"},
+            {"node":"pve-2","name":"db","vmid":3,"type":"lxc","status":"running"},
+            {"node":"lab.invalid","name":"web","vmid":4,"type":"qemu","status":"running"}
+        ]))
+        .unwrap();
+        assert_eq!(node_title(&m), "lab.invalid · 측정 중");
+        m.pve.node.accept(sample(None));
+        assert_eq!(node_title(&m), "lab.invalid · 게스트 1/2");
+        assert_eq!(m.pve.counts(), (2, 2, 3));
+        m.pve.items[0].guest.node = "pve-2".into();
+        assert_eq!(node_title(&m), "lab.invalid · 게스트 0/1");
+        m.pve.items[1].guest.node = "pve-2".into();
+        assert_eq!(node_title(&m), "lab.invalid · 게스트 0/0");
+        m.node_bar.visible.fill(false);
+        assert_eq!(node_title(&m), "lab.invalid");
+        m.node_bar.visible[5] = true;
+        m.paused = true;
+        assert_eq!(node_title(&m), "lab.invalid · 일시 정지");
+        m.paused = false;
+        m.pve.node.error = Some("측정 불가");
+        assert_eq!(node_title(&m), "lab.invalid · SSH 조회 실패");
+        m.pve.error = Some("목록 실패");
+        assert_eq!(node_title(&m), "lab.invalid · 연결 실패");
+    }
+
+    #[test]
     fn dashboard_and_menu_share_measurements_and_clear_missing_sensors() {
         let mut p = connected();
         assert_eq!(p.node_status(false), "측정 중");
