@@ -5,6 +5,7 @@ use crate::ssh::{
     ops::{self, Action, Docker, Volume},
 };
 use std::time::{Duration, Instant};
+use time::OffsetDateTime;
 
 #[path = "guest_docker_groups.rs"]
 mod guest_docker_groups;
@@ -55,7 +56,7 @@ pub(super) fn docker_read_error(title: &'static str, message: &'static str) -> D
 
 pub(super) struct Tools {
     docker: Docker,
-    docker_loaded: bool,
+    docker_read_at: Option<OffsetDateTime>,
     list: List,
     view: View,
     cursor: guest_docker_keys::Cursor,
@@ -64,8 +65,10 @@ pub(super) struct Tools {
     expanded: Option<String>,
     pub scroll: gpui::ScrollHandle,
     volumes: Vec<Volume>,
+    volumes_read_at: Option<OffsetDateTime>,
     mounts: guest_volumes::View,
     busy: Option<Page>,
+    // 실패도 재시도 간격에 포함하므로 목록별 성공 시각과 분리한다.
     last: Option<(Page, Instant)>,
     error: Option<(Page, &'static str)>,
     pending: Option<(Container, Action)>,
@@ -82,7 +85,7 @@ impl Tools {
         .detach();
         Self {
             docker: Docker::default(),
-            docker_loaded: false,
+            docker_read_at: None,
             list: List::default(),
             view: View::default(),
             cursor: Default::default(),
@@ -91,6 +94,7 @@ impl Tools {
             expanded: None,
             scroll: gpui::ScrollHandle::new(),
             volumes: vec![],
+            volumes_read_at: None,
             mounts: guest_volumes::View::default(),
             busy: None,
             last: None,
@@ -138,7 +142,7 @@ impl Tools {
         w: &mut Window,
         cx: &mut Context<Dashboard>,
     ) -> bool {
-        if !self.docker_loaded {
+        if self.docker_read_at.is_none() {
             return false;
         }
         let search = self.search.read(cx);
@@ -201,14 +205,14 @@ impl Tools {
         self.pending = None;
     }
 
-    // 저장 공간과 공유하는 last로는 정상 조회한 0개와 임시 빈 목록을 구분할 수 없다.
+    // 정상 응답이면 컨테이너가 0개여도 조회 시각이 있다.
     fn set_docker(&mut self, docker: Option<Docker>) {
-        self.docker_loaded = docker.is_some();
+        self.docker_read_at = docker.as_ref().map(|_| OffsetDateTime::now_utc());
         self.docker = docker.unwrap_or_default();
     }
 
     pub fn count(&self) -> Option<usize> {
-        self.docker_loaded.then_some(self.docker.items.len())
+        self.docker_read_at.map(|_| self.docker.items.len())
     }
 
     pub(super) fn filter_by_container_id(&mut self, id: &str, cx: &mut Context<Dashboard>) {
@@ -260,12 +264,16 @@ impl Dashboard {
                 tools.error = None;
                 match result {
                     Ok(Reading::Containers(docker)) => tools.set_docker(Some(docker)),
-                    Ok(Reading::Storage(volumes)) => tools.volumes = volumes,
+                    Ok(Reading::Storage(volumes)) => {
+                        tools.volumes = volumes;
+                        tools.volumes_read_at = Some(OffsetDateTime::now_utc());
+                    }
                     Err(e) => {
                         if page == Page::Docker {
                             tools.set_docker(None)
                         } else {
-                            tools.volumes.clear()
+                            tools.volumes.clear();
+                            tools.volumes_read_at = None;
                         }
                         tools.error = Some((page, e))
                     }
@@ -320,12 +328,28 @@ impl Dashboard {
 
     fn tools_card(&self, title: &'static str, path: &str, cx: &Context<Self>) -> Div {
         let t = &self.guest_tools;
+        let read_at = match self.page {
+            Page::Docker => t.docker_read_at,
+            Page::Storage => t.volumes_read_at,
+            _ => None,
+        };
         let mut panel = card().p(px(16.)).gap(px(12.)).child(
             row()
                 .gap(px(8.))
-                .h(px(30.))
-                .child(icon(path, CPU, 18.))
-                .child(bold(title, 15.))
+                .min_h(px(30.))
+                .child(icon(path, CPU, 18.).flex_shrink_0())
+                .child(
+                    col()
+                        .flex_shrink_0()
+                        .child(bold(title, 15.))
+                        .when_some(read_at, |c, at| {
+                            c.child(label(
+                                format!("SSH 조회  {}", crate::ubuntu::clock(at)),
+                                11.,
+                                MUTED,
+                            ))
+                        }),
+                )
                 .when(self.page == Page::Docker, |r| {
                     r.when_some(self.pve.current(self.monitor.read(cx)), |r, item| {
                         r.child(label(item.guest.label(), 12., MUTED).min_w_0().truncate())
@@ -339,11 +363,16 @@ impl Dashboard {
                     })
                 })
                 .when(t.busy.is_some(), |r| {
-                    r.child(label("조회 및 작업 중…", 12., MUTED).ml_auto())
+                    r.child(
+                        label("조회 및 작업 중…", 12., MUTED)
+                            .flex_shrink_0()
+                            .ml_auto(),
+                    )
                 })
                 .when(t.busy.is_none() && t.pending.is_none(), |r| {
                     r.child(
                         button("inside-refresh", "다시 조회", false)
+                            .flex_shrink_0()
                             .ml_auto()
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.refresh_guest_tools(true, cx)),
@@ -663,7 +692,7 @@ impl Dashboard {
         if let Some(note) = &t.notice {
             panel = panel.child(label(note.clone(), 12., INK));
         }
-        if !t.docker_loaded {
+        if t.docker_read_at.is_none() {
             return panel;
         }
         let (rows, counts) = t
