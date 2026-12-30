@@ -539,6 +539,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejected_values_need_attention_even_when_a_previous_value_is_preserved() {
+        for (saved, has_input, accepted) in [
+            (false, false, ("빈 값", ORANGE)),
+            (true, false, ("저장값 유지", MUTED)),
+            (false, true, ("입력됨", GREEN)),
+            (true, true, ("입력됨", GREEN)),
+        ] {
+            assert_eq!(
+                value_status(saved, has_input, Some("줄바꿈을 제거하세요.")),
+                ("입력 확인 필요", ORANGE)
+            );
+            assert_eq!(value_status(saved, has_input, None), accepted);
+        }
+    }
+
+    #[test]
     fn missing_names_keep_original_indices_and_first_matching_form_row() {
         let mut view = Inspector::open("${A}\n${B}\n${C}\n${D}\n${DOCKER_HOST}\n${E}\n${F}");
         let keys = [" B ", "D", "B", " C", "a"];
