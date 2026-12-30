@@ -66,6 +66,21 @@ pub(super) struct Editor {
     reveal_focus: std::cell::Cell<bool>,
 }
 
+// 주소를 비교할 때만 전송 방식과 .git 접미사를 제외한다. 배포할 주소는 그대로 둔다.
+pub(super) fn github_path(source: &str) -> Option<&str> {
+    if !validation::github(source) {
+        return None;
+    }
+    let path = source
+        .strip_prefix("https://github.com/")
+        .or_else(|| source.strip_prefix("git@github.com:"))?;
+    let path = path
+        .rsplit_once('.')
+        .filter(|(_, suffix)| suffix.eq_ignore_ascii_case("git"))
+        .map_or(path, |(base, _)| base);
+    (!path.ends_with('/') && !path.ends_with("/.")).then_some(path)
+}
+
 fn default_file(kind: Kind) -> &'static str {
     if kind == Kind::Git {
         "Dockerfile"
