@@ -57,16 +57,22 @@ impl Kind {
     }
 }
 
-// 긴 레지스트리 주소가 잘려도 태그가 같은 두 버전을 구별할 수 있게 해시를 따로 표시한다.
-fn image_parts(image: &str) -> (&str, Option<&str>) {
-    if let Some((name, digest)) = image.rsplit_once("@sha256:")
-        && !name.is_empty()
+fn pinned_image(image: &str) -> Option<(&str, &str)> {
+    let (name, digest) = image.split_once("@sha256:")?;
+    (!name.is_empty()
+        && !name.contains('@')
+        && !name.chars().any(char::is_whitespace)
         && digest.len() == 64
-        && digest.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        return (name, Some(&digest[..12]));
+        && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then_some((name, digest))
+}
+
+// 행에서만 짧게 표시한다. 다른 태그에 같은 이미지가 있어도 전체 다이제스트로 비교한다.
+fn image_parts(image: &str) -> (&str, Option<&str>) {
+    match pinned_image(image) {
+        Some((name, digest)) => (name, Some(&digest[..12])),
+        None => (image, None),
     }
-    (image, None)
 }
 
 #[derive(Default)]
@@ -98,6 +104,7 @@ pub(super) struct History {
     kind: Kind,
     // None은 전체 노드, 빈 문자열은 아직 노드가 지정되지 않은 기록이다.
     node: Option<String>,
+    digest: Option<String>,
     page: usize,
     expanded: Option<usize>,
     reveal: Cell<bool>,
@@ -116,6 +123,11 @@ impl History {
         self.select(self.kind, 0);
     }
 
+    fn select_image(&mut self, digest: Option<String>) {
+        self.digest = digest;
+        self.select(self.kind, 0);
+    }
+
     fn matching<'a>(
         &self,
         tasks: &'a [Task],
@@ -126,6 +138,10 @@ impl History {
                 .as_deref()
                 .is_none_or(|node| node == task.node.trim())
                 && kind.matches(task)
+                && self.digest.as_deref().is_none_or(|selected| {
+                    pinned_image(&task.image)
+                        .is_some_and(|(_, hash)| hash.eq_ignore_ascii_case(selected))
+                })
         })
     }
 
@@ -414,11 +430,35 @@ impl History {
                 MUTED,
             ))
             .child(self.nodes(tasks, cx))
+            .when_some(self.digest.as_ref(), |body, digest| {
+                let full = format!("sha256:{digest}");
+                body.child(
+                    row()
+                        .gap(px(8.))
+                        .flex_wrap()
+                        .child(
+                            button("swarm-all-images", "이미지 조건 해제", true)
+                                .role(gpui::Role::Button)
+                                .aria_label(format!("이미지 조건 해제  {full}"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.delivery.history.select_image(None);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(label(format!("sha256  {}", &digest[..12]), 12., CPU)
+                            .id("swarm-image-digest")
+                            .tooltip(move |_, cx| cx.new(|_| console::ToolLabel(full.clone().into())).into())),
+                )
+            })
             .child(self.filters(tasks, cx));
         let mut rows = self.rows(tasks).peekable();
         if rows.peek().is_none() {
             return body.child(label(
-                "선택한 노드와 상태에 맞는 기록이 없습니다. ‘전체 노드’ 또는 상태 ‘전체’를 선택하세요.",
+                if self.digest.is_some() {
+                    "이 이미지에 해당하는 기록이 없습니다. 노드와 상태를 바꾸거나 이미지 조건을 해제하세요."
+                } else {
+                    "선택한 노드와 상태에 맞는 기록이 없습니다. ‘전체 노드’ 또는 상태 ‘전체’를 선택하세요."
+                },
                 12.,
                 MUTED,
             ));
@@ -430,6 +470,23 @@ impl History {
                         r.relative().child(proxmox_page::reveal_row(scroll.clone()))
                     }),
             );
+            if self.expanded == Some(i)
+                && self.digest.is_none()
+                && let Some((_, digest)) = pinned_image(&item.image)
+            {
+                let digest = digest.to_owned();
+                body = body.child(
+                    row().justify_end().child(
+                        button("swarm-only-image", "이 이미지 버전만", true)
+                            .role(gpui::Role::Button)
+                            .aria_label(format!("이 이미지 버전만 보기  sha256:{digest}"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.delivery.history.select_image(Some(digest.clone()));
+                                cx.notify();
+                            })),
+                    ),
+                );
+            }
         }
         body
     }
