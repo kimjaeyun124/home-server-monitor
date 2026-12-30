@@ -24,6 +24,43 @@ pub(super) fn visible_origin(service: &str) -> &str {
     }
 }
 
+pub(super) fn hostless_rules(rows: &[Value]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut others = 0;
+    for (index, rule) in rows.iter().enumerate() {
+        if !rule["hostname"].is_null() {
+            continue;
+        }
+        let Some(service) = rule["service"].as_str().filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        // 검색 전 원본의 마지막 규칙만 기본값이 될 수 있다. 알 수 없는 조건은 따로 센다.
+        if index + 1 == rows.len()
+            && rule["path"].is_null()
+            && rule.as_object().is_some_and(|fields| {
+                fields.keys().all(|key| {
+                    matches!(
+                        key.as_str(),
+                        "hostname" | "path" | "service" | "originRequest"
+                    )
+                })
+            })
+        {
+            lines.push(if service == "http_status:404" {
+                "기본 응답  ·  HTTP 404".to_owned()
+            } else {
+                "기본 규칙  ·  서비스 정보 숨김".to_owned()
+            });
+        } else {
+            others += 1;
+        }
+    }
+    if others > 0 {
+        lines.push(format!("기타 규칙 {others}개"));
+    }
+    lines
+}
+
 pub(super) struct AccessRow<'a> {
     pub(super) addresses: Vec<String>,
     pub(super) name: &'a str,
@@ -255,6 +292,63 @@ impl Dashboard {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn hostless_rules_uses_the_last_unfiltered_rule() {
+        let rows = [
+            json!({"service":"http_status:404"}),
+            json!({"hostname":"app.example.test","service":"https://app.example.test"}),
+            json!({"path":"/private","service":"http_status:404"}),
+            json!({"hostname":null,"path":null,"service":"http_status:404","originRequest":{}}),
+        ];
+        assert_eq!(hostless_rules(&rows[..2]), ["기타 규칙 1개"]);
+        assert_eq!(hostless_rules(&rows[..3]), ["기타 규칙 2개"]);
+        assert_eq!(
+            hostless_rules(&rows),
+            ["기본 응답  ·  HTTP 404", "기타 규칙 2개"]
+        );
+    }
+
+    #[test]
+    fn hostless_rules_does_not_infer_a_missing_service_or_hostname() {
+        assert!(hostless_rules(&[]).is_empty());
+        assert!(
+            hostless_rules(&[
+                Value::Null,
+                json!({}),
+                json!({"service":" "}),
+                json!({"service":false}),
+                json!({"hostname":false,"service":"http_status:404"}),
+                json!({"hostname":"*","service":"http_status:404"}),
+            ])
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn hostless_rules_rejects_ambiguous_conditions() {
+        for rule in [
+            json!({"path":"","service":"http_status:404"}),
+            json!({"path":false,"service":"http_status:404"}),
+            json!({"condition":"private","service":"http_status:404"}),
+        ] {
+            assert_eq!(hostless_rules(&[rule]), ["기타 규칙 1개"]);
+        }
+    }
+
+    #[test]
+    fn hostless_rules_never_echoes_private_rule_fields() {
+        for service in ["https://hidden.test/private", "http_status:404?secret"] {
+            let rows = [
+                json!({"path":"/private","service":service}),
+                json!({"service":service,"originRequest":{"httpHostHeader":"hidden.test"}}),
+            ];
+            assert_eq!(
+                hostless_rules(&rows),
+                ["기본 규칙  ·  서비스 정보 숨김", "기타 규칙 1개"]
+            );
+        }
+    }
 
     #[test]
     fn multiple_terms_can_match_different_visible_fields() {

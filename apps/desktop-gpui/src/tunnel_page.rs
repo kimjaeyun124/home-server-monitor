@@ -163,7 +163,11 @@ impl Dashboard {
                 }));
             if d.config.is_none() {
                 return panel.child(detail.child(label(
-                    "로컬 관리 터널입니다. 경로는 서버의 config.yml에서 관리하세요.",
+                    if tunnel.remote() {
+                        "서비스 경로 설정을 확인할 수 없습니다."
+                    } else {
+                        "로컬 관리 터널입니다. 경로는 서버의 config.yml에서 관리하세요."
+                    },
                     13.,
                     MUTED,
                 )));
@@ -179,6 +183,9 @@ impl Dashboard {
                 .config
                 .as_ref()
                 .and_then(|v| v["config"]["ingress"].as_array());
+            let hostless = rows
+                .map(|rules| finder::hostless_rules(rules))
+                .unwrap_or_default();
             let mut total = 0;
             let mut entries = Vec::new();
             for (i, r) in rows.into_iter().flatten().enumerate() {
@@ -246,7 +253,9 @@ impl Dashboard {
                 )
                 .when(entries.is_empty(), |v| {
                     v.child(label(
-                        if total == 0 {
+                        if rows.is_none() {
+                            "서비스 경로 설정을 확인할 수 없습니다."
+                        } else if total == 0 {
                             "표시할 호스트 경로가 없습니다."
                         } else {
                             "검색 조건에 맞는 서비스 경로가 없습니다."
@@ -255,7 +264,23 @@ impl Dashboard {
                         MUTED,
                     ))
                 })
-                .children(entries);
+                .children(entries)
+                .when(!hostless.is_empty(), |v| {
+                    v.child(
+                        item().flex_shrink_0().child(
+                            col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(4.))
+                                .child(bold("호스트 없는 규칙  ·  조회만", 13.))
+                                .children(
+                                    hostless
+                                        .into_iter()
+                                        .map(|line| label(line, 12., MUTED).line_height(px(18.))),
+                                ),
+                        ),
+                    )
+                });
             return panel.child(routes);
         }
         let list = t
