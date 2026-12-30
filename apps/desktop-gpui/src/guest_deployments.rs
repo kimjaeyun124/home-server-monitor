@@ -474,6 +474,9 @@ impl Dashboard {
                 }
                 let loaded_catalog = matches!(&result, Ok(Reading::Catalog(_)));
                 let p = &mut this.delivery;
+                // 실행 기록 조회 중 로그나 Docker에서 복귀하면 busy 때문에 목록 조회가 보류된다.
+                // 성공 응답이 history_target을 지우기 전에 요청 종류를 판별한다.
+                let resume_catalog = p.history_target.is_some() && p.log_origin.is_some();
                 p.busy = false;
                 match result {
                     Ok(Reading::Catalog(c)) => p.catalog = Some(c),
@@ -483,7 +486,9 @@ impl Dashboard {
                     }
                     Err(error) => p.error = Some(error),
                 }
-                if loaded_catalog
+                if resume_catalog && this.page == Page::Deployments && p.runtime() {
+                    this.read_runtime(None, cx);
+                } else if loaded_catalog
                     && this.page == Page::Deployments
                     && p.runtime()
                     && let Some(catalog) = &p.catalog
