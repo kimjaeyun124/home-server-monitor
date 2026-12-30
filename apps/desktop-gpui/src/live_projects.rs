@@ -30,6 +30,42 @@ struct ReviewOrigin {
     focus: Option<FocusHandle>,
 }
 
+#[derive(Clone, Copy)]
+struct ListRead {
+    at: time::OffsetDateTime,
+    refresh_failed: bool,
+}
+
+impl ListRead {
+    fn caption(self, zone: Zone) -> String {
+        let utc = format!(
+            "{} {:02}:{:02} UTC",
+            self.at.date(),
+            self.at.hour(),
+            self.at.minute()
+        );
+        format!("마지막 조회  ·  {}", zone.display(&utc))
+    }
+
+    fn view(self, zone: Zone) -> Div {
+        let (hint, color) = if self.refresh_failed {
+            (
+                "재조회 실패로 이전 정보를 표시합니다. ‘목록 새로고침’을 다시 누르세요.",
+                ORANGE,
+            )
+        } else {
+            ("자동 배포 결과는 ‘목록 새로고침’으로 확인하세요.", MUTED)
+        };
+        row()
+            .w_full()
+            .flex_wrap()
+            .gap_x(px(12.))
+            .gap_y(px(4.))
+            .child(label(self.caption(zone), 12., INK))
+            .child(label(hint, 12., color).min_w_0())
+    }
+}
+
 pub(super) struct State {
     search: Entity<Input>,
     filter: project_list::Filter,
@@ -42,6 +78,7 @@ pub(super) struct State {
     target: Option<std::sync::Weak<()>>,
     images: bool,
     list: Option<Vec<Project>>,
+    list_read: Option<ListRead>,
     docker_sudo: bool,
     selected: Option<String>,
     edit: Option<Editor>,
@@ -80,6 +117,7 @@ impl State {
             target: None,
             images: false,
             list: None,
+            list_read: None,
             docker_sudo: false,
             selected: None,
             edit: None,
@@ -101,6 +139,13 @@ impl State {
         self.list.is_some()
             && session.strong_count() > 0
             && self.target.as_ref().is_some_and(|s| s.ptr_eq(session))
+    }
+
+    fn mark_list_stale(&mut self) {
+        // 상세·로그로 이동해 일반 오류가 지워져도 이전 목록임을 알린다.
+        if let Some(read) = &mut self.list_read {
+            read.refresh_failed = true;
+        }
     }
 
     pub(super) fn work_status(&self) -> Option<WorkStatus> {
@@ -200,6 +245,10 @@ impl State {
                 self.clear_filter(cx);
             }
             self.list = Some(list);
+            self.list_read = Some(ListRead {
+                at: time::OffsetDateTime::now_utc(),
+                refresh_failed: false,
+            });
             self.edit = None;
             self.images = false;
         }
@@ -493,6 +542,17 @@ impl Dashboard {
                 .is_some_and(|route| route.vm.is_some() && self.projects.loaded_for(&route.session))
     }
 
+    fn project_list_read(&self, cx: &gpui::App) -> Option<ListRead> {
+        let read = self.projects.list_read?;
+        let model = self.monitor.read(cx);
+        let session = if model.pve.active {
+            self.pve.route(model)?.session
+        } else {
+            Arc::downgrade(&model.live.as_ref()?.session)
+        };
+        self.projects.loaded_for(&session).then_some(read)
+    }
+
     fn project_request(&mut self, req: Request, cx: &mut Context<Self>) {
         if self.projects.busy || self.page != Page::Deployments {
             return;
@@ -527,8 +587,13 @@ impl Dashboard {
         self.projects.check = project_update::Check::for_request(&req);
         let model = self.monitor.read(cx);
         let change = req.change().map(|(name, _)| name.to_owned());
+        let listing = matches!(req, Request::List);
+        let returns_list = listing || change.is_some();
         let (session, task) = if model.pve.active {
             let Some(route) = self.pve.route(model).filter(|_| self.delivery.native()) else {
+                if listing {
+                    self.projects.mark_list_stale();
+                }
                 self.projects.error = "게스트의 연결 상태를 확인하세요.".into();
                 cx.notify();
                 return;
@@ -564,6 +629,9 @@ impl Dashboard {
                     .as_ref()
                     .is_some_and(|s| s.system.hostname == "g10-server" && s.docker().is_some())
             {
+                if listing {
+                    self.projects.mark_list_stale();
+                }
                 self.projects.error = "G10 연결과 Docker 상태를 확인하고 갱신을 재개하세요.".into();
                 cx.notify();
                 return;
@@ -599,7 +667,7 @@ impl Dashboard {
         self.projects.busy = true;
         cx.notify();
         cx.spawn(async move |view, cx| {
-            let reply = task.await;
+            let mut reply = task.await;
             let _ = view.update(cx, |this, cx| {
                 // 이전 게스트의 응답이 새 대상의 입력이나 진행 상태를 덮지 않게 한다.
                 if !this
@@ -615,6 +683,17 @@ impl Dashboard {
                     this.projects = State::new(cx);
                     this.projects.error = "연결이 변경됐습니다. 프로젝트를 다시 불러오세요.".into();
                 } else {
+                    if let Ok(report) = &mut reply {
+                        // 로그·브랜치 등의 응답에 목록이 섞여도 기존 목록과 조회 시각을 유지한다.
+                        if !returns_list || !report.error.is_empty() {
+                            report.projects = None;
+                        } else if listing && report.projects.is_none() {
+                            report.error = "응답에 프로젝트 목록이 없습니다.".into();
+                        }
+                    }
+                    if listing && !reply.as_ref().is_ok_and(|r| r.projects.is_some()) {
+                        this.projects.mark_list_stale();
+                    }
                     if update_delete_warnings(&mut this.projects.delete_warnings, deletion, &reply)
                     {
                         this.projects.unconfirmed = true;
@@ -881,10 +960,7 @@ impl Dashboard {
                     .on_click(cx.listener(|this, _, w, cx| this.toggle_history(w, cx))),
                 );
             }
-            if p.list
-                .as_ref()
-                .is_some_and(|list| list.iter().any(|p| !p.history.is_empty()))
-            {
+            if p.list.is_some() {
                 bar = bar.child(self.project_time_controls(cx));
             }
             bar = bar.child(
@@ -936,6 +1012,10 @@ impl Dashboard {
         {
             return area.child(self.live_deployments(s, cx));
         }
+        let read = self.project_list_read(cx);
+        if let Some(read) = read {
+            area = area.child(read.view(p.zone));
+        }
         if let Some(project) = p
             .list
             .iter()
@@ -955,6 +1035,9 @@ impl Dashboard {
                 "프로젝트를 불러오려면 게스트의 SSH 연결과 Docker Compose 설치를 확인하세요."
             }
             (true, true) => "G10에서 기존 프로젝트를 불러오거나 새 프로젝트를 만드세요.",
+            (false, _) if read.is_some_and(|r| r.refresh_failed) => {
+                "마지막 조회 때는 등록된 프로젝트가 없었습니다. 현재 목록은 확인하지 못했습니다."
+            }
             (false, _) => {
                 "등록된 프로젝트가 없습니다. GitHub 저장소, 이미지 또는 Compose로 시작하세요."
             }
@@ -1423,9 +1506,41 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::{
-        DeleteAttempt, DeleteResource, Project, Request, Response, Runtime,
+        DeleteAttempt, DeleteResource, ListRead, Project, Request, Response, Runtime, Zone,
         allowed_during_recovery, delete_title, update_delete_warnings,
     };
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+    #[test]
+    fn list_read_caption_uses_the_successful_minute_across_korean_midnight() {
+        for (at, utc, kst) in [
+            (
+                "2024-02-28T15:00:00Z",
+                "2024-02-28 15:00 UTC",
+                "2024-02-29 00:00 KST",
+            ),
+            (
+                "2026-12-31T14:59:59Z",
+                "2026-12-31 14:59 UTC",
+                "2026-12-31 23:59 KST",
+            ),
+            (
+                "2026-12-31T15:00:01Z",
+                "2026-12-31 15:00 UTC",
+                "2027-01-01 00:00 KST",
+            ),
+        ] {
+            let mut read = ListRead {
+                at: OffsetDateTime::parse(at, &Rfc3339).unwrap(),
+                refresh_failed: false,
+            };
+            let original = read.caption(Zone::Utc);
+            assert_eq!(original, format!("마지막 조회  ·  {utc}"));
+            read.refresh_failed = true;
+            assert_eq!(read.caption(Zone::Kst), format!("마지막 조회  ·  {kst}"));
+            assert_eq!(read.caption(Zone::Utc), original);
+        }
+    }
 
     #[test]
     fn recovery_preserves_open_drafts_until_the_form_is_closed() {
