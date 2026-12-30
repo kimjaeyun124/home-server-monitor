@@ -878,6 +878,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn network_card_keeps_measured_zero_and_independent_counters() {
+        let mut item: Item = serde_json::from_value(serde_json::json!({
+            "vmid": 105, "node":"lab", "name":"worker", "type":"qemu",
+            "status":"running", "netin":0, "netout":1536
+        }))
+        .unwrap();
+        assert_eq!(
+            network_values(&item, false),
+            [("—".into(), "0 B".into()), ("—".into(), "1.5 KiB".into()),]
+        );
+        item.receive_rate = Some(0.);
+        item.send_rate = Some(0.5);
+        assert_eq!(
+            network_values(&item, false),
+            [
+                ("0 B/s".into(), "0 B".into()),
+                ("1 B/s 미만".into(), "1.5 KiB".into()),
+            ]
+        );
+        item.netin = None;
+        item.receive_rate = None;
+        item.send_rate = Some(1500.);
+        assert_eq!(
+            network_values(&item, false),
+            [
+                ("—".into(), "—".into()),
+                ("1.5 KB/s".into(), "1.5 KiB".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn network_card_hides_stale_rates_and_counters_after_stop() {
+        let mut item: Item = serde_json::from_value(serde_json::json!({
+            "vmid": 106, "node":"lab", "name":"worker", "type":"lxc",
+            "status":"running", "netin":1024, "netout":0
+        }))
+        .unwrap();
+        item.receive_rate = Some(720.);
+        item.send_rate = Some(0.);
+        let last = [("—".into(), "1.0 KiB".into()), ("—".into(), "0 B".into())];
+        assert_eq!(network_values(&item, true), last);
+        for invalid in [-1., f64::NAN, f64::INFINITY] {
+            item.receive_rate = Some(invalid);
+            item.send_rate = Some(invalid);
+            assert_eq!(network_values(&item, false), last);
+        }
+        item.receive_rate = Some(720.);
+        item.send_rate = Some(0.);
+        item.guest.status = "stopped".into();
+        for previous in [false, true] {
+            assert_eq!(
+                network_values(&item, previous),
+                [("—".into(), "—".into()), ("—".into(), "—".into()),]
+            );
+        }
+    }
+
+    #[test]
     fn vm_disk_and_inactive_guests_never_report_root_usage() {
         let mut item: Item = serde_json::from_value(serde_json::json!({
             "vmid": 101, "node":"lab", "name":"web",
