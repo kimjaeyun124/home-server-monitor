@@ -45,7 +45,7 @@ fn toggle(query: &str, target: Option<(Kind, &str)>) -> String {
                 selected = true;
                 continue;
             }
-            if kind == Kind::Node && field == kind {
+            if kind == field && (kind == Kind::Node || value.is_empty()) {
                 continue;
             }
         }
@@ -255,6 +255,31 @@ mod tests {
         let nodes = choices(&all, "node:West", Kind::Node);
         assert_eq!(nodes["west"].count, 2);
         assert!(nodes["west"].selected);
+    }
+
+    #[test]
+    fn choosing_a_tag_completes_only_incomplete_terms_of_that_kind() {
+        let all = inventory();
+        let list = GuestList::default();
+        assert!(list.select(&all, "tag:").is_empty());
+        let q = toggle("tag:", Some((Kind::Tag, "demo")));
+        assert_eq!(q, "tag:demo");
+        assert_eq!(list.select(&all, &q).len(), 2);
+        let q = toggle(
+            "웹 TAG:Demo tag: NODE:west Tag: #20",
+            Some((Kind::Tag, "한글")),
+        );
+        assert_eq!(q, "웹 TAG:Demo NODE:west #20 tag:한글");
+        assert_eq!(list.select(&all, &q)[0].guest.vmid, 20);
+        assert_eq!(toggle("tag:demo Tag:", Some((Kind::Tag, "demo"))), "");
+        assert_eq!(
+            toggle("tag: node: tag:test", Some((Kind::Node, "lab"))),
+            "tag: tag:test node:lab"
+        );
+        assert_eq!(
+            toggle("node: tag:", Some((Kind::Tag, "demo"))),
+            "node: tag:demo"
+        );
     }
 
     #[test]
