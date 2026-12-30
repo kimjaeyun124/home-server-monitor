@@ -186,6 +186,25 @@ impl Dashboard {
         let data = &self.dokploy.data;
         let query = self.dokploy.search.read(cx).text.to_lowercase();
         let terms: Vec<_> = query.split_whitespace().collect();
+        let previous = data.showing_previous_catalog();
+        if previous && data.projects.is_empty() {
+            return card()
+                .p(px(16.))
+                .gap(px(8.))
+                .child(bold("프로젝트", 16.))
+                .when_some(data.updated.as_ref(), |r, time| {
+                    r.child(label(format!("마지막 성공  {time}"), 12., MUTED))
+                })
+                .child(label(
+                    if data.error.is_some() {
+                        "현재 목록을 확인할 수 없습니다. 새로고침으로 다시 시도하세요."
+                    } else {
+                        "새 목록을 기다리고 있습니다."
+                    },
+                    13.,
+                    MUTED,
+                ));
+        }
         let mut counts = HashMap::new();
         let mut has_services = false;
         let mut count = 0usize;
@@ -269,13 +288,19 @@ impl Dashboard {
             .gap(px(8.))
             .flex_wrap()
             .child(bold("프로젝트", 16.))
+            .when(previous, |r| r.child(label("이전 결과", 12., ORANGE)))
             .child(label(
                 format!("{shown}개   ·   서비스 {count}개"),
                 12.,
                 MUTED,
             ))
             .when_some(data.updated.as_ref(), |r, v| {
-                r.child(label(format!("마지막 조회  {v}"), 12., MUTED).ml_auto())
+                let when = if previous {
+                    "마지막 성공"
+                } else {
+                    "마지막 조회"
+                };
+                r.child(label(format!("{when}  {v}"), 12., MUTED).ml_auto())
             });
         let filters = row()
             .gap(px(6.))
@@ -336,6 +361,8 @@ impl Dashboard {
                 v.child(card().p(px(16.)).child(label(
                     if data.projects.is_empty() {
                         "이 키로 조회할 수 있는 프로젝트가 없습니다."
+                    } else if previous {
+                        "이전 목록에 조건에 맞는 항목이 없습니다."
                     } else if data.service_status.is_some() && !counts.is_empty() {
                         "선택한 상태의 서비스가 없습니다."
                     } else if data.filtering_services() {

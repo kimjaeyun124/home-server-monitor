@@ -97,6 +97,13 @@ impl Panel {
 }
 
 impl Data {
+    fn showing_previous_catalog(&self) -> bool {
+        // 목록을 요청할 때만 선택을 해제한다. 이력·제어 오류는 해당 서비스에만 표시한다.
+        self.selected.is_none()
+            && self.updated.is_some()
+            && (self.busy.is_some() || self.error.is_some())
+    }
+
     fn filtering_services(&self) -> bool {
         self.filter.is_some() || self.service_status.is_some()
     }
