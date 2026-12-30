@@ -59,6 +59,8 @@ impl Cursor {
 
     pub fn back_to(&mut self, name: Option<String>) {
         self.current = Some(Entry::Group(name));
+        // 그룹을 보는 동안 정렬이나 사용량이 바뀌면 저장한 위치에 다른 행이 올 수 있다.
+        self.reveal.set(true);
     }
 
     pub fn reveal(&self) -> bool {
@@ -204,6 +206,21 @@ mod tests {
         c.back_to(None);
         assert!(c.group(None));
         assert!(!c.group(Some("unassigned")));
+    }
+
+    #[test]
+    fn returning_to_a_project_follows_its_name_and_requests_one_visibility_check() {
+        for selected in [Some("shop".to_string()), None] {
+            let mut c = Cursor::default();
+            c.back_to(selected.clone());
+            let requested = Entry::Group(selected);
+            let neighbor = Entry::Group(Some("lab".into()));
+            assert_eq!(c.position(&[neighbor.clone(), requested.clone()]), Some(1));
+            assert_eq!(c.position(&[requested, neighbor.clone()]), Some(0));
+            assert!(c.reveal());
+            assert!(!c.reveal());
+            assert_eq!(c.position(&[neighbor]), None);
+        }
     }
 
     #[test]
