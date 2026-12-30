@@ -589,6 +589,69 @@ mod tests {
         .unwrap()
     }
 
+    fn listing<T>(items: Vec<T>) -> Listing<T> {
+        Listing {
+            info: PageInfo {
+                page: 1,
+                total_pages: 1,
+                total_count: items.len() as u32,
+            },
+            items,
+        }
+    }
+
+    #[test]
+    fn selected_domain_uses_the_visible_ordinal_after_reordering() {
+        let other = |id: &str| Zone {
+            id: id.into(),
+            name: format!("{id}.test"),
+            ..zone()
+        };
+        let mut state = State {
+            zones: Some(listing(vec![other("hidden"), other("next"), zone()])),
+            ..Default::default()
+        };
+        let selected = selected_result(&state, &[(1, "next"), (2, "zone")], "zone").unwrap();
+        assert_eq!((selected.index, selected.ordinal), (2, 2));
+        assert_eq!(selected.title, "lab.test");
+
+        state.zones.as_mut().unwrap().items.swap(1, 2);
+        let moved = selected_result(&state, &[(1, "zone"), (2, "next")], "zone").unwrap();
+        assert_eq!((moved.index, moved.ordinal), (1, 1));
+        assert_eq!(moved.title, "lab.test");
+    }
+
+    #[test]
+    fn selected_record_shows_only_the_type_and_name_for_the_matching_id() {
+        let mut address = record("A", "api.lab.test", Some(false));
+        address.id = "address".into();
+        let state = State {
+            zone: Some(zone()),
+            records: Some(listing(vec![address, record("TXT", "api.lab.test", None)])),
+            ..Default::default()
+        };
+        let selected = selected_result(&state, &[(1, "private-id")], "private-id").unwrap();
+        assert_eq!((selected.index, selected.ordinal), (1, 1));
+        assert_eq!(selected.title, "TXT  api.lab.test");
+    }
+
+    #[test]
+    fn hidden_replaced_or_ambiguous_ids_have_no_selection_summary() {
+        let state = State {
+            zone: Some(zone()),
+            records: Some(listing(vec![
+                record("TXT", "api.lab.test", None),
+                record("TXT", "mail.lab.test", None),
+            ])),
+            ..Default::default()
+        };
+        let duplicates = [(0, "private-id"), (1, "private-id")];
+        assert!(selected_result(&state, &duplicates, "private-id").is_none());
+        assert!(selected_result(&state, &[], "private-id").is_none());
+        assert!(selected_result(&state, &[(0, "private-id")], "previous-id").is_none());
+        assert!(selected_result(&state, &[(0, "")], "").is_none());
+    }
+
     #[test]
     fn domain_matches_displayed_fields_across_terms() {
         let z = zone();
