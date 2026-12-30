@@ -1346,6 +1346,102 @@ mod tests {
         .unwrap()
     }
 
+    mod guest_target {
+        use super::*;
+        use crate::proxmox_keychain::Profile;
+
+        fn client() -> Arc<Client> {
+            let profile = Profile::new(
+                "https://lab.invalid:8006",
+                "viewer@pve!sample",
+                "00000000-0000-0000-0000-000000000000",
+            );
+            Arc::new(Client::new(&profile).unwrap())
+        }
+
+        fn fixture() -> (Monitor, GuestTarget) {
+            let mut m = Monitor::demo();
+            let p = &mut m.pve;
+            p.active = true;
+            p.updated = Some("12:00:00".into());
+            p.client = Some(client());
+            p.node.accept(
+                serde_json::from_value(serde_json::json!({
+                    "node":"lab","uptime":60,"cores":4,"load":[0.1,0.2,0.3],
+                    "ram":8192,"available":4096,"swap":0,"swap_free":0,
+                    "disks":[],"stores":[],"filesystems":[],
+                    "counters":{"at":1.0,"ticks":1200,"idle":700,"network":{}}
+                }))
+                .unwrap(),
+            );
+            p.items = vec![guest(101), guest(1010)];
+            p.items[0].cpu = Some(0.5);
+            p.items[1].cpu = Some(0.25);
+            let target = GuestTarget {
+                client: Arc::downgrade(p.client.as_ref().unwrap()),
+                guest: leaders(&p.items, "lab").cpu.unwrap().0.clone(),
+            };
+            (m, target)
+        }
+
+        #[test]
+        fn tray_target_keeps_the_displayed_guest_after_a_rank_change() {
+            let (mut m, target) = fixture();
+            m.pve.items[1].cpu = Some(0.9);
+            m.pve.busy = Some("목록 갱신 중");
+            assert_eq!(leaders(&m.pve.items, "lab").cpu.unwrap().0.vmid, 1010);
+            assert_eq!(target.validate(&m).unwrap().vmid, 101);
+            m.pve.items.remove(0);
+            assert!(target.validate(&m).is_err());
+        }
+
+        #[test]
+        fn tray_target_rejects_reused_ids_and_replaced_connections() {
+            let (mut m, target) = fixture();
+            let original = target.guest.clone();
+            let changes: [fn(&mut Guest); 4] = [
+                |g: &mut Guest| g.node = "other".into(),
+                |g: &mut Guest| g.name = "replacement".into(),
+                |g: &mut Guest| g.kind = "lxc".into(),
+                |g: &mut Guest| g.status = "stopped".into(),
+            ];
+            for change in changes {
+                let guest = &mut m.pve.items[0].guest;
+                guest.clone_from(&original);
+                change(guest);
+                assert!(target.validate(&m).is_err());
+            }
+            m.pve.items[0].guest = original;
+            assert!(target.validate(&m).is_ok());
+            m.pve.client = Some(client());
+            assert!(target.validate(&m).is_err());
+        }
+
+        #[test]
+        fn tray_target_distinguishes_stale_readings_and_blocks_server_jobs() {
+            let (mut m, target) = fixture();
+            m.paused = true;
+            let paused = target.validate(&m).err().unwrap();
+            m.paused = false;
+            m.pve.error = Some("조회 실패");
+            let failed = target.validate(&m).err().unwrap();
+            assert_ne!(paused, failed);
+            m.pve.error = None;
+            m.pve.node.error = Some("본체 측정 실패");
+            assert!(target.validate(&m).is_err());
+            m.pve.node.error = None;
+            m.pve.busy = Some("전원 작업 확인 중");
+            assert!(target.validate(&m).is_err());
+            m.pve.busy = None;
+            m.pve.snapshot_job = Some(target.guest.clone());
+            assert!(target.validate(&m).is_err());
+            m.pve.snapshot_job = None;
+            assert!(target.validate(&m).is_ok());
+            m.pve.stop_node();
+            assert!(target.validate(&m).is_err());
+        }
+    }
+
     #[test]
     fn small_guest_readings_stay_visible_without_changing_ranking() {
         for (ratio, expected) in [
