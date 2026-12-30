@@ -45,6 +45,7 @@ pub(super) struct Panel {
     secret: Entity<Input>,
     search: Entity<Input>,
     vm_input: Entity<Input>,
+    recalled_vm: Option<String>,
     list: GuestList,
     jump: Option<guest_jump::Jump>,
     recent: guest_jump::Recent,
@@ -73,7 +74,16 @@ impl Panel {
     pub fn new(cx: &mut Context<Dashboard>) -> Self {
         let search = Input::new(cx, "이름 · #번호 · 태그 · 노드", "", false);
         let vm_input = Input::new(cx, "사용자@IPv4 또는 사용자@IPv4:포트", "", false);
-        cx.observe(&vm_input, |_, _, cx| cx.notify()).detach();
+        cx.observe(&vm_input, |this, field, cx| {
+            if this.pve.vm_input == field {
+                let input = field.read(cx);
+                this.pve
+                    .recalled_vm
+                    .take_if(|address| input.composing() || input.text != *address);
+                cx.notify();
+            }
+        })
+        .detach();
         let list_scroll = gpui::ScrollHandle::new();
         cx.observe(&search, |this, field, cx| {
             this.pve.pending = None;
@@ -96,6 +106,7 @@ impl Panel {
             secret: Input::secret(cx, "API 토큰 비밀 값"),
             search,
             vm_input,
+            recalled_vm: None,
             list: GuestList::default(),
             jump: None,
             recent: Default::default(),
@@ -1189,6 +1200,8 @@ impl Dashboard {
                     if let Some((client, target, action)) =
                         take_confirmed(&mut this.pve.pending, event)
                     {
+                        this.pve.recent.remove_vm(&target);
+                        this.clear_stale_vm_input(cx);
                         this.monitor
                             .update(cx, |m, c| m.pve_power(client, target, action, c));
                         cx.notify();

@@ -291,6 +291,7 @@ impl Dashboard {
         let mut report = std::mem::take(&mut cx.global_mut::<crate::Session>().connection_report)
             .then(connection_status::Startup::new);
         cx.observe(&monitor, move |this, model, cx| {
+            this.clear_stale_vm_input(cx);
             let state = model.read(cx);
             if let Some(active) = report.as_mut()
                 && active.finished_after_update(state, &this.cloud, std::io::stdout())

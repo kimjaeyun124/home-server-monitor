@@ -53,6 +53,10 @@ impl State {
         self.updated.is_some() && (paused || self.error.is_some())
     }
 
+    pub(crate) fn inventory_at(&self) -> Option<Instant> {
+        self.inventory_at
+    }
+
     // 목록에 오류가 나면 이전 항목은 남고 본체 수치는 지워진다. 수동 정지와 최초 실패도 구분한다.
     pub fn inventory_notice(&self, paused: bool) -> Option<(&'static str, String)> {
         self.client.as_ref()?;

@@ -1,21 +1,74 @@
 //! 현재 Proxmox 목록만 검색한다. 대상 전환과 작업 손실 확인은 서버 목록의 경로로 넘긴다.
 use super::*;
+use std::time::Instant;
+
+// 대상 지정 시에는 부팅 연속성을 확인할 기준만 남긴다. 주소는 사용자가 따로 선택한다.
+pub(super) struct VmVisit {
+    guest: Guest,
+    measured: Instant,
+    uptime: u64,
+    pub(super) address: Option<Vm>,
+}
+
+impl VmVisit {
+    fn sample(item: &Item, measured: Instant) -> Option<Self> {
+        let guest = &item.guest;
+        if guest.kind != "qemu"
+            || guest.status != "running"
+            || guest.name.trim().is_empty()
+            || item.lock.is_some()
+        {
+            return None;
+        }
+        Some(Self {
+            guest: guest.clone(),
+            measured,
+            uptime: item.uptime.filter(|seconds| *seconds > 0)?,
+            address: None,
+        })
+    }
+
+    fn continued_uptime(&self, item: &Item, measured: Instant) -> Option<u64> {
+        let elapsed = measured.checked_duration_since(self.measured)?;
+        let uptime = item.uptime?;
+        let advance = uptime.checked_sub(self.uptime)?;
+        // 부팅 ID가 없으므로 두 조회 사이에 재부팅했을 수 있는 짧은 가동 시간도 제외한다.
+        // 측정 간격과 증가량이 한 갱신 주기(5초) 이상 어긋나도 이전 주소를 신뢰하지 않는다.
+        if self.guest != item.guest
+            || item.lock.is_some()
+            || uptime <= elapsed.as_secs()
+            || advance.abs_diff(elapsed.as_secs()) >= 5
+            || (elapsed.is_zero() && advance != 0)
+        {
+            return None;
+        }
+        Some(uptime)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Recent {
     client: std::sync::Weak<Client>,
     guests: Vec<Guest>,
+    vms: Vec<VmVisit>,
 }
 
 impl Recent {
     pub(super) fn record(&mut self, client: std::sync::Weak<Client>, guest: &Guest) {
         if !self.client.ptr_eq(&client) {
             self.guests.clear();
+            self.vms.clear();
             self.client = client;
         }
         self.guests.retain(|g| g.vmid != guest.vmid);
         self.guests.insert(0, guest.clone());
         self.guests.truncate(3);
+        self.vms.retain(|vm| {
+            if vm.guest.vmid == guest.vmid {
+                return vm.guest == *guest;
+            }
+            vm.address.is_some() && self.guests.iter().any(|g| same_guest(g, &vm.guest))
+        });
     }
 
     pub(super) fn sync(&mut self, state: &State) {
@@ -31,6 +84,66 @@ impl Recent {
         // 한 번 사라진 게스트는 같은 번호와 이름으로 돌아와도 새로 열어야 한다.
         self.guests
             .retain(|g| state.items.iter().any(|i| same_guest(g, &i.guest)));
+        self.vms.retain_mut(|vm| {
+            if state.error.is_none()
+                && let Some(at) = state.inventory_at()
+                && let Some(item) = state.items.iter().find(|i| i.guest == vm.guest)
+                && let Some(uptime) = vm.continued_uptime(item, at)
+            {
+                vm.uptime = uptime;
+                vm.measured = at;
+                return true;
+            }
+            false
+        });
+    }
+
+    pub(super) fn remove_vm(&mut self, guest: &Guest) {
+        self.vms.retain(|vm| vm.guest != *guest);
+    }
+
+    fn visit_time(&self, state: &State, item: &Item) -> Option<Instant> {
+        if !state.active
+            || state.error.is_some()
+            || !self.client.ptr_eq(&Arc::downgrade(state.client.as_ref()?))
+            || !self
+                .guests
+                .iter()
+                .any(|guest| same_guest(guest, &item.guest))
+        {
+            return None;
+        }
+        state.inventory_at()
+    }
+
+    pub(super) fn bind_vm(&mut self, state: &State, item: &Item, target: &Vm) {
+        // 다른 주소를 지정하면 이전 주소의 기억 선택을 새 주소에 넘기지 않는다.
+        if self
+            .vm_visit(state, item)
+            .and_then(|visit| visit.address.as_ref())
+            .is_some_and(|vm| vm.address() == target.address())
+        {
+            return;
+        }
+        self.remove_vm(&item.guest);
+        if let Some(at) = self.visit_time(state, item)
+            && let Some(visit) = VmVisit::sample(item, at)
+        {
+            self.vms.push(visit);
+        }
+    }
+
+    pub(super) fn vm_visit(&self, state: &State, item: &Item) -> Option<&VmVisit> {
+        let at = self.visit_time(state, item)?;
+        self.vms
+            .iter()
+            .find(|vm| vm.continued_uptime(item, at).is_some())
+    }
+
+    pub(super) fn remember_vm(&mut self, guest: &Guest, address: Option<Vm>) {
+        if let Some(vm) = self.vms.iter_mut().find(|vm| &vm.guest == guest) {
+            vm.address = address;
+        }
     }
 
     // 현재 목록의 행만 이동해 페이지 크기와 총개수, 키보드 이동 순서를 일치시킨다.

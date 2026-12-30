@@ -418,6 +418,7 @@ impl Dashboard {
         {
             let enabled = inside_allowed(m, target);
             self.reset_inside(cx);
+            self.pve.recalled_vm = None;
             self.pve
                 .vm_input
                 .update(cx, |input, c| input.set(String::new(), c));
