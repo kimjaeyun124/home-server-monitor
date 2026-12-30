@@ -50,7 +50,7 @@ pub(super) struct State {
     busy: bool,
     unconfirmed: bool,
     delete_warnings: Vec<DeleteAttempt>,
-    delete_preview: Option<deploy_client::DeletePreview>,
+    delete_preview: Option<project_delete_preview::Inventory>,
     error: String,
     message: String,
     check: Option<project_update::Check>,
@@ -141,6 +141,7 @@ impl State {
 
     pub(super) fn cancel_confirmation(&mut self) {
         self.pending = None;
+        self.delete_preview = None;
         self.review_origin = None;
         if let Some(edit) = &mut self.edit {
             edit.cancel_discard();
@@ -170,7 +171,10 @@ impl State {
         cx: &mut Context<Dashboard>,
     ) {
         self.error = result.error;
-        self.delete_preview = result.delete_preview;
+        self.delete_preview = result
+            .delete_preview
+            .filter(|_| matches!(self.pending, Some(Request::Delete { .. })))
+            .map(project_delete_preview::Inventory::new);
         if self.unconfirmed && !self.error.is_empty() {
             return;
         }
@@ -1264,7 +1268,10 @@ impl Dashboard {
                         ORANGE,
                     ));
                 } else if !project_delete_preview::allows(
-                    self.projects.delete_preview.as_ref(),
+                    self.projects
+                        .delete_preview
+                        .as_ref()
+                        .map(|view| &view.preview),
                     req,
                 ) {
                     can_confirm = false;

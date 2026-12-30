@@ -388,8 +388,10 @@ def guest_remove_sources(sources):
 
 
 def guest_preview_names(names):
+    # 두 목록의 이름을 모두 보내도 기존 SSH 응답 한도(4 MiB) 안에 들어오도록 제한한다.
+    require(len(names) <= 4096, CONFLICT)
     require(all(1 <= len(name) <= 255 and name.isascii() for name in names), CONFLICT)
-    return dict(total=len(names), names=sorted(names)[:12])
+    return dict(total=len(names), names=sorted(names))
 
 
 def guest_delete_preview_data(req, base):

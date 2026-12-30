@@ -368,6 +368,18 @@ print(r'{}')
             preview.images.unwrap().names,
             ["registry.example:5050/app:rc"]
         );
+        let mut many = reply.clone();
+        let tags: Vec<_> = (0..13).map(|i| format!("app:{i:02}")).collect();
+        many["delete_preview"]["images"] = serde_json::json!({"total":13,"names":tags});
+        let group = run(many.clone())
+            .unwrap()
+            .delete_preview
+            .unwrap()
+            .images
+            .unwrap();
+        assert_eq!(group.names, tags);
+        many["delete_preview"]["images"]["names"] = serde_json::json!(&tags[..12]);
+        assert_eq!(run(many).err(), Some(INVALID));
         let failure = run(serde_json::json!({"error":"다시 조회하세요."})).unwrap();
         assert_eq!(failure.error, "다시 조회하세요.");
         assert!(failure.delete_preview.is_none());

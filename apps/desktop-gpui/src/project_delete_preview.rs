@@ -3,6 +3,25 @@ use super::*;
 use crate::dashboard::console::ToolLabel;
 use crate::deploy_client::{DeletePreview, ResourceNames};
 
+const PER_PAGE: usize = 12;
+
+// 쪽 번호는 이번 조회에만 속한다. 선택 옵션은 기존 삭제 요청에 그대로 둔다.
+pub(super) struct Inventory {
+    pub(super) preview: DeletePreview,
+    volume_page: usize,
+    image_page: usize,
+}
+
+impl Inventory {
+    pub(super) fn new(preview: DeletePreview) -> Self {
+        Self {
+            preview,
+            volume_page: 0,
+            image_page: 0,
+        }
+    }
+}
+
 pub(super) fn request(pending: &Request) -> Option<Request> {
     let Request::Delete {
         name,
@@ -20,9 +39,66 @@ pub(super) fn request(pending: &Request) -> Option<Request> {
     })
 }
 
-fn candidates(title: &'static str, group: Option<&ResourceNames>) -> Div {
+fn page_range(page: usize, total: usize) -> std::ops::Range<usize> {
+    let last = total.saturating_sub(1) / PER_PAGE;
+    let start = page.min(last) * PER_PAGE;
+    start..start.saturating_add(PER_PAGE).min(total)
+}
+
+fn page_controls(
+    resource: DeleteResource,
+    title: &str,
+    page: usize,
+    last: usize,
+    cx: &Context<Dashboard>,
+) -> Div {
+    let key = match resource {
+        DeleteResource::Volumes => "volumes",
+        DeleteResource::Images => "images",
+    };
+    let turn = |action: &str, caption: &'static str, to: usize| {
+        let id = SharedString::from(format!("delete-{key}-{action}"));
+        let btn = control(id, caption, false)
+            .role(gpui::Role::Button)
+            .aria_label(format!("{title} {caption} 쪽"))
+            .px(px(8.))
+            .flex_shrink_0();
+        if to == page {
+            return btn.opacity(0.38).cursor_default();
+        }
+        btn.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            if event.click_count() == 1
+                && let Some(view) = &mut this.projects.delete_preview
+            {
+                match resource {
+                    DeleteResource::Volumes => view.volume_page = to,
+                    DeleteResource::Images => view.image_page = to,
+                }
+                cx.notify();
+            }
+        }))
+    };
+    row()
+        .gap(px(4.))
+        .flex_wrap()
+        .when(last > 1, |r| r.child(turn("first", "처음", 0)))
+        .child(turn("prev", "이전", page.saturating_sub(1)))
+        .child(turn("next", "다음", (page + 1).min(last)))
+        .when(last > 1, |r| r.child(turn("last", "끝", last)))
+}
+
+fn candidates(
+    resource: DeleteResource,
+    group: Option<&ResourceNames>,
+    page: usize,
+    cx: &Context<Dashboard>,
+) -> Div {
+    let title = match resource {
+        DeleteResource::Volumes => "전용 데이터 볼륨",
+        DeleteResource::Images => "원본 이미지 후보",
+    };
     let section = col().flex_1().flex_basis(px(225.)).min_w_0().gap(px(4.));
-    let Some(group) = group else {
+    let Some(group) = group.filter(|g| g.total == g.names.len()) else {
         return section.child(bold(title, 12.)).child(label(
             "확인 불가 · 보존하거나 다시 조회하세요.",
             12.,
@@ -30,8 +106,25 @@ fn candidates(title: &'static str, group: Option<&ResourceNames>) -> Div {
         ));
     };
     let mut list = section.child(bold(format!("{title}  ·  {}개", group.total), 12.));
-    for (index, name) in group.names.iter().enumerate() {
-        let full = SharedString::from(name.clone());
+    let range = page_range(page, group.total);
+    let pages = group.total.div_ceil(PER_PAGE);
+    if pages > 1 {
+        let page = range.start / PER_PAGE;
+        list = list
+            .child(label(
+                format!(
+                    "{}–{}번째  ·  {} / {pages}쪽",
+                    range.start + 1,
+                    range.end,
+                    page + 1
+                ),
+                12.,
+                MUTED,
+            ))
+            .child(page_controls(resource, title, page, pages - 1, cx));
+    }
+    for index in range {
+        let full = SharedString::from(group.names[index].clone());
         list = list.child(
             label(full.clone(), 12., INK)
                 .min_w_0()
@@ -40,17 +133,11 @@ fn candidates(title: &'static str, group: Option<&ResourceNames>) -> Div {
                 .tooltip(move |_, cx| cx.new(|_| ToolLabel(full.clone())).into()),
         );
     }
-    if group.total > group.names.len() {
-        list = list.child(label(
-            format!("외 {}개", group.total - group.names.len()),
-            12.,
-            MUTED,
-        ));
-    }
     list
 }
 
-fn summary(preview: &DeletePreview) -> Div {
+fn summary(view: &Inventory, cx: &Context<Dashboard>) -> Div {
+    let preview = &view.preview;
     col()
         .gap(px(8.))
         .child(label(
@@ -59,8 +146,8 @@ fn summary(preview: &DeletePreview) -> Div {
             13., INK,
         ))
         .child(row().items_start().flex_wrap().gap(px(12.))
-            .child(candidates("전용 데이터 볼륨", preview.volumes.as_ref()))
-            .child(candidates("원본 이미지 후보", preview.images.as_ref())))
+            .child(candidates(DeleteResource::Volumes, preview.volumes.as_ref(), view.volume_page, cx))
+            .child(candidates(DeleteResource::Images, preview.images.as_ref(), view.image_page, cx)))
         .child(label(
             "조회한 시점의 목록입니다. 삭제할 때 다시 확인하며 다른 컨테이너나 태그가 참조하는 원본 이미지는 유지합니다.",
             12., MUTED,
@@ -112,7 +199,7 @@ impl Dashboard {
         if !p.error.is_empty() {
             box_view = box_view.child(label(p.error.clone(), 12., ORANGE));
         } else if let Some(preview) = &p.delete_preview {
-            box_view = box_view.child(summary(preview));
+            box_view = box_view.child(summary(preview, cx));
         } else {
             box_view = box_view.child(label(
                 "서비스를 중지하지 않고 전용 볼륨과 원본 이미지 후보를 확인할 수 있습니다.",
@@ -171,6 +258,41 @@ mod tests {
     }
 
     #[test]
+    fn pages_show_every_name_once_and_clamp_stale_positions() {
+        for total in [0_usize, 1, 11, 12, 13, 24, 25, 4096] {
+            let last = total.saturating_sub(1) / 12;
+            let rows: Vec<_> = (0..=last)
+                .flat_map(|page| page_range(page, total))
+                .collect();
+            assert_eq!(rows, (0..total).collect::<Vec<_>>());
+            assert_eq!(page_range(usize::MAX, total), page_range(last, total));
+            assert!(page_range(last, total).len() <= 12);
+        }
+    }
+
+    #[test]
+    fn rejects_more_names_than_the_guest_can_send_in_a_single_group() {
+        let mut preview = DeletePreview {
+            name: "web".into(),
+            generation: "v1".into(),
+            last_event: "event".into(),
+            containers: 0,
+            networks: 0,
+            tags: 0,
+            volumes: None,
+            images: Some(ResourceNames {
+                total: 4096,
+                names: (0..4096).map(|i| format!("app:{i:04}")).collect(),
+            }),
+        };
+        assert!(allows(Some(&preview), &pending(false, true)));
+        let group = preview.images.as_mut().unwrap();
+        group.total += 1;
+        group.names.push("app:4096".into());
+        assert!(!allows(Some(&preview), &pending(false, true)));
+    }
+
+    #[test]
     fn incomplete_or_foreign_names_never_appear_as_the_projects_resources() {
         let mut preview = DeletePreview {
             name: "web".into(),
@@ -181,7 +303,7 @@ mod tests {
             tags: 0,
             volumes: Some(ResourceNames {
                 total: 25,
-                names: (0..12).map(|i| format!("hsp-web_{i:02}")).collect(),
+                names: (0..25).map(|i| format!("hsp-web_{i:02}")).collect(),
             }),
             images: Some(ResourceNames {
                 total: 1,
@@ -190,6 +312,9 @@ mod tests {
         };
         let safe = pending(false, false);
         assert!(allows(Some(&preview), &safe));
+        preview.volumes.as_mut().unwrap().names[24] = "hsp-other_24".into();
+        assert!(!allows(Some(&preview), &safe));
+        preview.volumes.as_mut().unwrap().names[24] = "hsp-web_24".into();
         for name in [
             "hsp-other_00",
             "hsp-web_01",
@@ -202,6 +327,8 @@ mod tests {
         }
         preview.volumes.as_mut().unwrap().names[0] = "hsp-web_00".into();
         preview.volumes.as_mut().unwrap().names.pop();
+        assert!(!allows(Some(&preview), &safe));
+        preview.volumes.as_mut().unwrap().names.truncate(12);
         assert!(!allows(Some(&preview), &safe));
         preview.volumes = None;
         for name in [

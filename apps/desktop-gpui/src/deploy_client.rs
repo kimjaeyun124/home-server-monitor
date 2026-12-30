@@ -206,7 +206,9 @@ pub struct ResourceNames {
 
 impl ResourceNames {
     fn valid(&self, volume_prefix: Option<&str>) -> bool {
-        self.names.len() == self.total.min(12)
+        // 구버전에서 잘라 보낸 첫 12개나 누락된 응답을 전체 목록으로 취급하지 않는다.
+        self.total <= 4096
+            && self.names.len() == self.total
             && self.names.windows(2).all(|pair| pair[0] < pair[1])
             && self.names.iter().all(|name| {
                 (1..=255).contains(&name.len())
