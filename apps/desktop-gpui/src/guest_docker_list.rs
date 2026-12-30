@@ -155,6 +155,12 @@ impl List {
                 ]
                 .map(str::to_ascii_lowercase);
                 if !words.iter().all(|word| {
+                    // 실행 현황에서 넘어온 전체 ID가 이름이나 이미지에 포함돼도 다른 행을 열지 않는다.
+                    if let Some(id) = word.strip_prefix("id:")
+                        && crate::ssh::valid_id(id)
+                    {
+                        return item.identifier().eq_ignore_ascii_case(id);
+                    }
                     fields.iter().any(|v| v.contains(word))
                         || (word.len() >= 4
                             && item
@@ -365,6 +371,31 @@ mod tests {
             ratio_text(Limit::read(10., "8B").unwrap().percent),
             "125.0%"
         );
+    }
+
+    #[test]
+    fn full_id_search_does_not_substitute_a_renamed_or_recreated_container() {
+        let id = "a".repeat(64);
+        let exact = format!("id:{id}");
+        let mut docker = Docker::default();
+        for key in [format!("{}b", &id[..63]), id.to_uppercase()] {
+            let snapshot = serde_json::from_value(serde_json::json!({
+                "id":key, "name":"web", "state":"running", "image":format!("registry/{exact}")
+            }))
+            .unwrap();
+            docker
+                .items
+                .push(Container::from_snapshot(&snapshot).unwrap());
+        }
+        let list = List::default();
+        assert_eq!(
+            ids(list.select(&docker, &format!("WEB {}", exact.to_uppercase()))),
+            "A"
+        );
+        assert_eq!(ids(list.select(&docker, "registry/id:aaaa")), "aA");
+        assert_eq!(ids(list.select(&docker, "id:aaaa")), "aA");
+        docker.items.pop();
+        assert!(list.select(&docker, &exact).is_empty());
     }
 
     #[test]
