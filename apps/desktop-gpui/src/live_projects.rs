@@ -277,15 +277,19 @@ impl DeleteResource {
             Self::Volumes => (
                 "delete-project-volumes",
                 "전용 데이터 볼륨",
-                "이 프로젝트가 소유한 이름 있는 Docker 볼륨과 그 안의 데이터",
+                "선택하면 이름 있는 전용 볼륨과 데이터를 지웁니다. 외부 컨테이너가 쓰거나 소유권이 불분명하면 서비스 중지 전에 프로젝트 삭제를 중단합니다. 보존한 볼륨 때문에 같은 프로젝트 이름을 쓸 수 없으면 다른 이름으로 배포하세요.",
             ),
             Self::Images => (
                 "delete-project-images",
                 "원본 이미지의 로컬 태그",
-                "이 게스트에서 다른 프로젝트나 컨테이너와 공유하지 않는 원본 태그",
+                "선택하면 이 게스트에서 원본 태그를 정리합니다. 다이제스트로 지정한 이미지, 다른 태그나 컨테이너가 쓰는 이미지, 배포 때와 다른 이미지를 가리키는 태그는 제외합니다.",
             ),
         };
-        let action = if selected { "영구 삭제" } else { "보존" };
+        let action = match (self, selected) {
+            (_, false) => "보존",
+            (Self::Volumes, true) => "영구 삭제",
+            (Self::Images, true) => "조건부 정리",
+        };
         let color = if selected { 0xb22e36 } else { MUTED };
         row()
             .id(id)
@@ -340,8 +344,8 @@ fn delete_title(volumes: bool, images: bool) -> &'static str {
     match (volumes, images) {
         (false, false) => "프로젝트 영구 삭제",
         (true, false) => "프로젝트와 볼륨 영구 삭제",
-        (false, true) => "프로젝트와 로컬 태그 영구 삭제",
-        (true, true) => "프로젝트·볼륨·로컬 태그 영구 삭제",
+        (false, true) => "프로젝트 영구 삭제 및 로컬 태그 정리",
+        (true, true) => "프로젝트·볼륨 영구 삭제 및 로컬 태그 정리",
     }
 }
 
@@ -1049,13 +1053,13 @@ impl Dashboard {
             if can_confirm {
                 view = view
                     .when_some(project.and_then(|p| p.runtime), |v, state| v.child(runtime_badge(state)))
-                    .child(bold("실행 중인 서비스가 중단됩니다. 삭제 후에는 복구할 수 없습니다.", 14.).text_color(rgb(0xb22e36)))
+                    .child(bold("실행 중인 서비스가 있으면 중지합니다. 삭제한 프로젝트는 복구할 수 없습니다.", 14.).text_color(rgb(0xb22e36)))
                     .child(label("서비스 컨테이너, 전용 네트워크와 앱 전용 버전 태그를 삭제합니다.", 13., INK))
                     .child(label("프로젝트 설정, 환경 변수, 이력과 로그를 영구 삭제합니다. 앱이 만든 프록시 경로가 있으면 함께 삭제합니다.", 13., INK))
                     .child(bold("추가 삭제 항목", 13.))
                     .child(DeleteResource::Volumes.checkbox(*delete_volumes, cx))
                     .child(DeleteResource::Images.checkbox(*delete_images, cx))
-                    .child(label("공유 중이거나 소유권이 불분명한 리소스는 보호합니다. 레지스트리 이미지와 외부 DNS 레코드는 유지합니다.", 12., MUTED));
+                    .child(label("레지스트리의 이미지와 외부 DNS 레코드는 두 옵션에 관계없이 유지합니다.", 12., MUTED));
             } else {
                 view = view.child(label(
                     "삭제 대상이나 배포 상태가 바뀌었습니다. 목록을 다시 조회하세요.",
@@ -1247,6 +1251,8 @@ mod tests {
             let title = delete_title(*delete_volumes, *delete_images);
             assert_eq!(title.contains("볼륨"), volumes);
             assert_eq!(title.contains("로컬 태그"), images);
+            assert!(title.contains("영구 삭제"));
+            assert_eq!(title.ends_with("로컬 태그 정리"), images);
             let payload = serde_json::to_value(request).unwrap();
             assert_eq!(payload["delete_volumes"], volumes);
             assert_eq!(payload["delete_images"], images);
