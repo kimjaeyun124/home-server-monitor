@@ -353,6 +353,96 @@ mod tests {
     }
 
     #[test]
+    fn neighbors_crosses_filtered_pages_without_wrapping() {
+        let mut items = vec![inventory()[1].clone(); PAGE_SIZE + 3];
+        for (i, item) in items.iter_mut().enumerate() {
+            item.guest.vmid = 200 + i as u32;
+        }
+        items[0].tags = Some("preprod".into());
+        items[PAGE_SIZE + 1].guest.kind = "lxc".into();
+        let list = GuestList {
+            kind: "qemu",
+            page: 1,
+            cursor: Some(items[1].guest.clone()),
+            ..Default::default()
+        };
+        let at = |i: usize| {
+            list.neighbors(&items, "DB node:first tag:prod", &items[i].guest)
+                .unwrap()
+        };
+        assert!(at(1).previous.is_none());
+        let edge = at(PAGE_SIZE);
+        assert_eq!((edge.number, edge.total), (PAGE_SIZE, PAGE_SIZE + 1));
+        assert!(edge.next == Some(&items[PAGE_SIZE + 2].guest));
+        let last = at(PAGE_SIZE + 2);
+        assert!(last.previous == Some(&items[PAGE_SIZE].guest));
+        assert!(last.next.is_none());
+    }
+
+    #[test]
+    fn neighbors_distinguishes_single_result_from_a_missing_source() {
+        let mut items = inventory();
+        let list = GuestList::default();
+        let guest = items[0].guest.clone();
+        let only = list.neighbors(&items, "#4", &guest).unwrap();
+        assert_eq!((only.number, only.total), (1, 1));
+        assert!(only.previous.is_none() && only.next.is_none());
+        assert!(list.neighbors(&items, "#2", &guest).is_none());
+        items[0].guest.node = "other".into();
+        assert!(list.neighbors(&items, "#4", &guest).is_none());
+    }
+
+    #[test]
+    fn neighbors_rechecks_rank_and_target_identity_on_refresh() {
+        let mut items = inventory();
+        let list = GuestList {
+            order: Order::Cpu,
+            ..Default::default()
+        };
+        let source = items[1].guest.clone();
+        let target = items[0].guest.clone();
+        let next = list.browse("", false);
+        let previous = list.browse("", true);
+        assert!(next.matches(&list, &items, &source, &target));
+        assert!(previous.matches(&list, &items, &target, &source));
+        items[1].cpu = Some(0.9);
+        assert!(next.matches(&list, &items, &source, &target));
+        items[2].cpu = Some(0.8);
+        assert!(!next.matches(&list, &items, &source, &target));
+        items[2].cpu = None;
+        items[0].guest.name = "replacement".into();
+        assert!(!next.matches(&list, &items, &source, &target));
+        items.remove(0);
+        assert!(!next.matches(&list, &items, &source, &target));
+    }
+
+    #[test]
+    fn neighbors_requires_the_displayed_filter_even_if_the_pair_still_matches() {
+        let mut items = inventory();
+        let mut list = GuestList {
+            usage: Some(UsageFilter {
+                resource: Resource::Cpu,
+                percent: 50,
+            }),
+            ..Default::default()
+        };
+        let next = list.browse("tag:prod", false);
+        let source = items[1].guest.clone();
+        let target = items[0].guest.clone();
+        assert!(next.matches(&list, &items, &source, &target));
+        list.state = StatusFilter::Running;
+        assert!(!next.matches(&list, &items, &source, &target));
+        list.state = StatusFilter::All;
+        list.order = Order::Cpu;
+        assert!(!next.matches(&list, &items, &source, &target));
+        list.order = Order::Id;
+        items[0].cpu = Some(0.49);
+        assert!(!next.matches(&list, &items, &source, &target));
+        list.usage = None;
+        assert!(!next.matches(&list, &items, &source, &target));
+    }
+
+    #[test]
     fn points_to_a_unique_match_but_never_substitutes_a_different_guest_on_enter() {
         let mut list = GuestList::default();
         let mut items = inventory();
