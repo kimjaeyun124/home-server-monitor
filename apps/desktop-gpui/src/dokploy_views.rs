@@ -153,12 +153,12 @@ impl Dashboard {
             top = top
                 .child(bold("Dokploy 연결", 17.))
                 .child(label(
-                    "선택한 게스트의 SSH를 통해 내부 Dokploy에 연결합니다. Dokploy가 수신하는 포트를 확인하세요.",
+                    "Dokploy의 프로젝트와 배포 이력을 보려면 게스트 내부의 Dokploy 포트와 API 키를 입력하세요.",
                     13., MUTED,
                 ))
                 .child(row().gap(px(10.)).items_end().child(port).child(key).child(connect))
                 .child(label(
-                    "키는 이 창에서만 사용합니다. 연결을 해제하거나 게스트를 바꾸면 다시 입력해야 합니다.",
+                    "탭을 바꾸면 입력 중인 키가 지워집니다. 연결한 키는 이 창에서 현재 게스트에만 사용합니다.",
                     12., MUTED,
                 ));
         }

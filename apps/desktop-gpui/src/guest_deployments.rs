@@ -580,6 +580,18 @@ impl Dashboard {
             .projects
             .work_status()
             .filter(|_| p.tab != Tab::Projects);
+        let open_tab = |tab| {
+            cx.listener(move |this, _: &ClickEvent, w, cx| {
+                if !this.delivery.select_tab(tab, cx) {
+                    return;
+                }
+                this.dokploy.dismiss(cx);
+                this.projects.cancel_confirmation();
+                this.open_guest_deployments(cx);
+                w.focus(&this.focus, cx);
+                cx.notify();
+            })
+        };
         let tabs = row()
             .gap(px(6.))
             .flex_wrap()
@@ -614,16 +626,7 @@ impl Dashboard {
                         })
                         .border_1()
                         .border_color(rgb(LINE))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if !this.delivery.select_tab(tab, cx) {
-                                return;
-                            }
-                            this.dokploy.dismiss(cx);
-                            this.projects.cancel_confirmation();
-                            this.open_guest_deployments(cx);
-                            w.focus(&this.focus, cx);
-                            cx.notify();
-                        }))
+                        .on_click(open_tab(tab))
                 }),
             )
             .child(
@@ -636,6 +639,31 @@ impl Dashboard {
             .gap(px(12.))
             .flex_shrink_0()
             .child(tabs)
+            .when(p.api() && !self.dokploy.connected(), |body| {
+                let shortcut = |id: &'static str, title, tab| {
+                    button(id, title, true)
+                        .role(gpui::Role::Button)
+                        .aria_label(title)
+                        .flex_shrink_0()
+                        .on_click(open_tab(tab))
+                };
+                body.child(
+                    card()
+                        .p(px(16.))
+                        .gap(px(8.))
+                        .child(bold("Dokploy API 키 없이 사용", 15.))
+                        .child(label(
+                            "SSH로 직접 배포할 프로젝트를 열거나 기존 컨테이너와 Swarm 서비스를 확인하세요.",
+                            13.,
+                            MUTED,
+                        ))
+                        .child(
+                            row().gap(px(8.)).flex_wrap()
+                                .child(shortcut("dk-ssh-projects", "SSH 직접 배포", Tab::Projects))
+                                .child(shortcut("dk-ssh-runtime", "실행 현황", Tab::Runtime)),
+                        ),
+                )
+            })
             .child(match p.tab {
                 Tab::Projects => self.live_projects(None, w, cx),
                 Tab::Runtime => self.runtime_catalog(cx),
