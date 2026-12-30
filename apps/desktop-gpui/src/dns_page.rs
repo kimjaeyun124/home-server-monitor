@@ -63,6 +63,19 @@ impl State {
         self.client.as_ref().is_some_and(|c| c.writable)
     }
 
+    fn can_page(&self, zone: Option<&Zone>) -> bool {
+        if self.busy.is_some() || self.tunnels.zone.is_some() || self.zones.is_none() {
+            return false;
+        }
+        match (&self.zone, zone) {
+            (None, None) => true,
+            (Some(current), Some(target)) => {
+                self.records.is_some() && current.id == target.id && current.name == target.name
+            }
+            _ => false,
+        }
+    }
+
     pub fn can_edit(&self, zone: &Zone, old: Option<&Record>) -> bool {
         self.busy.is_none()
             && self.writable()
@@ -718,13 +731,19 @@ impl Dashboard {
                 }
                 let zone = zone.cloned();
                 pages = pages.child(button(id, title, false).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                    move |this, _, w, cx| {
+                        if !this.cloud.can_page(zone.as_ref()) {
+                            return;
+                        }
+                        // 일반 조회는 검색을 닫지만 같은 목록의 페이지 이동은 입력과 필터를 이어 쓴다.
+                        let search = this.cloud.search.take();
                         if let Some(zone) = &zone {
                             this.cloud.notice = None;
                             this.cloud_records(zone.clone(), number, cx);
                         } else {
                             this.cloud_zones(number, cx);
                         }
+                        this.cloud.search = search.map(|s| s.for_page(w, cx));
                     },
                 )));
             }
@@ -769,5 +788,54 @@ mod status_tests {
         state.retry = None;
         state.error = Some("private.example");
         assert_eq!(state.lookup_summary(), ("요청 실패", Some(0)));
+    }
+
+    #[test]
+    fn page_navigation_requires_the_current_list_and_domain() {
+        let zone = Zone {
+            id: "current".into(),
+            name: "example.test".into(),
+            status: "active".into(),
+            account: None,
+        };
+        let info = || PageInfo {
+            page: 1,
+            total_pages: 2,
+            total_count: 21,
+        };
+        let mut state = State::default();
+        assert!(!state.can_page(None));
+        state.zones = Some(Listing {
+            items: vec![zone.clone()],
+            info: info(),
+        });
+        assert!(state.can_page(None));
+        assert!(!state.can_page(Some(&zone)));
+        state.busy = Some("조회 중");
+        assert!(!state.can_page(None));
+        state.busy = None;
+        state.tunnels.zone = Some(zone.clone());
+        assert!(!state.can_page(None));
+        state.tunnels.zone = None;
+        state.zone = Some(zone.clone());
+        assert!(!state.can_page(None));
+        assert!(!state.can_page(Some(&zone)));
+        state.records = Some(Listing {
+            items: Vec::new(),
+            info: info(),
+        });
+        assert!(state.can_page(Some(&zone)));
+        let other = Zone {
+            id: "other".into(),
+            ..zone.clone()
+        };
+        assert!(!state.can_page(Some(&other)));
+        let renamed = Zone {
+            name: "renamed.test".into(),
+            ..zone.clone()
+        };
+        assert!(!state.can_page(Some(&renamed)));
+        state.busy = Some("조회 중");
+        assert!(!state.can_page(Some(&zone)));
     }
 }
