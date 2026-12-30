@@ -954,6 +954,7 @@ impl Dashboard {
 
     pub(super) fn dialog(&self, d: &Dialog, cx: &Context<Self>) -> Div {
         let deploying = matches!(d.action, Action::Deployment(Request::Configure { .. }));
+        let cloud_connect = matches!(d.action, Action::CloudConnect);
         let inline =
             deploying || matches!(d.action, Action::ConfigureBot(_) | Action::CloudEdit(..));
         let dismiss = |id| {
@@ -987,13 +988,14 @@ impl Dashboard {
                     .when_some(comparison, |v, (before, after)| {
                         v.child(dns_review::comparison(before, after))
                     })
-                    .when(matches!(d.action, Action::CloudConnect), |v| {
+                    .when(cloud_connect, |v| {
                         v.child(
-                            button("cf-token", "Cloudflare에서 API 토큰 만들기 ↗", true).on_click(
-                                |_, _, cx| {
+                            button("cf-token", "Cloudflare에서 API 토큰 만들기 ↗", true)
+                                .role(gpui::Role::Button)
+                                .aria_label("Cloudflare에서 API 토큰 만들기")
+                                .on_click(|_, _, cx| {
                                     cx.open_url("https://dash.cloudflare.com/profile/api-tokens")
-                                },
-                            ),
+                                }),
                         )
                     })
                     .when(matches!(d.action, Action::PickBot), |r| {
@@ -1043,18 +1045,28 @@ impl Dashboard {
                                             .when(inline, |s| s.flex_1())
                                             .children(choices.iter().enumerate().map(
                                                 move |(j, c)| {
-                                                    button(
-                                                        ("choice", i * 16 + j),
-                                                        c,
-                                                        j == *selected,
-                                                    )
-                                                    .when(inline, |s| s.px(px(7.)))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if let Some(form) = &mut this.form {
-                                                            form.choices[i].2 = j;
-                                                            cx.notify();
-                                                        }
-                                                    }))
+                                                    let active = j == *selected;
+                                                    button(("choice", i * 16 + j), c, active)
+                                                        .when(cloud_connect, |s| {
+                                                            // macOS는 일반 버튼의 AXSelected를 전달하지 않는다.
+                                                            let state = if active {
+                                                                " · 선택됨"
+                                                            } else {
+                                                                ""
+                                                            };
+                                                            s.role(gpui::Role::Button)
+                                                                .aria_label(format!("{c}{state}"))
+                                                                .aria_selected(active)
+                                                        })
+                                                        .when(inline, |s| s.px(px(7.)))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if let Some(form) = &mut this.form {
+                                                                    form.choices[i].2 = j;
+                                                                    cx.notify();
+                                                                }
+                                                            },
+                                                        ))
                                                 },
                                             )),
                                     )
@@ -1104,6 +1116,9 @@ impl Dashboard {
                                     },
                                     false,
                                 )
+                                .when(cloud_connect, |s| {
+                                    s.role(gpui::Role::Button).aria_label("취소")
+                                })
                                 .on_click(cx.listener(|this, _, w, cx| this.cancel_dialog(w, cx))),
                             )
                             .when(
@@ -1136,6 +1151,9 @@ impl Dashboard {
                                             },
                                             true,
                                         )
+                                        .when(cloud_connect, |s| {
+                                            s.role(gpui::Role::Button).aria_label("연결")
+                                        })
                                         .on_click(
                                             cx.listener(|this, event: &ClickEvent, w, cx| {
                                                 if this.form.as_ref().is_some_and(|form| {
