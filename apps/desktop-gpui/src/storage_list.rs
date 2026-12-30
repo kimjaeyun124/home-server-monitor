@@ -780,7 +780,12 @@ impl Dashboard {
                 } else {
                     "대기열 중복"
                 };
-                let source = file.source_folder();
+                let folder = if conflict {
+                    file.source_folder_label(files.iter())
+                } else {
+                    file.source_folder().map(str::to_owned)
+                };
+                let source = folder.as_deref();
                 let tip = source.map_or_else(
                     || file.name.clone(),
                     |name| format!("{name} / {}", file.name),
