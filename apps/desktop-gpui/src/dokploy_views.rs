@@ -1,5 +1,9 @@
 use super::*;
-use crate::{proxmox_targets::Guest, ssh::dokploy::Deployment};
+use crate::{
+    proxmox_targets::Guest,
+    ssh::dokploy::{Deployment, Environment, Service},
+};
+use std::collections::HashMap;
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 fn control(id: impl Into<gpui::ElementId>, title: &'static str, active: bool) -> Stateful<Div> {
@@ -36,6 +40,35 @@ fn status_info(value: &str, history: bool) -> (HistoryStatus, &'static str, u32)
         "idle" => (Other, "대기", MUTED),
         _ => (Other, "확인 필요", MUTED),
     }
+}
+
+fn catalog_services<'a>(
+    data: &Data,
+    terms: &[&str],
+    project: &str,
+    env: &'a Environment,
+    counts: &mut HashMap<HistoryStatus, usize>,
+) -> Option<Vec<&'a Service>> {
+    let env_match = matches_path(terms, &[project, &env.name]);
+    if env.services.is_empty() {
+        return (env_match && !data.filtering_services()).then(Vec::new);
+    }
+    let services: Vec<_> = env
+        .services
+        .iter()
+        .filter(|s| {
+            data.filter.is_none_or(|kind| s.kind == kind)
+                && (env_match || matches_path(terms, &[project, &env.name, &s.name]))
+        })
+        .filter(|s| {
+            // 다른 상태로 전환할 때 보일 건수도 검색어와 종류를 기준으로 집계한다.
+            let status = status_info(&s.status, false).0;
+            *counts.entry(status).or_default() += 1;
+            data.service_status
+                .is_none_or(|selected| selected == status)
+        })
+        .collect();
+    (!services.is_empty()).then_some(services)
 }
 
 fn history_rows(
@@ -153,31 +186,22 @@ impl Dashboard {
         let data = &self.dokploy.data;
         let query = self.dokploy.search.read(cx).text.to_lowercase();
         let terms: Vec<_> = query.split_whitespace().collect();
+        let mut counts = HashMap::new();
+        let mut has_services = false;
         let mut count = 0usize;
         let mut results = col().gap(px(12.)).flex_shrink_0();
         let mut shown = 0;
         for p in &data.projects {
-            let project_match = matches_path(&terms, &[&p.name]);
             let mut project = card()
                 .p(px(16.))
                 .gap(px(8.))
                 .child(bold(p.name.clone(), 15.).truncate());
             let mut matched = false;
             for e in &p.environments {
-                let env_match = project_match || matches_path(&terms, &[&p.name, &e.name]);
-                let services: Vec<_> = e
-                    .services
-                    .iter()
-                    .filter(|s| {
-                        data.filter.is_none_or(|f| s.kind == f)
-                            && (env_match || matches_path(&terms, &[&p.name, &e.name, &s.name]))
-                    })
-                    .collect();
-                if services.is_empty()
-                    && (!e.services.is_empty() || !env_match || data.filter.is_some())
-                {
+                has_services |= !e.services.is_empty();
+                let Some(services) = catalog_services(data, &terms, &p.name, e, &mut counts) else {
                     continue;
-                }
+                };
                 matched = true;
                 project = project.child(
                     row()
@@ -224,7 +248,10 @@ impl Dashboard {
                     project = project.child(r);
                 }
             }
-            if p.environments.is_empty() && project_match && data.filter.is_none() {
+            if p.environments.is_empty()
+                && !data.filtering_services()
+                && matches_path(&terms, &[&p.name])
+            {
                 matched = true;
                 project = project.child(label("조회 가능한 환경이 없습니다.", 12., MUTED));
             }
@@ -240,6 +267,7 @@ impl Dashboard {
         ];
         let title = row()
             .gap(px(8.))
+            .flex_wrap()
             .child(bold("프로젝트", 16.))
             .child(label(
                 format!("{shown}개   ·   서비스 {count}개"),
@@ -266,7 +294,7 @@ impl Dashboard {
                     .w(px(255.))
                     .child(self.dokploy.search.clone()),
             );
-        let filtering = data.filter.is_some() || !terms.is_empty();
+        let filtering = data.filtering_services() || !terms.is_empty();
         let hint = row()
             .min_h(px(30.))
             .gap(px(8.))
@@ -282,6 +310,7 @@ impl Dashboard {
                         .ml_auto()
                         .on_click(cx.listener(|this, _, w, cx| {
                             this.dokploy.data.filter = None;
+                            this.dokploy.data.service_status = None;
                             let search = &this.dokploy.search;
                             search.update(cx, |f, cx| f.set(String::new(), cx));
                             w.focus(&search.read(cx).focus.clone(), cx);
@@ -297,6 +326,9 @@ impl Dashboard {
                     .gap(px(10.))
                     .child(title)
                     .child(filters)
+                    .when(has_services || data.service_status.is_some(), |v| {
+                        v.child(self.dokploy_service_filters(&counts, cx))
+                    })
                     .when(filtering || !data.projects.is_empty(), |v| v.child(hint)),
             )
             .child(results)
@@ -304,6 +336,10 @@ impl Dashboard {
                 v.child(card().p(px(16.)).child(label(
                     if data.projects.is_empty() {
                         "이 키로 조회할 수 있는 프로젝트가 없습니다."
+                    } else if data.service_status.is_some() && !counts.is_empty() {
+                        "선택한 상태의 서비스가 없습니다."
+                    } else if data.filtering_services() {
+                        "조건에 맞는 서비스가 없습니다."
                     } else {
                         "조건에 맞는 프로젝트가 없습니다."
                     },
@@ -311,6 +347,48 @@ impl Dashboard {
                     MUTED,
                 )))
             })
+    }
+
+    fn dokploy_service_filters(
+        &self,
+        counts: &HashMap<HistoryStatus, usize>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let mut filters = row()
+            .flex_wrap()
+            .gap(px(5.))
+            .child(label("서비스 상태", 12., MUTED).flex_shrink_0());
+        for (i, (filter, title)) in [
+            (None, "전체"),
+            (Some(HistoryStatus::Failed), "실패"),
+            (Some(HistoryStatus::InProgress), "진행 중"),
+            (Some(HistoryStatus::Success), "배포 완료"),
+            (Some(HistoryStatus::Canceled), "취소"),
+            (Some(HistoryStatus::Other), "기타"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let active = self.dokploy.data.service_status == filter;
+            let count = match filter {
+                Some(status) => counts.get(&status).copied().unwrap_or_default(),
+                None => counts.values().sum(),
+            };
+            filters = filters.child(
+                button(("dk-service-status", i), title, active)
+                    .flex_shrink_0()
+                    .child(label(
+                        count.to_string(),
+                        12.,
+                        if active { CPU } else { MUTED },
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dokploy.data.service_status = filter;
+                        cx.notify();
+                    })),
+            );
+        }
+        filters
     }
 
     fn dokploy_service(&self, g: &Guest, target: &Target, cx: &Context<Self>) -> Div {

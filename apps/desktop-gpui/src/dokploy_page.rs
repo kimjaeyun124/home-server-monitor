@@ -20,6 +20,7 @@ pub(super) struct Panel {
 struct Data {
     projects: Vec<Project>,
     filter: Option<Kind>,
+    service_status: Option<HistoryStatus>,
     selected: Option<Target>,
     details: Option<Details>,
     history_filter: Option<HistoryStatus>,
@@ -31,7 +32,7 @@ struct Data {
     error: Option<&'static str>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum HistoryStatus {
     Success,
     Failed,
@@ -96,6 +97,10 @@ impl Panel {
 }
 
 impl Data {
+    fn filtering_services(&self) -> bool {
+        self.filter.is_some() || self.service_status.is_some()
+    }
+
     fn can_review(&self, op: Operation) -> bool {
         self.busy.is_none()
             && self.watch.is_none()
