@@ -1484,6 +1484,14 @@ fn usage(c: &crate::monitor::Container, sample: Sample) -> (String, String) {
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = self.dashboard_body(window, cx);
+        let body = if let Some(status) = self.child_folder_status(cx) {
+            col()
+                .size_full()
+                .child(div().flex_1().min_h_0().child(body))
+                .child(status)
+        } else {
+            body
+        };
         let width = window.viewport_size().width;
         let dock = width >= px(1440.);
         row()
