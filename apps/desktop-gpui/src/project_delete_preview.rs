@@ -5,20 +5,127 @@ use crate::deploy_client::{DeletePreview, ResourceNames};
 
 const PER_PAGE: usize = 12;
 
+#[derive(Default)]
+struct Matches {
+    page: usize,
+    rows: Vec<usize>,
+}
+
+impl Matches {
+    fn find(&mut self, group: Option<&ResourceNames>, query: &str) {
+        self.rows.clear();
+        let Some(group) = group.filter(|g| g.names.len() == g.total) else {
+            return;
+        };
+        if query.is_empty() || query.len() > 255 {
+            return;
+        }
+        for (index, name) in group.names.iter().enumerate() {
+            if name.to_ascii_lowercase().contains(query) {
+                self.rows.push(index);
+            }
+        }
+        if let Some(first) = self.rows.first() {
+            self.page = first / PER_PAGE;
+        }
+    }
+
+    fn next_page(&self) -> Option<usize> {
+        self.rows
+            .iter()
+            .map(|i| i / PER_PAGE)
+            .find(|page| *page > self.page)
+            .or_else(|| self.rows.first().map(|i| i / PER_PAGE))
+            .filter(|page| *page != self.page)
+    }
+}
+
 // 쪽 번호는 이번 조회에만 속한다. 선택 옵션은 기존 삭제 요청에 그대로 둔다.
 pub(super) struct Inventory {
     pub(super) preview: DeletePreview,
-    volume_page: usize,
-    image_page: usize,
+    search: Entity<Input>,
+    scroll: gpui::ScrollHandle,
+    query: String,
+    volumes: Matches,
+    images: Matches,
 }
 
 impl Inventory {
-    pub(super) fn new(preview: DeletePreview) -> Self {
+    pub(super) fn new(
+        preview: DeletePreview,
+        scroll: &gpui::ScrollHandle,
+        cx: &mut Context<Dashboard>,
+    ) -> Self {
+        let search = Input::new(cx, "볼륨·이미지 이름 찾기  ⌘F", "", false);
+        cx.observe(&search, |this, field, cx| {
+            let Some(view) = this
+                .projects
+                .delete_preview
+                .as_mut()
+                .filter(|v| v.search == field)
+            else {
+                return;
+            };
+            let input = field.read(cx);
+            if input.composing() {
+                return;
+            }
+            let query = input.text.trim().to_ascii_lowercase();
+            if query != view.query {
+                view.volumes.find(view.preview.volumes.as_ref(), &query);
+                view.images.find(view.preview.images.as_ref(), &query);
+                view.query = query;
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             preview,
-            volume_page: 0,
-            image_page: 0,
+            search,
+            scroll: scroll.clone(),
+            query: String::new(),
+            volumes: Matches::default(),
+            images: Matches::default(),
         }
+    }
+
+    fn searchable(&self) -> bool {
+        [&self.preview.volumes, &self.preview.images]
+            .into_iter()
+            .flatten()
+            .any(|group| group.total > 0 && group.total == group.names.len())
+    }
+
+    pub(super) fn search_key(
+        &self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Dashboard>,
+    ) -> bool {
+        if !self.searchable() || e.keystroke.modifiers.shift {
+            return false;
+        }
+        let field = self.search.read(cx);
+        match (e.keystroke.modifiers.platform, e.keystroke.key.as_str()) {
+            (true, "f") => {
+                w.focus(&field.focus.clone(), cx);
+                // 이미 입력 칸에 포커스가 있어도 목록 끝에서 다시 찾을 수 있어야 한다.
+                self.scroll.set_offset(Default::default());
+                cx.notify();
+            }
+            (false, "escape") if field.focus.is_focused(w) => {
+                if field.composing() || e.is_held {
+                    return true;
+                }
+                if field.text.is_empty() {
+                    return false;
+                }
+                self.search.update(cx, |s, cx| s.set(String::new(), cx));
+            }
+            (false, "enter") if field.focus.is_focused(w) => {}
+            _ => return false,
+        }
+        true
     }
 }
 
@@ -50,6 +157,7 @@ fn page_controls(
     title: &str,
     page: usize,
     last: usize,
+    next_match: Option<usize>,
     cx: &Context<Dashboard>,
 ) -> Div {
     let key = match resource {
@@ -71,8 +179,8 @@ fn page_controls(
                 && let Some(view) = &mut this.projects.delete_preview
             {
                 match resource {
-                    DeleteResource::Volumes => view.volume_page = to,
-                    DeleteResource::Images => view.image_page = to,
+                    DeleteResource::Volumes => view.volumes.page = to,
+                    DeleteResource::Images => view.images.page = to,
                 }
                 cx.notify();
             }
@@ -85,12 +193,14 @@ fn page_controls(
         .child(turn("prev", "이전", page.saturating_sub(1)))
         .child(turn("next", "다음", (page + 1).min(last)))
         .when(last > 1, |r| r.child(turn("last", "끝", last)))
+        .when_some(next_match, |r, to| r.child(turn("match", "다음 일치", to)))
 }
 
 fn candidates(
     resource: DeleteResource,
     group: Option<&ResourceNames>,
-    page: usize,
+    matches: &Matches,
+    searching: bool,
     cx: &Context<Dashboard>,
 ) -> Div {
     let title = match resource {
@@ -106,7 +216,14 @@ fn candidates(
         ));
     };
     let mut list = section.child(bold(format!("{title}  ·  {}개", group.total), 12.));
-    let range = page_range(page, group.total);
+    if searching {
+        list = list.child(label(
+            format!("이름 일치 {}개", matches.rows.len()),
+            12.,
+            CPU,
+        ));
+    }
+    let range = page_range(matches.page, group.total);
     let pages = group.total.div_ceil(PER_PAGE);
     if pages > 1 {
         let page = range.start / PER_PAGE;
@@ -121,12 +238,25 @@ fn candidates(
                 12.,
                 MUTED,
             ))
-            .child(page_controls(resource, title, page, pages - 1, cx));
+            .child(page_controls(
+                resource,
+                title,
+                page,
+                pages - 1,
+                matches.next_page(),
+                cx,
+            ));
     }
     for index in range {
         let full = SharedString::from(group.names[index].clone());
+        let found = matches.rows.binary_search(&index).is_ok();
         list = list.child(
             label(full.clone(), 12., INK)
+                .when(found, |row| {
+                    row.bg(rgb(BLUE_BG))
+                        .text_color(rgb(CPU))
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
                 .min_w_0()
                 .truncate()
                 .id((title, index))
@@ -145,9 +275,12 @@ fn summary(view: &Inventory, cx: &Context<Dashboard>) -> Div {
                     preview.containers, preview.networks, preview.tags),
             13., INK,
         ))
+        .when(view.searchable(), |v| v.child(row().flex_wrap().gap(px(8.))
+            .child(div().flex_1().min_w(px(175.)).child(view.search.clone()))
+            .child(label("이름 찾기는 삭제 범위를 바꾸지 않습니다.", 12., MUTED))))
         .child(row().items_start().flex_wrap().gap(px(12.))
-            .child(candidates(DeleteResource::Volumes, preview.volumes.as_ref(), view.volume_page, cx))
-            .child(candidates(DeleteResource::Images, preview.images.as_ref(), view.image_page, cx)))
+            .child(candidates(DeleteResource::Volumes, preview.volumes.as_ref(), &view.volumes, !view.query.is_empty(), cx))
+            .child(candidates(DeleteResource::Images, preview.images.as_ref(), &view.images, !view.query.is_empty(), cx)))
         .child(label(
             "조회한 시점의 목록입니다. 삭제할 때 다시 확인하며 다른 컨테이너나 태그가 참조하는 원본 이미지는 유지합니다.",
             12., MUTED,
@@ -214,6 +347,59 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_preserves_the_full_list_and_cycles_through_distinct_matching_pages() {
+        let group = ResourceNames {
+            total: 49,
+            names: (0..49)
+                .map(|i| {
+                    if [12, 14, 48].contains(&i) {
+                        format!("web:Build{i}")
+                    } else {
+                        format!("web:{i}")
+                    }
+                })
+                .collect(),
+        };
+        let mut matches = Matches::default();
+        matches.find(Some(&group), "build");
+        assert_eq!(matches.rows, [12, 14, 48]);
+        assert_eq!(matches.page, 1);
+        assert_eq!(matches.next_page(), Some(4));
+        matches.page = 4;
+        assert_eq!(matches.next_page(), Some(1));
+        matches.find(Some(&group), "build48");
+        assert_eq!(matches.next_page(), None);
+        matches.page = 0;
+        assert_eq!(matches.next_page(), Some(4));
+        matches.find(Some(&group), "");
+        assert!(matches.rows.is_empty());
+        assert_eq!(matches.next_page(), None);
+        assert_eq!(group.total, 49);
+        assert_eq!(group.names[13], "web:13");
+    }
+
+    #[test]
+    fn search_never_reuses_positions_from_a_previous_or_incomplete_inventory() {
+        let mut group = ResourceNames {
+            total: 4096,
+            names: (0..4096).map(|i| format!("hsp-web_{i:04}")).collect(),
+        };
+        let mut matches = Matches::default();
+        matches.find(Some(&group), "_4095");
+        assert_eq!(matches.page, 341);
+        assert_eq!(matches.rows, [4095]);
+        matches.find(Some(&group), "없는 이름");
+        assert!(matches.rows.is_empty());
+        matches.find(Some(&group), "hsp-web");
+        assert_eq!(matches.rows.len(), 4096);
+        matches.find(None, "hsp-web");
+        assert!(matches.rows.is_empty());
+        group.names.pop();
+        matches.find(Some(&group), "hsp-web");
+        assert!(matches.rows.is_empty());
+    }
 
     fn pending(volumes: bool, images: bool) -> Request {
         Request::Delete {

@@ -174,7 +174,7 @@ impl State {
         self.delete_preview = result
             .delete_preview
             .filter(|_| matches!(self.pending, Some(Request::Delete { .. })))
-            .map(project_delete_preview::Inventory::new);
+            .map(|preview| project_delete_preview::Inventory::new(preview, &self.scroll, cx));
         if self.unconfirmed && !self.error.is_empty() {
             return;
         }

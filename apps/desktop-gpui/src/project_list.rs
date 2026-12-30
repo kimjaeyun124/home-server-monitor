@@ -486,6 +486,11 @@ impl Dashboard {
             return matches!(key.key.as_str(), "escape" | "enter" | "tab" | "g" | "f");
         }
         if p.pending.is_some() {
+            if let Some(view) = &p.delete_preview
+                && view.search_key(e, w, cx)
+            {
+                return true;
+            }
             if key.key == "escape" && !m.platform && !m.shift {
                 if !e.is_held {
                     self.back_from_project_review(w, cx);
