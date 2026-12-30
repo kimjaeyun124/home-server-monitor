@@ -16,12 +16,34 @@ pub(super) struct Search {
     reveal: std::cell::Cell<bool>,
 }
 
+pub(super) struct SelectedRow {
+    pub(super) index: usize,
+    ordinal: usize,
+    title: String,
+}
+
 // 같은 행에 새 레코드가 들어오더라도 방금 보던 항목이 아니면 열지 않는다.
 fn position(rows: &[(usize, &str)], selected: Option<&str>) -> Option<usize> {
     let id = selected.filter(|s| !s.trim().is_empty())?;
     let mut found = rows.iter().enumerate().filter(|(_, row)| row.1 == id);
     let (index, _) = found.next()?;
     found.next().is_none().then_some(index)
+}
+
+fn selected_result(state: &State, rows: &[(usize, &str)], id: &str) -> Option<SelectedRow> {
+    let i = position(rows, Some(id))?;
+    let index = rows[i].0;
+    let title = if state.zone.is_some() {
+        let fields = &state.records.as_ref()?.items.get(index)?.fields;
+        format!("{}  {}", fields.kind, fields.name)
+    } else {
+        state.zones.as_ref()?.items.get(index)?.name.clone()
+    };
+    Some(SelectedRow {
+        index,
+        ordinal: i + 1,
+        title,
+    })
 }
 
 fn step(rows: &[(usize, &str)], selected: Option<&str>, up: bool) -> Option<String> {
@@ -129,10 +151,13 @@ impl Search {
         }
     }
 
-    pub(super) fn selected_row(&self, state: &State, cx: &Context<Dashboard>) -> Option<usize> {
+    pub(super) fn selected_row(
+        &self,
+        state: &State,
+        cx: &Context<Dashboard>,
+    ) -> Option<SelectedRow> {
         let id = self.selected.as_deref()?;
-        let rows = self.rows(state, cx);
-        position(&rows, Some(id)).map(|i| rows[i].0)
+        selected_result(state, &self.rows(state, cx), id)
     }
 
     pub(super) fn record(&self, zone: &Zone, r: &Record, cx: &Context<Dashboard>) -> bool {
@@ -361,6 +386,7 @@ impl Dashboard {
         s: &Search,
         total: usize,
         shown: usize,
+        selection: Option<&SelectedRow>,
         cx: &Context<Self>,
     ) -> Div {
         let search = row()
@@ -372,7 +398,45 @@ impl Dashboard {
                 button("cf-reset", "초기화", false)
                     .on_click(cx.listener(|this, _, w, cx| this.reset_dns_search(false, w, cx))),
             );
-        let mut panel = col().gap(px(8.)).child(search).when(shown > 0, |v| {
+        let mut panel = col().gap(px(8.)).child(search);
+        if let Some(selected) = selection {
+            let mut summary = row()
+                .h(px(30.))
+                .gap(px(8.))
+                .child(
+                    label(format!("선택  {} / {shown}", selected.ordinal), 12., CPU)
+                        .flex_shrink_0(),
+                )
+                .child(
+                    bold(selected.title.clone(), 13.)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                );
+            if self.cloud.busy.is_none() && !s.input.read(cx).composing() {
+                let id = s.selected.clone();
+                let input = s.input.clone();
+                let locate = button("cf-locate", "선택 위치", true).flex_shrink_0();
+                summary = summary.child(locate.on_click(cx.listener(move |this, _, w, cx| {
+                    let Some(search) = &this.cloud.search else {
+                        return;
+                    };
+                    if this.cloud.busy.is_some()
+                        || search.input != input
+                        || search.selected != id
+                        || input.read(cx).composing()
+                        || search.selected_row(&this.cloud, cx).is_none()
+                    {
+                        return;
+                    }
+                    search.reveal.set(true);
+                    w.focus(&input.read(cx).focus.clone(), cx);
+                    cx.notify();
+                })));
+            }
+            panel = panel.child(summary);
+        }
+        panel = panel.when(shown > 0, |v| {
             v.child(label(
                 if self.cloud.zone.is_some() {
                     "↑ ↓ 선택   ·   Enter 상세 보기"
@@ -523,6 +587,69 @@ mod tests {
             "content":"private-content"
         }))
         .unwrap()
+    }
+
+    fn listing<T>(items: Vec<T>) -> Listing<T> {
+        Listing {
+            info: PageInfo {
+                page: 1,
+                total_pages: 1,
+                total_count: items.len() as u32,
+            },
+            items,
+        }
+    }
+
+    #[test]
+    fn selected_domain_uses_the_visible_ordinal_after_reordering() {
+        let other = |id: &str| Zone {
+            id: id.into(),
+            name: format!("{id}.test"),
+            ..zone()
+        };
+        let mut state = State {
+            zones: Some(listing(vec![other("hidden"), other("next"), zone()])),
+            ..Default::default()
+        };
+        let selected = selected_result(&state, &[(1, "next"), (2, "zone")], "zone").unwrap();
+        assert_eq!((selected.index, selected.ordinal), (2, 2));
+        assert_eq!(selected.title, "lab.test");
+
+        state.zones.as_mut().unwrap().items.swap(1, 2);
+        let moved = selected_result(&state, &[(1, "zone"), (2, "next")], "zone").unwrap();
+        assert_eq!((moved.index, moved.ordinal), (1, 1));
+        assert_eq!(moved.title, "lab.test");
+    }
+
+    #[test]
+    fn selected_record_shows_only_the_type_and_name_for_the_matching_id() {
+        let mut address = record("A", "api.lab.test", Some(false));
+        address.id = "address".into();
+        let state = State {
+            zone: Some(zone()),
+            records: Some(listing(vec![address, record("TXT", "api.lab.test", None)])),
+            ..Default::default()
+        };
+        let selected = selected_result(&state, &[(1, "private-id")], "private-id").unwrap();
+        assert_eq!((selected.index, selected.ordinal), (1, 1));
+        assert_eq!(selected.title, "TXT  api.lab.test");
+    }
+
+    #[test]
+    fn hidden_replaced_or_ambiguous_ids_have_no_selection_summary() {
+        let state = State {
+            zone: Some(zone()),
+            records: Some(listing(vec![
+                record("TXT", "api.lab.test", None),
+                record("TXT", "mail.lab.test", None),
+            ])),
+            ..Default::default()
+        };
+        let duplicates = [(0, "private-id"), (1, "private-id")];
+        assert!(selected_result(&state, &duplicates, "private-id").is_none());
+        assert!(selected_result(&state, &[], "private-id").is_none());
+        assert!(selected_result(&state, &[(0, "private-id")], "previous-id").is_none());
+        assert!(selected_result(&state, &[(0, "")], "").is_none());
     }
 
     #[test]
