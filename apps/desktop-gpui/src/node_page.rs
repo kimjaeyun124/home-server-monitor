@@ -767,6 +767,48 @@ mod tests {
     }
 
     #[test]
+    fn traffic_ranks_local_running_guests_by_direction_before_rounding() {
+        let mut items = fixtures();
+        let mut ranking = Ranking {
+            metric: Metric::Receive,
+            ..Ranking::default()
+        };
+        let first = ranking.display(&items, "lab");
+        assert!(first.rows.is_empty());
+        assert!(first.empty_message.unwrap().contains("연속 측정"));
+        assert_eq!(first.toggle, Some("모두 펼치기"));
+
+        for item in &mut items {
+            (item.receive_rate, item.send_rate) = match item.guest.vmid {
+                13 => (Some(10.), Some(1.2)),
+                12 => (Some(10.), Some(1.1)),
+                8 => (None, Some(2.)),
+                14 => (Some(0.), Some(0.)),
+                _ => (Some(100.), Some(100.)),
+            };
+        }
+        let receive = ranking.display(&items, "lab");
+        assert_eq!(receive.caption, "전체 4대  ·  측정 3대");
+        assert_eq!(displayed_ids(&receive), [12, 13, 14]);
+        ranking.expanded = true;
+        assert_eq!(
+            displayed_ids(&ranking.display(&items, "lab")),
+            [12, 13, 14, 8]
+        );
+
+        ranking.metric = Metric::Send;
+        ranking.expanded = false;
+        let send = ranking.display(&items, "lab");
+        assert_eq!(send.caption, "전체 4대  ·  측정 4대 중 상위 3대");
+        assert_eq!(displayed_ids(&send), [8, 13, 12]);
+        ranking.expanded = true;
+        assert_eq!(
+            displayed_ids(&ranking.display(&items, "lab")),
+            [8, 13, 12, 14]
+        );
+    }
+
+    #[test]
     fn three_guests_keep_zero_and_expand_missing_values_for_the_selected_metric() {
         let mut items = fixtures();
         items.remove(4);

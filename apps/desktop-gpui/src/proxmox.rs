@@ -486,6 +486,132 @@ mod tests {
         )
     }
 
+    fn traffic_item(uptime: u64, bytes: u64) -> Item {
+        serde_json::from_value(json!({
+            "node":"lab", "vmid":12, "type":"qemu", "name":"api", "status":"running",
+            "uptime":uptime, "netin":bytes, "netout":bytes
+        }))
+        .unwrap()
+    }
+
+    fn observe(p: &mut State, at: Instant, item: Item) -> (Option<f64>, Option<f64>) {
+        p.accept_timed(Ok((vec![item], at)));
+        (p.items[0].receive_rate, p.items[0].send_rate)
+    }
+
+    #[test]
+    fn traffic_uses_elapsed_seconds_and_recovers_each_counter_independently() {
+        let mut p = connected();
+        let start = Instant::now();
+        for (ms, rx, tx, expected) in [
+            (0, Some(u64::MAX - 5), Some(100), (None, None)),
+            (2500, Some(u64::MAX), Some(100), (Some(2.), Some(0.))),
+            (3500, Some(5), Some(110), (None, Some(10.))),
+            (4500, Some(8), Some(10), (Some(3.), None)),
+            (5500, None, Some(11), (None, Some(1.))),
+            (6500, Some(12), Some(13), (None, Some(2.))),
+            (7500, Some(13), None, (Some(1.), None)),
+            (8500, Some(13), Some(15), (Some(0.), None)),
+        ] {
+            let mut item = traffic_item(10 + ms / 1000, 0);
+            item.netin = rx;
+            item.netout = tx;
+            assert_eq!(
+                observe(&mut p, start + Duration::from_millis(ms), item),
+                expected,
+                "{ms} ms"
+            );
+        }
+    }
+
+    #[test]
+    fn traffic_rebases_after_an_invalid_interval() {
+        let start = Instant::now();
+        for (ms, expected) in [
+            (0, None),
+            (49, None),
+            (50, Some(400.)),
+            (20_000, Some(1.)),
+            (20_001, None),
+        ] {
+            let mut p = connected();
+            observe(&mut p, start, traffic_item(100, 10));
+            let at = start + Duration::from_millis(ms);
+            assert_eq!(
+                observe(&mut p, at, traffic_item(101, 30)),
+                (expected, expected),
+                "{ms} ms"
+            );
+            assert_eq!(
+                observe(&mut p, at + Duration::from_secs(1), traffic_item(102, 32)),
+                (Some(2.), Some(2.))
+            );
+        }
+    }
+
+    #[test]
+    fn traffic_requires_the_same_running_guest_and_advancing_uptime() {
+        let previous = [traffic_item(100, 10)];
+        let changes: &[fn(&mut Item)] = &[
+            |i| i.guest.node = "other".into(),
+            |i| i.guest.name = "replacement".into(),
+            |i| i.guest.kind = "lxc".into(),
+            |i| i.guest.vmid += 1,
+            |i| i.guest.status = "stopped".into(),
+            |i| i.uptime = None,
+            |i| i.uptime = Some(100),
+            |i| i.uptime = Some(1),
+        ];
+        for change in changes {
+            let mut item = traffic_item(105, 20);
+            change(&mut item);
+            assert!(guest_rates(&previous, &item, 5.).is_none());
+        }
+        for uptime in [None, Some(0)] {
+            let mut old = traffic_item(100, 10);
+            old.uptime = uptime;
+            assert!(guest_rates(&[old], &traffic_item(105, 20), 5.).is_none());
+        }
+        let mut stopped = traffic_item(100, 10);
+        stopped.guest.status = "stopped".into();
+        let mut later = stopped.clone();
+        later.uptime = Some(105);
+        assert!(guest_rates(&[stopped], &later, 5.).is_none());
+    }
+
+    #[test]
+    fn traffic_survives_ssh_failure_but_resets_on_pause_api_failure_or_replacement() {
+        let start = Instant::now();
+        let poll = |p: &mut State, n| {
+            observe(
+                p,
+                start + Duration::from_secs(n),
+                traffic_item(100 + n, 10 * n),
+            )
+        };
+        let resets: &[fn(&mut State)] = &[
+            State::stop_node,
+            |p| p.accept_timed(Err("목록 조회 실패")),
+            |p| *p = connected(),
+        ];
+        for reset in resets {
+            let mut p = connected();
+            poll(&mut p, 0);
+            let pending = p.begin_node().unwrap();
+            assert!(p.finish_node(&pending, Err("SSH 실패")));
+            assert_eq!(poll(&mut p, 1), (Some(10.), Some(10.)));
+            reset(&mut p);
+            assert!(pending.upgrade().is_none());
+            assert!(
+                p.items
+                    .iter()
+                    .all(|i| i.receive_rate.is_none() && i.send_rate.is_none())
+            );
+            assert_eq!(poll(&mut p, 2), (None, None));
+            assert_eq!(poll(&mut p, 3), (Some(10.), Some(10.)));
+        }
+    }
+
     #[test]
     fn inventory_notice_tracks_failures_after_and_before_the_first_success() {
         let mut p = State {
