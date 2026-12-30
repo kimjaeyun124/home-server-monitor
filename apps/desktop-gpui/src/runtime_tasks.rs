@@ -715,6 +715,71 @@ mod tests {
     }
 
     #[test]
+    fn image_filter_uses_the_entire_digest_across_tags_and_composes_with_other_filters() {
+        let digest = "abcdef01".repeat(8);
+        let mut other = digest.clone();
+        other.replace_range(63.., "2");
+        let mut tasks = [
+            "Failed", "Running", "Rejected", "Failed", "Failed", "Failed",
+        ]
+        .map(task);
+        for item in &mut tasks {
+            item.image = format!("web:latest@sha256:{digest}");
+        }
+        tasks[2].image = format!("mirror:5000/api:v2@sha256:{}", digest.to_uppercase());
+        tasks[3].image = format!("web:latest@sha256:{other}");
+        tasks[4].image = "web:latest".into();
+        tasks[5].node = "worker".into();
+        let indices = |h: &History| h.rows(&tasks).map(|(i, _)| i).collect::<Vec<_>>();
+        let mut h = History::default();
+        h.select_node(Some("lab".into()));
+        h.select(Kind::Failed, 0);
+        h.expanded = Some(2);
+        h.select_image(Some(digest));
+        assert!(h.expanded.is_none());
+        assert_eq!(indices(&h), [0, 2]);
+        assert_eq!(h.matching(&tasks, Kind::All).count(), 3);
+        assert_eq!(h.matching(&tasks, Kind::Running).count(), 1);
+        h.select_node(Some("worker".into()));
+        assert_eq!(indices(&h), [5]);
+        h.select(Kind::Running, 0);
+        assert!(!h.has_rows(&tasks) && !h.step(&tasks, false));
+        h.select(Kind::Failed, 0);
+        h.select_node(Some("lab".into()));
+        h.select_image(None);
+        assert_eq!(indices(&h), [0, 2, 3, 4]);
+    }
+
+    #[test]
+    fn image_changes_reset_pages_and_keys_keep_original_task_indices() {
+        let digest = "d".repeat(64);
+        let tasks = (0..2 * (ROWS + 1))
+            .map(|i| {
+                let mut t = task("Running");
+                if i % 2 == 1 {
+                    t.image = format!("web@sha256:{digest}");
+                }
+                t
+            })
+            .collect::<Vec<_>>();
+        let mut h = History::default();
+        h.select(Kind::All, 1);
+        assert!(h.step(&tasks, false));
+        h.select_image(Some(digest));
+        assert_eq!(h.page, 0);
+        assert!(h.expanded.is_none() && !h.reveal.get());
+        for i in 0..=ROWS {
+            assert!(h.step(&tasks, false));
+            assert_eq!(h.expanded, Some(2 * i + 1));
+            assert_eq!(h.page, i / ROWS);
+        }
+        h.select_image(None);
+        assert_eq!(h.page, 0);
+        assert!(h.expanded.is_none() && !h.reveal.get());
+        assert_eq!(h.rows(&tasks).next().unwrap().0, 0);
+    }
+
+    #[test]
     fn displays_only_complete_sha256_suffixes_as_image_identifiers() {
         let digest = "ab12".repeat(16);
         let full = format!("registry.example:5000/shop:v1@sha256:{digest}");
@@ -728,6 +793,10 @@ mod tests {
             &format!("shop@sha256:{}", "x".repeat(64)),
             &format!("@sha256:{digest}"),
             &format!("sha256:{digest}"),
+            &format!("shop@sha256:{digest}@sha256:{digest}"),
+            &format!("  @sha256:{digest}"),
+            &format!("shop@sha256:{digest}0"),
+            &format!("shop@sha256:{}한", "a".repeat(61)),
         ] {
             assert_eq!(image_parts(sample), (sample, None));
         }
