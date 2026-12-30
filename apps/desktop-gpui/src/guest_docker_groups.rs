@@ -139,6 +139,20 @@ fn cpu(percent: f64) -> String {
 }
 
 impl Dashboard {
+    fn select_docker_view(&mut self, view: View, w: &mut Window, cx: &mut Context<Self>) {
+        let tools = &mut self.guest_tools;
+        if tools.view != view {
+            let back = matches!(tools.view, View::Members(_)) && view == View::Groups;
+            tools.change_view(view);
+            // 그룹 복귀 시 change_view가 복원한 커서와 스크롤을 유지한다.
+            if !back {
+                tools.mark_only_result(cx);
+            }
+            cx.notify();
+        }
+        tools.resume_search(w, cx);
+    }
+
     pub(super) fn docker_view_switch(&self, cx: &Context<Self>) -> Div {
         let view = &self.guest_tools.view;
         let mut switch = row().gap(px(3.)).flex_shrink_0();
@@ -152,11 +166,8 @@ impl Dashboard {
                 button(id, label, selected)
                     .role(gpui::Role::Button)
                     .aria_label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.guest_tools.view != choice {
-                            this.guest_tools.change_view(choice.clone());
-                            cx.notify();
-                        }
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.select_docker_view(choice.clone(), w, cx);
                     })),
             );
         }
@@ -170,9 +181,8 @@ impl Dashboard {
             .child(
                 button("docker-back-groups", "‹ 그룹 목록", false)
                     .flex_shrink_0()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.guest_tools.change_view(View::Groups);
-                        cx.notify();
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.select_docker_view(View::Groups, w, cx);
                     })),
             )
             .child(
@@ -317,9 +327,8 @@ impl Dashboard {
                             .text_right(),
                     )
                     .tooltip(move |_, cx| cx.new(|_| ToolLabel(title.clone().into())).into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.guest_tools.change_view(View::Members(project.clone()));
-                        cx.notify();
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.select_docker_view(View::Members(project.clone()), w, cx);
                     })),
             );
         }
