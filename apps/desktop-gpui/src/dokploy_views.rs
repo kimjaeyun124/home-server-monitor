@@ -597,6 +597,128 @@ impl Dashboard {
 mod tests {
     use super::*;
 
+    fn environment(name: &str, rows: &[(Kind, &str, &str)]) -> Environment {
+        Environment {
+            id: name.into(),
+            name: name.into(),
+            services: rows
+                .iter()
+                .map(|&(kind, name, status)| Service {
+                    kind,
+                    id: name.into(),
+                    name: name.into(),
+                    status: status.into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn catalog_counts_follow_search_and_kind_across_environments() {
+        use HistoryStatus::*;
+        use Kind::*;
+        let prod = environment(
+            "Prod",
+            &[
+                (Application, "Web API", "error"),
+                (Compose, "Web Stack", "running"),
+                (Application, "Worker", "error"),
+                (Application, "Web UI", "queued"),
+            ],
+        );
+        let east = environment("Prod East", &[(Application, "Web", "pending")]);
+        let terms = ["web", "portal", "prod"];
+        let mut data = Data {
+            filter: Some(Application),
+            service_status: Some(Failed),
+            ..Default::default()
+        };
+        let mut counts = HashMap::new();
+        let rows = catalog_services(&data, &terms, "Portal", &prod, &mut counts).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "Web API");
+        assert!(catalog_services(&data, &terms, "Portal", &east, &mut counts).is_none());
+        assert!(catalog_services(&data, &terms, "Other", &prod, &mut counts).is_none());
+        assert_eq!(counts, HashMap::from([(Failed, 1), (InProgress, 2)]));
+
+        data.filter = Some(Compose);
+        counts.clear();
+        assert!(catalog_services(&data, &terms, "Portal", &prod, &mut counts).is_none());
+        assert_eq!(counts, HashMap::from([(InProgress, 1)]));
+        data.service_status = None;
+        counts.clear();
+        let rows = catalog_services(&data, &terms, "Portal", &prod, &mut counts).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "Web Stack");
+    }
+
+    #[test]
+    fn catalog_status_filters_keep_all_counts_and_server_order() {
+        use HistoryStatus::*;
+        let states = [
+            "queued",
+            "error",
+            "idle",
+            "done",
+            "pending",
+            "cancelled",
+            "running",
+            "canceled",
+            "unknown",
+        ];
+        let env = environment("Prod", &states.map(|s| (Kind::Compose, s, s)));
+        let selected = |service_status| {
+            let data = Data {
+                service_status,
+                history_filter: Some(Success),
+                ..Default::default()
+            };
+            let mut counts = HashMap::new();
+            let rows = catalog_services(&data, &[], "Portal", &env, &mut counts).unwrap();
+            assert_eq!(
+                counts,
+                HashMap::from([
+                    (Failed, 1),
+                    (InProgress, 3),
+                    (Success, 1),
+                    (Canceled, 2),
+                    (Other, 2),
+                ])
+            );
+            rows.into_iter()
+                .map(|s| s.status.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(selected(None), states);
+        assert_eq!(selected(Some(Failed)), ["error"]);
+        assert_eq!(selected(Some(InProgress)), ["queued", "pending", "running"]);
+        assert_eq!(selected(Some(Success)), ["done"]);
+        assert_eq!(selected(Some(Canceled)), ["cancelled", "canceled"]);
+        assert_eq!(selected(Some(Other)), ["idle", "unknown"]);
+    }
+
+    #[test]
+    fn empty_catalog_groups_require_a_matching_name_and_no_service_filter() {
+        let env = environment("QA", &[]);
+        let mut counts = HashMap::new();
+        let mut data = Data::default();
+        assert!(!data.filtering_services());
+        assert!(
+            catalog_services(&data, &["qa"], "Portal", &env, &mut counts)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(catalog_services(&data, &["prod"], "Portal", &env, &mut counts).is_none());
+        data.service_status = Some(HistoryStatus::Failed);
+        assert!(data.filtering_services());
+        assert!(catalog_services(&data, &[], "Portal", &env, &mut counts).is_none());
+        data.service_status = None;
+        data.filter = Some(Kind::Compose);
+        assert!(data.filtering_services());
+        assert!(catalog_services(&data, &[], "Portal", &env, &mut counts).is_none());
+        assert!(counts.is_empty());
+    }
+
     #[test]
     fn path_matches_all_words_in_any_order_across_names() {
         let path = ["Team Portal", "Production", "Billing API"];

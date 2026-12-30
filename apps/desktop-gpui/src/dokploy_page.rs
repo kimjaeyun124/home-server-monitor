@@ -400,6 +400,43 @@ mod tests {
     }
 
     #[test]
+    fn catalog_filters_survive_returning_to_a_project_with_no_environments() {
+        let mut d = Data {
+            filter: Some(Kind::Compose),
+            service_status: Some(HistoryStatus::Failed),
+            ..Default::default()
+        };
+        let read = Request::Read { target: current() };
+        assert!(d.begin(&read));
+        assert_eq!(d.history_filter, None);
+        d.finish(
+            read,
+            Ok(Reply::Detail {
+                projects: vec![],
+                detail: details("new", "error"),
+            }),
+            Instant::now(),
+        );
+        d.history_filter = Some(HistoryStatus::InProgress);
+        assert!(d.begin(&Request::List));
+        assert_eq!(d.history_filter, None);
+        d.finish(
+            Request::List,
+            Ok(Reply::Catalog {
+                projects: vec![Project {
+                    id: "p".into(),
+                    name: "project".into(),
+                    environments: vec![],
+                }],
+            }),
+            Instant::now(),
+        );
+        assert!(d.projects[0].environments.is_empty());
+        assert_eq!(d.service_status, Some(HistoryStatus::Failed));
+        assert!(d.filter == Some(Kind::Compose));
+    }
+
+    #[test]
     fn recent_history_filter_follows_only_the_selected_service() {
         let mut d = review();
         d.history_filter = Some(HistoryStatus::Failed);
