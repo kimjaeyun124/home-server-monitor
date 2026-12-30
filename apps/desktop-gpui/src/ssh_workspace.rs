@@ -3,7 +3,7 @@ use super::codex_panel::Prompt;
 use super::console::ToolLabel;
 use super::ssh_pane::Pane;
 use super::*;
-use crate::ssh::{self, Container, Target};
+use crate::ssh::{self, Container, Target, guest::GuestRoute};
 use gpui::{EventEmitter, ScrollHandle};
 #[path = "ssh_log_focus.rs"]
 mod log_focus;
@@ -122,6 +122,7 @@ impl DockerList {
 
 pub(super) struct Workspace {
     endpoint: ssh::Destination,
+    guest_return: Page,
     focus: FocusHandle,
     exit_review: Option<ExitReview>,
     items: Vec<Container>,
@@ -231,6 +232,19 @@ struct Exit;
 impl EventEmitter<Exit> for Workspace {}
 impl EventEmitter<Prompt> for Workspace {}
 
+fn guest_return_page(from: Page, previous: Page) -> Page {
+    match from {
+        Page::Docker | Page::Deployments | Page::Storage => from,
+        // 열린 터미널 메뉴를 다시 눌러도 처음 들어온 화면을 잃지 않는다.
+        Page::Terminal => previous,
+        _ => Page::Overview,
+    }
+}
+
+fn same_guest_session(a: &GuestRoute, b: &GuestRoute) -> bool {
+    a.session.ptr_eq(&b.session) && a.guest == b.guest
+}
+
 impl Dashboard {
     pub(super) fn live_ssh(
         &mut self,
@@ -255,6 +269,7 @@ impl Dashboard {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let from = self.page;
         self.navigate(Page::Terminal, cx);
         if self
             .ssh
@@ -262,7 +277,7 @@ impl Dashboard {
             .is_some_and(|space| match (&space.read(cx).endpoint, &endpoint) {
                 (ssh::Destination::Ubuntu, ssh::Destination::Ubuntu) => false,
                 (ssh::Destination::Guest(a), ssh::Destination::Guest(b)) => {
-                    !a.session.ptr_eq(&b.session)
+                    !same_guest_session(a, b)
                 }
                 _ => true,
             })
@@ -273,13 +288,20 @@ impl Dashboard {
             self.create_workspace(endpoint, None, w, cx);
         }
         if let Some(space) = &self.ssh {
-            space.update(cx, |workspace, cx| match target {
-                Some(Target::Logs(container)) => workspace.open_external_log(container, w, cx),
-                Some(target) => workspace.shell(target, w, cx),
-                None if workspace.tabs.is_empty() && workspace.logs.iter().all(Option::is_none) => {
-                    workspace.shell(Target::Host, w, cx)
+            space.update(cx, |workspace, cx| {
+                if matches!(workspace.endpoint, ssh::Destination::Guest(_)) {
+                    workspace.guest_return = guest_return_page(from, workspace.guest_return);
                 }
-                None => workspace.select(workspace.active, w, cx),
+                match target {
+                    Some(Target::Logs(container)) => workspace.open_external_log(container, w, cx),
+                    Some(target) => workspace.shell(target, w, cx),
+                    None if workspace.tabs.is_empty()
+                        && workspace.logs.iter().all(Option::is_none) =>
+                    {
+                        workspace.shell(Target::Host, w, cx)
+                    }
+                    None => workspace.select(workspace.active, w, cx),
+                }
             });
         }
     }
@@ -307,6 +329,7 @@ impl Dashboard {
         let space = cx.new(|cx| {
             let mut space = Workspace {
                 endpoint,
+                guest_return: Page::Overview,
                 focus,
                 exit_review: None,
                 items: vec![],
@@ -328,11 +351,31 @@ impl Dashboard {
             space.refresh(cx);
             space
         });
-        cx.subscribe_in(&space, w, |this, _, _: &Exit, w, cx| {
+        cx.subscribe_in(&space, w, |this, space, _: &Exit, w, cx| {
+            if this.ssh.as_ref() != Some(space) {
+                return;
+            }
+            let workspace = space.read(cx);
+            let monitor = this.monitor.read(cx);
+            if let ssh::Destination::Guest(route) = &workspace.endpoint {
+                if this.page != Page::Terminal
+                    || !this
+                        .pve
+                        .route(monitor)
+                        .is_some_and(|current| same_guest_session(route, &current))
+                {
+                    return;
+                }
+                let page = workspace.guest_return;
+                this.ssh = None;
+                this.guest_navigate(page, w, cx);
+                return;
+            }
+            if monitor.pve.active {
+                return;
+            }
             this.ssh = None;
-            if this.monitor.read(cx).pve.active {
-                this.navigate(Page::Overview, cx);
-            } else if this.monitor.read(cx).live.is_some() {
+            if monitor.live.is_some() {
                 this.navigate(Page::Docker, cx);
             }
             let focus = if this.page == Page::Terminal
@@ -1671,7 +1714,55 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Container, LogAction, Target, exit_summary, exit_targets};
+    use super::{
+        Container, GuestRoute, LogAction, Page, Target, exit_summary, exit_targets,
+        guest_return_page, same_guest_session,
+    };
+    use crate::ssh::guest::Vm;
+    use std::sync::{Arc, Weak};
+
+    #[test]
+    fn reselecting_guest_terminal_keeps_the_latest_entry_menu() {
+        let mut previous = Page::Overview;
+        for menu in [
+            Page::Docker,
+            Page::Deployments,
+            Page::Storage,
+            Page::Overview,
+        ] {
+            previous = guest_return_page(menu, previous);
+            assert!(previous == menu);
+            assert!(guest_return_page(Page::Terminal, previous) == menu);
+        }
+        assert!(guest_return_page(Page::Hosts, Page::Docker) == Page::Overview);
+    }
+
+    #[test]
+    fn guest_exit_rejects_a_reconnected_session_or_reused_guest_number() {
+        let active = Arc::new(());
+        let replacement = Arc::new(());
+        for (kind, vm) in [
+            ("qemu", Some(Vm::parse("user@192.0.2.1").unwrap())),
+            ("lxc", None),
+        ] {
+            let opened = GuestRoute {
+                client: Weak::new(),
+                guest: serde_json::from_value(serde_json::json!({
+                    "type": kind, "node": "lab", "vmid": 701, "name": "worker", "status": "running"
+                }))
+                .unwrap(),
+                session: Arc::downgrade(&active),
+                vm,
+            };
+            let mut current = opened.clone();
+            assert!(same_guest_session(&opened, &current));
+            current.session = Arc::downgrade(&replacement);
+            assert!(!same_guest_session(&opened, &current));
+            current.session = Arc::downgrade(&active);
+            current.guest.name = "other".into();
+            assert!(!same_guest_session(&opened, &current));
+        }
+    }
 
     fn named_container(id: char) -> Container {
         Container::from_snapshot(
