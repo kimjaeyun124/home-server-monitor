@@ -9,15 +9,17 @@ pub(super) enum Scope {
     Stopped,
     Restarting,
     Other,
+    MemoryPressure,
 }
 
 impl Scope {
-    pub const OPTIONS: [(Self, &'static str); 5] = [
+    pub const OPTIONS: [(Self, &'static str); 6] = [
         (Self::All, "전체"),
         (Self::Running, "실행 중"),
         (Self::Stopped, "정지"),
         (Self::Restarting, "재시작 중"),
         (Self::Other, "기타"),
+        (Self::MemoryPressure, "메모리 85% 이상"),
     ];
 
     fn of(c: &Container) -> Self {
@@ -137,8 +139,12 @@ impl List {
             .map(str::to_ascii_lowercase)
             .collect();
         let mut rows = Vec::new();
+        let state = match self.scope {
+            Scope::MemoryPressure => Scope::Running,
+            scope => scope,
+        };
         for item in &docker.items {
-            if self.scope != Scope::All && self.scope != Scope::of(item) {
+            if state != Scope::All && state != Scope::of(item) {
                 continue;
             }
             if !words.is_empty() {
@@ -169,6 +175,12 @@ impl List {
                 measured.map_or(("", ""), |(_, s)| s.split_once('/').unwrap_or((s, "")));
             let memory = bytes(used).map(|n| (used.trim(), n));
             let limit = memory.and_then(|(_, n)| Limit::read(n, total));
+            // 화면에 85.0%로 표시되는 경계부터 포함하고, 정렬에는 원래 비율을 쓴다.
+            if self.scope == Scope::MemoryPressure
+                && !limit.is_some_and(|v| (v.percent * 10.).round_ties_even() / 10. >= 85.)
+            {
+                continue;
+            }
             rows.push(Row {
                 item,
                 cpu,
@@ -221,6 +233,83 @@ mod tests {
 
     fn ids(rows: Vec<Row<'_>>) -> String {
         rows.iter().map(|r| &r.item.identifier()[..1]).collect()
+    }
+
+    #[test]
+    fn pressure_uses_the_visible_ratio_and_requires_live_measurements() {
+        let mut docker = inventory();
+        let mut list = List {
+            scope: Scope::MemoryPressure,
+            order: Order::Limit,
+        };
+        for (id, value) in [
+            ("A", "8496 B / 10kB"),
+            ("b", "8494 B / 10kB"),
+            ("c", "850 MiB / 1000 MiB"),
+            ("d", "2GiB / 1GiB"),
+            ("e", "2GiB / 1GiB"),
+            ("f", "2GiB / 1GiB"),
+        ] {
+            docker
+                .usage
+                .insert(id.repeat(64), ("42%".into(), value.into()));
+        }
+        let rows = list.select(&docker, "");
+        assert_eq!(
+            ratio_text(rows.last().unwrap().limit.unwrap().percent),
+            "85.0%"
+        );
+        assert_eq!(ids(rows), "dcA");
+        assert_eq!(ids(list.select(&docker, "shop")), "cA");
+        assert_eq!(ids(list.select(&docker, "web staging")), "d");
+        list.order = Order::Name;
+        assert_eq!(ids(list.select(&docker, "shop")), "cA");
+        list.scope = Scope::Running;
+        assert_eq!(list.select(&docker, "").len(), 4);
+    }
+
+    #[test]
+    fn pressure_does_not_guess_an_unknown_usage_or_limit() {
+        let mut docker = inventory();
+        let list = List {
+            scope: Scope::MemoryPressure,
+            order: Order::Default,
+        };
+        assert!(list.select(&docker, "").is_empty());
+        let key = "A".repeat(64);
+        for measurement in [
+            "0B / 3MiB",
+            "1GiB / 0B",
+            "1GiB / --",
+            "1GiB / 3unknown",
+            "-1B / 10B",
+            "-- / 1MiB",
+            "NaN B / 1B",
+            "3B / -1B",
+            "1MiB",
+            "3MiB / 5MiB",
+        ] {
+            docker
+                .usage
+                .insert(key.clone(), ("10%".into(), measurement.into()));
+            assert!(list.select(&docker, "").is_empty(), "{measurement}");
+        }
+        for (measurement, expected) in [
+            ("849499B / 1000000B", ""),
+            ("8495B / 10000B", "A"),
+            ("85B / 100B", "A"),
+        ] {
+            docker
+                .usage
+                .insert(key.clone(), ("--".into(), measurement.into()));
+            assert_eq!(ids(list.select(&docker, "")), expected, "{measurement}");
+        }
+        docker
+            .usage
+            .insert(key.clone(), ("--".into(), "2MiB / 2MiB".into()));
+        assert_eq!(ids(list.select(&docker, "")), "A");
+        docker.usage.remove(&key);
+        assert!(list.select(&docker, "").is_empty());
     }
 
     #[test]

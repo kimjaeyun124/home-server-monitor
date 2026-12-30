@@ -581,11 +581,14 @@ impl Dashboard {
         if let View::Members(project) = &t.view {
             panel = panel.child(self.member_bar(project.as_deref(), cx));
         }
+        let pressure = t.list.scope == Scope::MemoryPressure;
         if rows.is_empty() {
             if t.busy.is_some() {
                 return panel;
             }
-            let hint = if matches!(t.view, View::Members(_)) {
+            let hint = if pressure && !t.docker.items.is_empty() {
+                "조건에 맞는 실행 중 컨테이너가 없습니다. 메모리 사용량이나 한도가 측정되지 않은 항목은 제외합니다."
+            } else if matches!(t.view, View::Members(_)) {
                 "이 그룹에는 조건에 맞는 컨테이너가 없습니다. 그룹 목록에서 다른 대상을 선택하세요."
             } else if t.docker.items.is_empty() {
                 "등록된 컨테이너가 없습니다."
@@ -598,7 +601,13 @@ impl Dashboard {
             return panel.child(self.docker_groups(&rows, cx));
         }
         let by_limit = t.list.order == Order::Limit;
-        if by_limit {
+        if pressure {
+            panel = panel.child(label(
+                "Docker 메모리 한도의 85.0% 이상을 쓰는 실행 중 컨테이너만 표시합니다.",
+                12.,
+                MUTED,
+            ));
+        } else if by_limit {
             panel = panel.child(label(
                 "Docker가 표시한 메모리 한도 기준입니다. 한도를 알 수 없으면 —로 표시합니다.",
                 12.,
@@ -646,11 +655,8 @@ impl Dashboard {
             let cpu = entry.cpu.map_or("—", |v| v.0);
             let memory = entry.memory.map_or("—", |v| v.0);
             let ratio = entry.limit.map(|value| ratio_text(value.percent));
-            let display = if by_limit {
-                ratio.as_deref().unwrap_or("—")
-            } else {
-                memory
-            };
+            let ratio = ratio.as_deref().unwrap_or("—");
+            let display = if by_limit { ratio } else { memory };
             let name = match &c.project {
                 Some(project) => format!("{project}  ·  {}", c.image),
                 None if c.image.is_empty() => format!("ID  {}", &id[..12]),
@@ -663,14 +669,20 @@ impl Dashboard {
                 .child(bold(c.name.clone(), 13.).truncate())
                 .child(label(name, 12., MUTED).truncate())
                 .when(narrow, |r| {
-                    if by_limit {
+                    if by_limit || pressure {
                         r.child(
                             row()
                                 .flex_wrap()
                                 .gap(px(5.))
+                                .when(!by_limit, |r| {
+                                    r.child(
+                                        label(format!("메모리  {memory}"), 12., INK)
+                                            .max_w_full()
+                                            .truncate(),
+                                    )
+                                })
                                 .child(
-                                    label(format!("한도 대비  {display}"), 12., INK)
-                                        .flex_shrink_0(),
+                                    label(format!("한도 대비  {ratio}"), 12., INK).flex_shrink_0(),
                                 )
                                 .child(label(format!("CPU  {cpu}"), 12., MUTED)),
                         )
@@ -791,11 +803,13 @@ impl Dashboard {
                             .gap(px(4.))
                             .flex_shrink_0()
                             .child(label(display.to_owned(), 13., INK).max_w_full().truncate())
+                            .when(pressure && !by_limit, |r| {
+                                r.child(label(ratio.to_owned(), 12., MUTED).max_w_full().truncate())
+                            })
                             .when_some(entry.limit, |r, limit| {
                                 let hint = format!(
-                                    "메모리  {memory} / {}  ·  한도 대비 {}",
-                                    limit.label,
-                                    ratio_text(limit.percent)
+                                    "메모리  {memory} / {}  ·  한도 대비 {ratio}",
+                                    limit.label
                                 );
                                 r.tooltip(move |_, cx| {
                                     cx.new(|_| console::ToolLabel(hint.clone().into())).into()
