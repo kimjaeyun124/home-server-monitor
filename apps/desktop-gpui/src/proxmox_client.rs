@@ -3,7 +3,7 @@ use super::{Guest, INVALID, ReadOnly, valid_label};
 use crate::{lab::Result, proxmox_keychain::Profile};
 use serde::Deserialize;
 use serde_json::Value;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[path = "guest_snapshots.rs"]
 pub mod snapshots;
@@ -26,6 +26,10 @@ pub struct Item {
     pub netin: Option<u64>,
     #[serde(default)]
     pub netout: Option<u64>,
+    #[serde(skip)]
+    pub receive_rate: Option<f64>,
+    #[serde(skip)]
+    pub send_rate: Option<f64>,
     #[serde(default)]
     pub maxcpu: Option<u32>,
     #[serde(default)]
@@ -140,9 +144,15 @@ impl Client {
     }
 
     pub fn list(&self) -> Result<Vec<Item>> {
+        self.timed_list().map(|(items, _)| items)
+    }
+
+    pub fn timed_list(&self) -> Result<(Vec<Item>, Instant)> {
         let guests = self.get("cluster/resources?type=vm")?;
+        // 권한 조회나 계정 저장 지연을 누적 바이트의 측정 간격에 넣지 않는다.
+        let received_at = Instant::now();
         let permissions = self.get("access/permissions")?;
-        inventory(guests, &permissions)
+        Ok((inventory(guests, &permissions)?, received_at))
     }
 
     // 상태가 바뀌었거나 같은 ID가 다른 노드·종류·이름으로 재사용된 경우 전송하지 않는다.
