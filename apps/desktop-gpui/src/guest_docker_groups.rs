@@ -227,7 +227,9 @@ impl Dashboard {
         let mut table = col()
             .child(
                 label(
-                    if by_headroom {
+                    if self.guest_tools.list.scope == Scope::MemoryUnknown {
+                        "메모리 사용량이나 한도를 확인할 수 없는 실행 중 컨테이너만 집계합니다."
+                    } else if by_headroom {
                         "검색과 필터를 적용한 뒤 그룹별로 메모리 여유가 가장 적은 컨테이너를 비교합니다."
                     } else if by_limit {
                         "그룹마다 메모리 한도 대비 사용률이 가장 높은 컨테이너를 기준으로 비교합니다."
@@ -395,6 +397,35 @@ mod tests {
             docker.items.push(c);
         }
         docker
+    }
+
+    #[test]
+    fn unknown_memory_counts_only_matching_project_members_after_refresh() {
+        let mut docker = snapshot();
+        docker.items[2].image = "other".into();
+        let api = docker.items[0].identifier().to_owned();
+        let db = docker.items[1].identifier().to_owned();
+        docker.usage.get_mut(&api).unwrap().1 = "9MiB / 10MiB".into();
+        let view = View::Members(Some("shop".into()));
+        let mut list = List {
+            scope: Scope::MemoryUnknown,
+            order: Order::Name,
+        };
+        // 검색어에는 shop-dev도 일치하지만, 선택한 그룹과 이미지가 모두 맞아야 한다.
+        let (rows, counts) = list.select_with_counts(&docker, "SHOP demo", |c| view.matches(c));
+        assert_eq!((counts.high, counts.below, counts.unknown), (1, 0, 1));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].item.identifier(), db);
+
+        docker.usage.get_mut(&db).unwrap().1 = "4MiB / 10MiB".into();
+        let (rows, counts) = list.select_with_counts(&docker, "SHOP demo", |c| view.matches(c));
+        assert!(rows.is_empty());
+        assert_eq!((counts.high, counts.below, counts.unknown), (1, 1, 0));
+        list.scope = Scope::MemoryPressure;
+        let (rows, counts) = list.select_with_counts(&docker, "SHOP demo", |c| view.matches(c));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].item.identifier(), api);
+        assert_eq!((counts.high, counts.below, counts.unknown), (1, 1, 0));
     }
 
     #[test]

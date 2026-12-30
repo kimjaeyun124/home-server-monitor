@@ -10,6 +10,7 @@ pub(super) enum Scope {
     Restarting,
     Other,
     MemoryPressure,
+    MemoryUnknown,
     Unhealthy,
 }
 
@@ -151,19 +152,36 @@ pub(super) struct List {
     pub order: Order,
 }
 
+#[derive(Default)]
+pub(super) struct MemoryCounts {
+    pub high: usize,
+    pub below: usize,
+    pub unknown: usize,
+}
+
 impl List {
     pub fn select<'a>(&self, docker: &'a Docker, query: &str) -> Vec<Row<'a>> {
+        self.select_with_counts(docker, query, |_| true).0
+    }
+
+    pub fn select_with_counts<'a>(
+        &self,
+        docker: &'a Docker,
+        query: &str,
+        in_view: impl Fn(&Container) -> bool,
+    ) -> (Vec<Row<'a>>, MemoryCounts) {
         let words: Vec<_> = query
             .split_whitespace()
             .map(str::to_ascii_lowercase)
             .collect();
         let mut rows = Vec::new();
+        let mut counts = MemoryCounts::default();
         let state = match self.scope {
-            Scope::MemoryPressure | Scope::Unhealthy => Scope::Running,
+            Scope::MemoryPressure | Scope::MemoryUnknown | Scope::Unhealthy => Scope::Running,
             scope => scope,
         };
         for item in &docker.items {
-            if state != Scope::All && state != Scope::of(item) {
+            if !in_view(item) || (state != Scope::All && state != Scope::of(item)) {
                 continue;
             }
             if self.scope == Scope::Unhealthy && item.health != Some(crate::ssh::Health::Unhealthy)
@@ -204,11 +222,25 @@ impl List {
                 measured.map_or(("", ""), |(_, s)| s.split_once('/').unwrap_or((s, "")));
             let memory = bytes(used).map(|n| (used.trim(), n));
             let limit = memory.and_then(|(_, n)| Limit::read(n, total));
-            // 화면에 85.0%로 표시되는 경계부터 포함하고, 정렬에는 원래 비율을 쓴다.
-            if self.scope == Scope::MemoryPressure
-                && !limit.is_some_and(|v| (v.percent * 10.).round_ties_even() / 10. >= 85.)
-            {
-                continue;
+            if matches!(self.scope, Scope::MemoryPressure | Scope::MemoryUnknown) {
+                // 집계와 표시 행을 같은 측정값으로 판정하고, 정렬에는 원래 비율을 쓴다.
+                let scope = match limit {
+                    None => {
+                        counts.unknown += 1;
+                        Scope::MemoryUnknown
+                    }
+                    Some(v) if (v.percent * 10.).round_ties_even() / 10. >= 85. => {
+                        counts.high += 1;
+                        Scope::MemoryPressure
+                    }
+                    Some(_) => {
+                        counts.below += 1;
+                        continue;
+                    }
+                };
+                if scope != self.scope {
+                    continue;
+                }
             }
             rows.push(Row {
                 item,
@@ -226,7 +258,7 @@ impl List {
                     .then_with(|| a.item.identifier().cmp(b.item.identifier()))
             });
         }
-        rows
+        (rows, counts)
     }
 }
 
@@ -351,6 +383,39 @@ mod tests {
         assert_eq!(ids(list.select(&docker, "shop")), "cA");
         list.scope = Scope::Running;
         assert_eq!(list.select(&docker, "").len(), 4);
+    }
+
+    #[test]
+    fn unknown_memory_counts_live_ratios_without_treating_zero_as_missing() {
+        let mut docker = inventory();
+        for (id, value) in [
+            ("A", "8495B / 10000B"),
+            ("b", "1.2 GiB"),
+            ("c", "0B / 1MiB"),
+            ("d", "-- / 1MiB"),
+        ] {
+            docker.usage.get_mut(&id.repeat(64)).unwrap().1 = value.into();
+        }
+        let mut list = List {
+            scope: Scope::MemoryPressure,
+            order: Order::Memory,
+        };
+        let (alerts, counts) = list.select_with_counts(&docker, "", |_| true);
+        assert_eq!(ids(alerts), "A");
+        assert_eq!((counts.high, counts.below, counts.unknown), (1, 1, 2));
+
+        list.scope = Scope::MemoryUnknown;
+        let (missing, counts) = list.select_with_counts(&docker, "", |_| true);
+        assert_eq!((counts.high, counts.below, counts.unknown), (1, 1, 2));
+        assert_eq!(missing[0].memory.unwrap().0, "1.2 GiB");
+        assert!(missing[1].memory.is_none());
+        assert_eq!(ids(missing), "bd");
+
+        docker.usage.remove(&"A".repeat(64));
+        docker.usage.get_mut(&"c".repeat(64)).unwrap().1 = "0B / 0B".into();
+        let (missing, counts) = list.select_with_counts(&docker, "", |_| true);
+        assert_eq!((counts.high, counts.below, counts.unknown), (0, 0, 4));
+        assert_eq!(ids(missing), "bcAd");
     }
 
     #[test]
