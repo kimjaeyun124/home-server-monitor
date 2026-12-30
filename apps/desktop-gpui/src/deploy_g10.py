@@ -577,7 +577,16 @@ def handle(req):
         require(re.fullmatch(REV, req["target"]), "로그 대상을 다시 선택하세요.")
         path = base / req["target"] / "log.json"
         require(path.exists(), "배포가 완료되면 로그를 볼 수 있습니다.")
-        return dict(log=read(path))
+        result = dict(log=read(path))
+        # 완료 기록은 로그보다 늦게 교체된다. 결과가 불완전해도 보호된 로그는 반환한다.
+        try:
+            event = read(path.parent / "event.json")
+        except (OSError, ValueError, RecursionError):
+            return result
+        if (isinstance(event, dict) and event.get("id") == req["target"]
+                and event.get("status") in ("성공", "실패")):
+            result["log_event"] = dict(id=event["id"], status=event["status"])
+        return result
     if action == "check":
         info = active(base)
         require(info, "먼저 프로젝트를 배포하세요.")

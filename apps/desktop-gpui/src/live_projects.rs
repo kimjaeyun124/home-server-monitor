@@ -170,6 +170,7 @@ impl State {
         history: Option<HistoryLink>,
         cx: &mut Context<Dashboard>,
     ) {
+        let history = history.map(|link| link.with_result(&result));
         self.error = result.error;
         self.delete_preview = result
             .delete_preview

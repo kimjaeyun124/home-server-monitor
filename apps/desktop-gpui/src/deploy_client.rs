@@ -265,6 +265,20 @@ pub struct Response {
     pub docker_sudo: bool,
     pub branches: Option<Vec<String>>,
     pub log: String,
+    // 선택 정보의 형식이 잘못돼도 로그 본문은 읽을 수 있어야 한다.
+    pub log_event: serde_json::Value,
+}
+
+impl Response {
+    pub fn log_status(&self, target: &str) -> Option<&str> {
+        if !self.error.is_empty() || self.log_event.get("id")?.as_str()? != target {
+            return None;
+        }
+        self.log_event
+            .get("status")?
+            .as_str()
+            .filter(|status| matches!(*status, "성공" | "실패"))
+    }
 }
 
 pub fn send(profile: &Profile, req: Request) -> Result<Response, &'static str> {

@@ -6,9 +6,28 @@ use gpui::{HighlightStyle, ListAlignment, ListOffset, ListState, Pixels, Point, 
 mod diagnosis;
 
 pub(super) struct HistoryLink {
-    title: String,
-    failed: bool,
+    target: String,
+    action: String,
+    status: String,
+    time: String,
     offset: Point<Pixels>,
+}
+
+impl HistoryLink {
+    pub(super) fn with_result(mut self, result: &Response) -> Self {
+        if let Some(status) = result.log_status(&self.target) {
+            self.status = status.to_owned();
+        }
+        self
+    }
+
+    fn title(&self) -> String {
+        let status = match self.status.as_str() {
+            "진행 중" => "목록 조회 시 진행 중",
+            status => status,
+        };
+        format!("{} {status}  ·  {}", self.action, self.time)
+    }
 }
 
 impl State {
@@ -25,13 +44,10 @@ impl State {
             .iter()
             .find(|e| &e.id == target)?;
         Some(HistoryLink {
-            title: format!(
-                "{name}  ·  {} {}  ·  {}",
-                event.action,
-                event.status,
-                self.zone.display(&event.time)
-            ),
-            failed: event.status == "실패",
+            target: target.clone(),
+            action: format!("{name}  ·  {}", event.action),
+            status: event.status.clone(),
+            time: self.zone.display(&event.time),
             offset: self.scroll.offset(),
         })
     }
@@ -693,22 +709,21 @@ impl Viewer {
     }
 
     pub(super) fn view(&self, state: &State, w: &Window, cx: &Context<Dashboard>) -> Div {
-        let title = self
-            .history
-            .as_ref()
-            .map(|h| h.title.as_str())
-            .or_else(|| (!state.message.is_empty()).then_some(state.message.as_str()))
-            .or(state.selected.as_deref())
-            .unwrap_or("");
-        let failed = self
-            .history
-            .as_ref()
-            .map_or_else(|| state.message.ends_with("실패"), |h| h.failed);
+        let (title, failed) = if let Some(history) = &self.history {
+            (history.title(), history.status == "실패")
+        } else {
+            let title = if state.message.is_empty() {
+                state.selected.clone().unwrap_or_default()
+            } else {
+                state.message.clone()
+            };
+            (title, state.message.ends_with("실패"))
+        };
         let header = row()
             .gap(px(10.))
             .child(bold("빌드 및 실행 로그", 15.))
             .child(
-                label(title.to_owned(), 12., if failed { ORANGE } else { MUTED })
+                label(title, 12., if failed { ORANGE } else { MUTED })
                     .min_w_0()
                     .flex_1()
                     .truncate(),
