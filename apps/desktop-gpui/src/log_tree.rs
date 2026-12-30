@@ -1,6 +1,7 @@
 //! Compose 라벨은 표시용이다. 로그 연결에는 목록에서 선택한 전체 컨테이너 ID를 사용한다.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 const LAYERS: &str = "M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5";
 const STORE: &str =
@@ -8,7 +9,7 @@ const STORE: &str =
 const WEB: &str =
     "M2 12h20 M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20 M12 2c-6 5-6 15 0 20 6-5 6-15 0-20";
 
-#[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Eq, Hash, PartialEq, Ord, PartialOrd)]
 enum Group {
     Compose(String),
     Running,
@@ -34,7 +35,7 @@ impl Group {
     }
 }
 
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Default, Eq, Hash, PartialEq)]
 pub(super) enum Scope {
     #[default]
     All,
@@ -75,6 +76,21 @@ pub(super) struct Filter {
     folded: BTreeSet<Group>,
     result_folds: BTreeSet<Group>,
     single_id: Option<String>,
+}
+
+#[derive(Eq, Hash, PartialEq)]
+struct GroupToggle {
+    scope: Scope,
+    words: Vec<String>,
+    groups: Vec<Group>,
+    collapse: bool,
+}
+
+// 조건이나 대상이 바뀌면 누르고 있던 버튼의 클릭 상태를 이어받지 않는다.
+fn group_key(target: impl Hash) -> usize {
+    let mut hasher = DefaultHasher::new();
+    target.hash(&mut hasher);
+    hasher.finish() as usize
 }
 
 impl Filter {
@@ -156,6 +172,35 @@ impl Filter {
         } else {
             &self.folded
         }
+    }
+
+    fn group_toggle(&self, groups: &BTreeMap<Group, Vec<&Container>>) -> Option<GroupToggle> {
+        (groups.len() > 1).then(|| GroupToggle {
+            scope: self.scope,
+            words: self.words.clone(),
+            groups: groups.keys().cloned().collect(),
+            collapse: groups.keys().any(|group| !self.closed().contains(group)),
+        })
+    }
+
+    fn toggle_groups(&mut self, items: &[Container], expected: Option<&GroupToggle>) -> bool {
+        let Some(toggle) = self.group_toggle(&self.groups(items)) else {
+            return false;
+        };
+        if expected.is_some_and(|shown| shown != &toggle) {
+            return false;
+        }
+        // 갱신 중 잠시 사라진 그룹의 수동 접힘 상태는 보존한다.
+        let folds = self.folds();
+        for group in toggle.groups {
+            if toggle.collapse {
+                folds.insert(group);
+            } else {
+                folds.remove(&group);
+            }
+        }
+        self.single_id = None;
+        true
     }
 
     fn step<'a>(
@@ -257,6 +302,19 @@ impl Tree {
     pub(super) fn clear_cursor(&mut self) {
         self.cursor = None;
         self.reveal.set(false);
+    }
+
+    fn toggle_groups(
+        &mut self,
+        items: &[Container],
+        expected: Option<&GroupToggle>,
+        cx: &mut Context<Workspace>,
+    ) {
+        if self.filter.toggle_groups(items, expected) {
+            self.clear_cursor();
+            self.scroll.set_offset(Default::default());
+            cx.notify();
+        }
     }
 
     fn reset(&mut self, cx: &mut Context<Workspace>) {
@@ -508,10 +566,17 @@ impl Workspace {
             cx.notify();
             return true;
         }
-        if k.modifiers != gpui::Modifiers::default()
-            || !field.focus.is_focused(w)
-            || field.composing()
-        {
+        if !field.focus.is_focused(w) || field.composing() {
+            return false;
+        }
+        let m = k.modifiers;
+        if k.key == "g" && m.platform && m.alt && !m.shift && !m.control {
+            if !e.is_held {
+                self.tree.toggle_groups(&self.items, None, cx);
+            }
+            return true;
+        }
+        if m != gpui::Modifiers::default() {
             return false;
         }
         match k.key.as_str() {
@@ -583,6 +648,47 @@ impl Workspace {
         self.select(None, w, cx);
     }
 
+    fn log_group_bar(
+        &self,
+        toggle: GroupToggle,
+        colors: &'static Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        let picker = self.tree.picking;
+        let title = if toggle.collapse {
+            "모두 접기"
+        } else {
+            "모두 펼치기"
+        };
+        let total = toggle.groups.len();
+        let hint: SharedString = format!("표시된 그룹 {total}개 {title} · 검색창에서 ⌥⌘G").into();
+        let id = ("log-groups", group_key((picker, &toggle)));
+        row()
+            .flex_shrink_0()
+            .px(px(10.))
+            .gap(px(6.))
+            .child(
+                label(format!("그룹 {total}개"), 12., colors.muted)
+                    .min_w_0()
+                    .truncate(),
+            )
+            .child(
+                action(colors, id, title, false)
+                    .ml_auto()
+                    .aria_label(hint.clone())
+                    .tooltip(move |_, cx| cx.new(|_| ToolLabel(hint.clone())).into())
+                    .on_mouse_down(gpui::MouseButton::Left, keep_shell_focus)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.tree.picking == picker
+                            && (this.tree.open || picker.is_some())
+                            && this.tree.incoming.is_none()
+                        {
+                            this.tree.toggle_groups(&this.items, Some(&toggle), cx);
+                        }
+                    })),
+            )
+    }
+
     pub(super) fn log_tree(&self, colors: &'static Palette, w: &Window, cx: &Context<Self>) -> Div {
         if let Some(target) = &self.tree.incoming {
             return self.log_replacement(target, colors, cx);
@@ -590,7 +696,9 @@ impl Workspace {
         let picker = self.tree.picking;
         let filter = &self.tree.filter;
         let filtering = filter.active();
+        let context = group_key((picker, filter.scope, &filter.words));
         let groups = filter.groups(&self.items);
+        let toggle = filter.group_toggle(&groups);
         let count: usize = groups.values().map(Vec::len).sum();
         let folds = filter.closed();
         let field = self.tree.search.read(cx);
@@ -605,7 +713,7 @@ impl Workspace {
             .px(px(8.))
             .pb(px(12.))
             .gap(px(2.));
-        for (i, (group, items)) in groups.into_iter().enumerate() {
+        for (group, items) in groups {
             let folded = folds.contains(&group);
             let title = group.name().to_owned();
             let name: SharedString = title.clone().into();
@@ -616,8 +724,15 @@ impl Workspace {
             };
             list = list.child(
                 row()
-                    .id(("log-project", i))
+                    .id(("log-project", group_key((context, &group, folded))))
+                    .role(gpui::Role::Button)
+                    .aria_label(format!(
+                        "{title} 그룹, 컨테이너 {}개, {}",
+                        items.len(),
+                        if folded { "펼치기" } else { "접기" }
+                    ))
                     .tooltip(move |_, cx| cx.new(|_| ToolLabel(name.clone())).into())
+                    .on_mouse_down(gpui::MouseButton::Left, keep_shell_focus)
                     .cursor_pointer()
                     .h(px(33.))
                     .flex_shrink_0()
@@ -675,7 +790,7 @@ impl Workspace {
                 } else {
                     colors.muted
                 };
-                let target = c.clone();
+                let target = c.identifier().to_owned();
                 let detail: SharedString = format!(
                     "{}  ·  {}  ·  {}",
                     c.name,
@@ -735,7 +850,11 @@ impl Workspace {
                             r.child(label((slot + 1).to_string(), 11., colors.accent))
                         })
                         .on_click(cx.listener(move |this, _, w, cx| {
-                            this.choose_log(target.clone(), w, cx);
+                            if let Some(current) =
+                                this.tree.filter.chosen(&this.items, Some(&target))
+                            {
+                                this.choose_log(current.clone(), w, cx);
+                            }
                         })),
                 );
             }
@@ -749,6 +868,8 @@ impl Workspace {
             }
         } else if field.composing() {
             "검색어 입력 중".to_owned()
+        } else if toggle.as_ref().is_some_and(|action| !action.collapse) {
+            "⌥⌘G  모두 펼치기".to_owned()
         } else if let Some(target) = filter.enter_target(&self.items, self.tree.cursor.as_deref()) {
             if self.tree.cursor.is_some() {
                 format!("↑↓  Enter 열기   ·   {:.12}", target.identifier())
@@ -934,6 +1055,9 @@ impl Workspace {
             )
             .when(picker.is_some(), |v| {
                 v.child(div().h(px(8.)).flex_shrink_0())
+            })
+            .when_some(toggle, |v, toggle| {
+                v.child(self.log_group_bar(toggle, colors, cx))
             })
             .when_some(self.error, |r, error| {
                 r.child(label(error, 12., colors.warning).p(px(10.)))
@@ -1361,5 +1485,74 @@ mod tests {
         assert!(!filter.active());
         assert_eq!(filter.folds().len(), 1);
         assert!(filter.folds().contains(&Group::Running));
+    }
+
+    #[test]
+    fn expanding_search_results_preserves_missing_groups_and_the_unfiltered_layout() {
+        let items = [
+            row_with_id(1, "api", Some("shop"), "running"),
+            row_with_id(2, "api-dev", Some("dev"), "running"),
+            row_with_id(3, "api-local", None, "running"),
+            row_with_id(4, "api-old", None, "exited"),
+            row_with_id(5, "worker", Some("batch"), "running"),
+        ];
+        let mut filter = Filter::default();
+        filter.folds().insert(Group::of(&items[0]));
+        filter.change_search("api", Scope::Running, &items);
+        assert!(filter.toggle_groups(&items, None));
+        assert_eq!(filter.closed().len(), 3);
+        assert!(filter.step(&items, None, false).is_none());
+
+        assert!(filter.toggle_groups(&items[..2], None));
+        assert_eq!(filter.closed().len(), 1);
+        assert!(filter.closed().contains(&Group::Running));
+        assert!(filter.chosen(&items, Some(items[2].identifier())).is_none());
+        filter.change("", Scope::All);
+        assert_eq!(filter.closed().len(), 1);
+        assert!(filter.closed().contains(&Group::of(&items[0])));
+    }
+
+    #[test]
+    fn group_action_requires_the_same_filter_and_at_least_two_matching_groups() {
+        let items = [
+            row_with_id(1, "api", Some("shop"), "running"),
+            row_with_id(2, "api-web", Some("shop"), "running"),
+            row_with_id(3, "api-dev", Some("dev"), "running"),
+            row_with_id(4, "api-test", Some("test"), "running"),
+        ];
+        let mut filter = Filter::default();
+        assert!(!filter.toggle_groups(&[], None));
+        assert!(!filter.toggle_groups(&items[..2], None));
+        let shown = filter.group_toggle(&filter.groups(&items[..3])).unwrap();
+        assert!(!filter.toggle_groups(&items[2..], Some(&shown)));
+        filter.change("api", Scope::All);
+        assert!(!filter.toggle_groups(&items[..3], Some(&shown)));
+        filter.change("", Scope::Running);
+        assert!(!filter.toggle_groups(&items[..3], Some(&shown)));
+        assert!(filter.closed().is_empty());
+
+        filter.change("", Scope::All);
+        filter.folds().insert(Group::of(&items[0]));
+        assert!(filter.toggle_groups(&items[..3], Some(&shown)));
+        assert!(!filter.toggle_groups(&items[..3], Some(&shown)));
+        assert!(filter.step(&items[..3], None, true).is_none());
+    }
+
+    #[test]
+    fn folding_a_refreshed_search_retires_the_original_enter_target() {
+        let items = [
+            row_with_id(1, "api", Some("shop"), "running"),
+            row_with_id(2, "api-dev", Some("dev"), "running"),
+        ];
+        let mut filter = Filter::default();
+        let original = &items[..1];
+        filter.change_search("api", Scope::All, original);
+        assert!(filter.enter_target(original, None).is_some());
+        assert!(filter.toggle_groups(&items, None));
+        let id = items[0].identifier();
+        assert!(filter.enter_target(&items, Some(id)).is_none());
+        assert!(filter.toggle_groups(&items, None));
+        assert!(filter.enter_target(original, None).is_none());
+        assert!(filter.enter_target(original, Some(id)).is_some());
     }
 }
