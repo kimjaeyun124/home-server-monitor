@@ -239,7 +239,8 @@ impl Dashboard {
                         this.submit_files(w, cx);
                         cx.stop_propagation();
                     }
-                    "escape" => {
+                    // 업로드 검토의 Esc는 창에서 전송 상태를 확인한 뒤 처리한다.
+                    "escape" if !matches!(this.files.mode, Mode::Upload { .. }) => {
                         this.cancel_files(w, cx);
                         cx.stop_propagation();
                     }
@@ -975,6 +976,20 @@ mod existing_upload_tests {
                 .unwrap();
         file.name = name.into();
         file
+    }
+
+    #[test]
+    fn escape_can_dismiss_only_an_unstarted_upload_without_an_error() {
+        let queue = |done| Mode::Upload {
+            files: VecDeque::from([queued("report.txt")]),
+            done,
+        };
+        let first = queue(0);
+        assert!(first.can_dismiss_upload(None, ""));
+        assert!(!first.can_dismiss_upload(Some("서버 확인 중"), ""));
+        assert!(!first.can_dismiss_upload(None, "저장 여부를 확인할 수 없습니다."));
+        assert!(!queue(1).can_dismiss_upload(None, ""));
+        assert!(!Mode::Browse.can_dismiss_upload(None, ""));
     }
 
     #[test]
