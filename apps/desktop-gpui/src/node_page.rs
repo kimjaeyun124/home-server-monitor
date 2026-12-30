@@ -565,7 +565,14 @@ impl Dashboard {
     }
 }
 
-fn vcpu_text(used: f64) -> String {
+pub(super) fn estimated_vcpu(item: &Item) -> Option<f64> {
+    if item.guest.status != "running" {
+        return None;
+    }
+    Metric::Vcpu.read(item)
+}
+
+pub(super) fn vcpu_text(used: f64) -> String {
     if used > 0. && used < 0.01 {
         "0.01 vCPU 미만".into()
     } else if used >= 1e10 {

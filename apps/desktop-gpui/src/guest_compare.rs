@@ -1,6 +1,7 @@
 //! 관리 대상과 별도로 고른 게스트의 식별 정보만 보관한다. 수치는 매번 현재 인벤토리에서 구한다.
 use super::*;
 use crate::dashboard::console::ToolLabel;
+use crate::dashboard::node_page::{estimated_vcpu, vcpu_text};
 
 const LIMIT: usize = 3;
 pub(super) struct Comparison {
@@ -283,6 +284,11 @@ impl Comparison {
             }
             panel = panel.child(line);
         }
+        panel = panel.child(label(
+            "추정 vCPU 사용량 = CPU 사용률 × 할당 vCPU 수",
+            12.,
+            MUTED,
+        ));
         if has_root {
             panel = panel.child(label(
                 "루트는 측정값이 있는 실행 중 LXC만 표시합니다. 한도 초과 시 여유 공간 차이는 생략합니다.",
@@ -311,6 +317,7 @@ impl Comparison {
 #[derive(Clone, Copy)]
 enum Metric {
     Cpu,
+    Vcpu,
     Ram,
     Root,
     Free,
@@ -323,9 +330,26 @@ enum Metric {
     Uptime,
 }
 
+fn vcpu_difference(current: &Item, base: &Item) -> Option<String> {
+    let a = estimated_vcpu(current)?;
+    let b = estimated_vcpu(base)?;
+    let mut gap = (a - b).abs();
+    // 할당량을 곱한 뒤 생기는 오차가 동률과 0.01 vCPU 경계를 바꾸지 않게 한다.
+    let tolerance = 2. * f64::EPSILON * a.max(b);
+    if gap <= tolerance {
+        return Some("동일".into());
+    }
+    if gap < 0.01 && gap + tolerance >= 0.01 {
+        gap = 0.01;
+    }
+    let sign = if a > b { "+" } else { "−" };
+    Some(format!("{sign}{}", vcpu_text(gap)))
+}
+
 impl Metric {
-    const ALL: [(Self, &'static str); 11] = [
+    const ALL: [(Self, &'static str); 12] = [
         (Self::Cpu, "CPU 사용률"),
+        (Self::Vcpu, "추정 vCPU 사용량"),
         (Self::Ram, "메모리 사용률"),
         (Self::Root, "LXC 루트 사용률"),
         (Self::Free, "LXC 루트 여유"),
@@ -395,6 +419,7 @@ impl Metric {
                 let (bu, bt) = guest_list::root(base)?;
                 (at.checked_sub(au)?, bt.checked_sub(bu)?)
             }
+            Self::Vcpu => return vcpu_difference(current, base),
             Self::Rx | Self::Tx | Self::Uptime => return None,
         };
         if !matches!(self, Self::Used | Self::Free) && (a == 0 || b == 0) {
@@ -417,6 +442,7 @@ impl Metric {
 
     fn value(self, i: &Item) -> Option<String> {
         match self {
+            Self::Vcpu => estimated_vcpu(i).map(vcpu_text),
             Self::Cpu | Self::Ram | Self::Root => self.ratio(i).map(|r| {
                 let shown = guest_list::displayed_percent(r);
                 if r > 0. && shown == 0. {
@@ -513,6 +539,71 @@ mod tests {
 
     fn item(id: u32) -> Item {
         serde_json::from_value(json!({"vmid":id,"type":"lxc","node":"west","name":"archive","status":"running","maxcpu":2,"cpu":0.42,"maxmem":2097152,"mem":1048576,"maxdisk":4294967296_u64,"netin":123,"netout":131072,"uptime":90060})).unwrap()
+    }
+
+    #[test]
+    fn vcpu_differences_use_allocations_not_percentage_points() {
+        let mut base = item(410);
+        let mut other = item(411);
+        base.guest.kind = "qemu".into();
+        base.cpu = Some(0.60);
+        base.maxcpu = Some(8);
+        other.cpu = Some(0.90);
+        assert_eq!(
+            Metric::Cpu.difference(&other, &base).as_deref(),
+            Some("+30.0%p")
+        );
+        assert_eq!(Metric::Vcpu.value(&base).as_deref(), Some("4.80 vCPU"));
+        assert_eq!(Metric::Vcpu.value(&other).as_deref(), Some("1.80 vCPU"));
+        assert_eq!(
+            Metric::Vcpu.difference(&other, &base).as_deref(),
+            Some("−3.00 vCPU")
+        );
+        assert_eq!(
+            Metric::Vcpu.difference(&base, &other).as_deref(),
+            Some("+3.00 vCPU")
+        );
+        for (a, n, b, m, expected) in [
+            (0.1, 3, 0.3, 1, "동일"),
+            (0.29, 1, 0.28, 1, "+0.01 vCPU"),
+            (0.28, 1, 0.29, 1, "−0.01 vCPU"),
+            (0.0, 5, 0.001, 2, "−0.01 vCPU 미만"),
+            (0.0002, 3, 0., 1, "+0.01 vCPU 미만"),
+            (0., 4, 0., 2, "동일"),
+        ] {
+            base.cpu = Some(a);
+            base.maxcpu = Some(n);
+            other.cpu = Some(b);
+            other.maxcpu = Some(m);
+            assert_eq!(
+                Metric::Vcpu.difference(&base, &other).as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn vcpu_comparison_distinguishes_stopped_or_unmeasured_guests_from_zero() {
+        let healthy = item(410);
+        let mut guest = item(411);
+        guest.cpu = Some(0.);
+        assert_eq!(Metric::Vcpu.value(&guest).as_deref(), Some("0.00 vCPU"));
+        for (status, allocation, ratio) in [
+            ("stopped", Some(4), Some(0.9)),
+            ("running", None, Some(0.35)),
+            ("running", Some(0), Some(0.1)),
+            ("running", Some(2), Some(f64::MAX)),
+            ("running", Some(2), Some(-0.1)),
+            ("running", Some(1), None),
+            ("running", Some(2), Some(f64::NAN)),
+        ] {
+            guest.guest.status = status.to_string();
+            guest.maxcpu = allocation;
+            guest.cpu = ratio;
+            assert_eq!(Metric::Vcpu.value(&guest), None);
+            assert_eq!(Metric::Vcpu.difference(&guest, &healthy), None);
+            assert_eq!(Metric::Vcpu.difference(&healthy, &guest), None);
+        }
     }
 
     #[test]
