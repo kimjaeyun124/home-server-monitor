@@ -167,7 +167,8 @@ impl State {
             return;
         }
         self.message = result.message;
-        self.log = (!result.log.is_empty() || (history.is_some() && self.error.is_empty()))
+        // 이력에서 연 로그는 조회가 실패해도 닫을 때 원래 위치로 돌아가야 한다.
+        self.log = (!result.log.is_empty() || history.is_some())
             .then(|| Viewer::new(&result.log, history, cx));
         if let Some(list) = result.projects {
             self.docker_sudo = result.docker_sudo;
@@ -483,6 +484,14 @@ impl Dashboard {
                             this.projects.unconfirmed = true;
                             this.projects.scroll.set_offset(Default::default());
                         }
+                        Err(reason) if history.is_some() => this.projects.show(
+                            Response {
+                                error: reason.into(),
+                                ..Default::default()
+                            },
+                            history,
+                            cx,
+                        ),
                         Err(reason) => this.projects.error = reason.into(),
                     }
                 }
