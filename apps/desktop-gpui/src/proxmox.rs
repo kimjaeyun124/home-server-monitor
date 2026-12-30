@@ -25,6 +25,7 @@ pub struct State {
     pub snapshot_job: Option<Guest>,
     pub error: Option<&'static str>,
     pub updated: Option<String>,
+    inventory_at: Option<Instant>,
     next: Option<Instant>,
     pub node: node::Overview,
     node_session: Arc<()>,
@@ -90,6 +91,11 @@ impl State {
 
     pub fn stop_node(&mut self) {
         self.node = Default::default();
+        self.inventory_at = None;
+        for item in &mut self.items {
+            item.receive_rate = None;
+            item.send_rate = None;
+        }
         // 이미 전송한 조회는 완료될 때까지 자리를 유지하고, 그 결과만 무효화한다.
         self.node_session = Arc::new(());
     }
@@ -154,6 +160,25 @@ impl State {
                 .iter()
                 .any(|i| i.guest == *target && power.allowed(i))
     }
+    fn accept_timed(&mut self, result: Result<(Vec<Item>, Instant)>) {
+        let result = result.map(|(mut items, at)| {
+            // 본체 속도와 같은 간격만 인정한다. 절전 복귀나 연속 클릭은 새 기준으로 삼는다.
+            let seconds = self
+                .inventory_at
+                .replace(at)
+                .and_then(|old| at.checked_duration_since(old))
+                .map(|interval| interval.as_secs_f64())
+                .filter(|s| (0.05..=20.).contains(s));
+            for item in &mut items {
+                (item.receive_rate, item.send_rate) = seconds
+                    .and_then(|elapsed| guest_rates(&self.items, item, elapsed))
+                    .unwrap_or_default();
+            }
+            items
+        });
+        self.accept(result);
+    }
+
     fn accept(&mut self, result: Result<Vec<Item>>) {
         self.next = Some(Instant::now() + Duration::from_secs(5));
         match result {
@@ -168,6 +193,25 @@ impl State {
             }
         }
     }
+}
+
+fn guest_rates(previous: &[Item], item: &Item, seconds: f64) -> Option<(Option<f64>, Option<f64>)> {
+    // inventory는 VMID 중복을 거부하고 오름차순으로 정렬한다.
+    let index = previous
+        .binary_search_by_key(&item.guest.vmid, |i| i.guest.vmid)
+        .ok()?;
+    let old = &previous[index];
+    let uptime = old.uptime?;
+    if item.guest.status != "running"
+        || item.guest != old.guest
+        || uptime == 0
+        || item.uptime? <= uptime
+    {
+        return None;
+    }
+    let rate =
+        |now: Option<u64>, before: Option<u64>| Some(now?.checked_sub(before?)? as f64 / seconds);
+    Some((rate(item.netin, old.netin), rate(item.netout, old.netout)))
 }
 
 fn task<T: Send + 'static>(
@@ -239,18 +283,26 @@ impl Monitor {
         let Some(client) = self.pve.client.clone() else {
             return;
         };
+        let session = Arc::downgrade(&self.pve.node_session);
         task(
             self,
             cx,
             "목록 갱신 중",
-            move || client.list(),
-            |m, items, cx| m.pve_inventory(items, cx),
+            move || client.timed_list(),
+            move |m, items, cx| {
+                if session.upgrade().is_none() || m.paused || !m.pve.active {
+                    // 정지 중 재개 요청이 기존 조회에 막혔다면 다음 틱에 다시 조회한다.
+                    m.pve.next = Some(Instant::now());
+                    return;
+                }
+                m.pve_inventory(items, cx);
+            },
         );
     }
 
     // 목록 조회 성공 주기에만 본체를 측정한다. 느린 SSH가 API 작업을 점유하지 않는다.
-    fn pve_inventory(&mut self, items: Result<Vec<Item>>, cx: &mut Context<Self>) {
-        self.pve.accept(items);
+    fn pve_inventory(&mut self, items: Result<(Vec<Item>, Instant)>, cx: &mut Context<Self>) {
+        self.pve.accept_timed(items);
         if self.paused {
             return;
         }
@@ -284,24 +336,30 @@ impl Monitor {
             return;
         }
         self.pve.notice = None;
+        let session = (!self.paused).then(|| Arc::downgrade(&self.pve.node_session));
         task(
             self,
             cx,
             "서버 확인 중",
             move || {
                 let client = Client::new(&profile)?;
-                let items = client.list()?;
+                let items = client.timed_list()?;
                 keychain::save(&profile)?;
                 Ok::<_, &'static str>((client, items))
             },
-            |m, result, cx| match result {
+            move |m, result, cx| match result {
                 Ok((client, items)) => {
+                    let current = !m.paused && session.and_then(|s| s.upgrade()).is_some();
                     m.pve = State {
                         active: true,
                         client: Some(Arc::new(client)),
                         ..Default::default()
                     };
-                    m.pve_inventory(Ok(items), cx);
+                    if current {
+                        m.pve_inventory(Ok(items), cx);
+                    } else {
+                        m.pve.next = Some(Instant::now());
+                    }
                     m.pve.notice = Some("기본 서버로 저장했습니다.".into());
                 }
                 Err(e) => m.pve.notice = Some(format!("저장 실패 · {e}")),
@@ -426,6 +484,132 @@ mod tests {
             ))
             .unwrap(),
         )
+    }
+
+    fn traffic_item(uptime: u64, bytes: u64) -> Item {
+        serde_json::from_value(json!({
+            "node":"lab", "vmid":12, "type":"qemu", "name":"api", "status":"running",
+            "uptime":uptime, "netin":bytes, "netout":bytes
+        }))
+        .unwrap()
+    }
+
+    fn observe(p: &mut State, at: Instant, item: Item) -> (Option<f64>, Option<f64>) {
+        p.accept_timed(Ok((vec![item], at)));
+        (p.items[0].receive_rate, p.items[0].send_rate)
+    }
+
+    #[test]
+    fn traffic_uses_elapsed_seconds_and_recovers_each_counter_independently() {
+        let mut p = connected();
+        let start = Instant::now();
+        for (ms, rx, tx, expected) in [
+            (0, Some(u64::MAX - 5), Some(100), (None, None)),
+            (2500, Some(u64::MAX), Some(100), (Some(2.), Some(0.))),
+            (3500, Some(5), Some(110), (None, Some(10.))),
+            (4500, Some(8), Some(10), (Some(3.), None)),
+            (5500, None, Some(11), (None, Some(1.))),
+            (6500, Some(12), Some(13), (None, Some(2.))),
+            (7500, Some(13), None, (Some(1.), None)),
+            (8500, Some(13), Some(15), (Some(0.), None)),
+        ] {
+            let mut item = traffic_item(10 + ms / 1000, 0);
+            item.netin = rx;
+            item.netout = tx;
+            assert_eq!(
+                observe(&mut p, start + Duration::from_millis(ms), item),
+                expected,
+                "{ms} ms"
+            );
+        }
+    }
+
+    #[test]
+    fn traffic_rebases_after_an_invalid_interval() {
+        let start = Instant::now();
+        for (ms, expected) in [
+            (0, None),
+            (49, None),
+            (50, Some(400.)),
+            (20_000, Some(1.)),
+            (20_001, None),
+        ] {
+            let mut p = connected();
+            observe(&mut p, start, traffic_item(100, 10));
+            let at = start + Duration::from_millis(ms);
+            assert_eq!(
+                observe(&mut p, at, traffic_item(101, 30)),
+                (expected, expected),
+                "{ms} ms"
+            );
+            assert_eq!(
+                observe(&mut p, at + Duration::from_secs(1), traffic_item(102, 32)),
+                (Some(2.), Some(2.))
+            );
+        }
+    }
+
+    #[test]
+    fn traffic_requires_the_same_running_guest_and_advancing_uptime() {
+        let previous = [traffic_item(100, 10)];
+        let changes: &[fn(&mut Item)] = &[
+            |i| i.guest.node = "other".into(),
+            |i| i.guest.name = "replacement".into(),
+            |i| i.guest.kind = "lxc".into(),
+            |i| i.guest.vmid += 1,
+            |i| i.guest.status = "stopped".into(),
+            |i| i.uptime = None,
+            |i| i.uptime = Some(100),
+            |i| i.uptime = Some(1),
+        ];
+        for change in changes {
+            let mut item = traffic_item(105, 20);
+            change(&mut item);
+            assert!(guest_rates(&previous, &item, 5.).is_none());
+        }
+        for uptime in [None, Some(0)] {
+            let mut old = traffic_item(100, 10);
+            old.uptime = uptime;
+            assert!(guest_rates(&[old], &traffic_item(105, 20), 5.).is_none());
+        }
+        let mut stopped = traffic_item(100, 10);
+        stopped.guest.status = "stopped".into();
+        let mut later = stopped.clone();
+        later.uptime = Some(105);
+        assert!(guest_rates(&[stopped], &later, 5.).is_none());
+    }
+
+    #[test]
+    fn traffic_survives_ssh_failure_but_resets_on_pause_api_failure_or_replacement() {
+        let start = Instant::now();
+        let poll = |p: &mut State, n| {
+            observe(
+                p,
+                start + Duration::from_secs(n),
+                traffic_item(100 + n, 10 * n),
+            )
+        };
+        let resets: &[fn(&mut State)] = &[
+            State::stop_node,
+            |p| p.accept_timed(Err("목록 조회 실패")),
+            |p| *p = connected(),
+        ];
+        for reset in resets {
+            let mut p = connected();
+            poll(&mut p, 0);
+            let pending = p.begin_node().unwrap();
+            assert!(p.finish_node(&pending, Err("SSH 실패")));
+            assert_eq!(poll(&mut p, 1), (Some(10.), Some(10.)));
+            reset(&mut p);
+            assert!(pending.upgrade().is_none());
+            assert!(
+                p.items
+                    .iter()
+                    .all(|i| i.receive_rate.is_none() && i.send_rate.is_none())
+            );
+            assert_eq!(poll(&mut p, 2), (None, None));
+            assert_eq!(poll(&mut p, 3), (Some(10.), Some(10.)));
+        }
     }
 
     #[test]

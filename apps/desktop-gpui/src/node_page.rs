@@ -27,6 +27,26 @@ fn speed(n: f64) -> String {
     }
 }
 
+fn guest_traffic_line(item: &Item, selected: Metric) -> Div {
+    row().gap(px(14.)).flex_wrap().children(
+        [(Metric::Receive, "수신"), (Metric::Send, "송신")]
+            .into_iter()
+            .map(|(metric, title)| {
+                let value = match metric.read(item) {
+                    None => "—".into(),
+                    Some(n) if n > 0. && n < 1. => "1 B/s 미만".into(),
+                    Some(n) => speed(n),
+                };
+                let text = format!("{title} {value}");
+                if metric == selected {
+                    bold(text, 13.).text_color(rgb(CPU))
+                } else {
+                    label(text, 13., MUTED)
+                }
+            }),
+    )
+}
+
 fn title(path: &str, text: &'static str) -> Div {
     row()
         .gap(px(6.))
@@ -357,6 +377,7 @@ impl Dashboard {
         let display = ranking.display(items, &node.node);
         let root = ranking.metric == Metric::Root;
         let vcpu = ranking.metric == Metric::Vcpu;
+        let traffic = matches!(ranking.metric, Metric::Receive | Metric::Send);
         let anchor = gpui::ScrollAnchor::for_handle(self.node_scroll.clone());
         let mut panel = card().p(px(16.)).gap(px(10.)).child(
             row()
@@ -414,6 +435,8 @@ impl Dashboard {
                             (Metric::Ratio, "메모리 사용률"),
                             (Metric::Root, "LXC 루트 사용률"),
                             (Metric::Vcpu, "vCPU 환산 사용량"),
+                            (Metric::Receive, "수신"),
+                            (Metric::Send, "송신"),
                         ]
                         .into_iter()
                         .enumerate()
@@ -439,6 +462,13 @@ impl Dashboard {
                         )
                     }),
             );
+        if traffic {
+            panel = panel.child(label(
+                "Proxmox API의 두 목록 사이 게스트별 평균 속도입니다. 본체의 물리 인터페이스와 집계 범위가 다릅니다.",
+                12.,
+                MUTED,
+            ));
+        }
         if let Some(message) = display.empty_message {
             return panel.child(label(message, 13., MUTED));
         }
@@ -453,7 +483,9 @@ impl Dashboard {
             let cpu = Metric::Cpu.read(item);
             let ratio = Metric::Ratio.read(item);
             let cpu_text = cpu.map_or_else(|| "—".into(), guest_usage_percent);
-            let detail = if root {
+            let detail = if traffic {
+                Some(guest_traffic_line(item, ranking.metric))
+            } else if root {
                 Some(guest_root_line(item))
             } else if vcpu
                 && let (Some(used), Some(allocated)) = (Metric::Vcpu.read(item), item.maxcpu)
@@ -585,6 +617,8 @@ enum Metric {
     Ratio,
     Root,
     Vcpu,
+    Receive,
+    Send,
 }
 
 impl Metric {
@@ -592,6 +626,8 @@ impl Metric {
         match self {
             Self::Cpu => item.cpu.filter(|n| n.is_finite() && *n >= 0.),
             Self::Memory => item.mem.map(|m| m as f64),
+            Self::Receive => item.receive_rate,
+            Self::Send => item.send_rate,
             Self::Ratio => Some(item.mem? as f64 / item.maxmem.filter(|m| *m > 0)? as f64),
             Self::Root => {
                 let (used, total) = guest_root(item)?;
@@ -645,7 +681,7 @@ impl Ranking {
                 };
                 (running, rows.len(), scope)
             }
-            Metric::Cpu | Metric::Memory | Metric::Ratio => {
+            Metric::Cpu | Metric::Memory | Metric::Ratio | Metric::Receive | Metric::Send => {
                 // 내림차순 정렬에서 실제 0까지 측정값이 먼저 오고 미측정 행은 끝에 모인다.
                 let measured = rows.partition_point(|item| self.metric.read(item).is_some());
                 (rows.len(), measured, "측정")
@@ -672,6 +708,9 @@ impl Ranking {
                 "이 노드에서 CPU 사용률과 할당 vCPU 수가 확인된 실행 중인 게스트가 없습니다."
             }
             _ if running == 0 => "이 노드에서 실행 중인 게스트가 없습니다.",
+            Metric::Receive | Metric::Send => {
+                "선택한 방향의 속도를 계산하려면 실행 중인 게스트의 연속 측정값이 필요합니다."
+            }
             _ => "선택한 항목의 측정값이 없습니다.",
         });
         RankingDisplay {
@@ -725,6 +764,48 @@ mod tests {
 
     fn displayed_ids(display: &RankingDisplay<'_>) -> Vec<u32> {
         display.rows.iter().map(|item| item.guest.vmid).collect()
+    }
+
+    #[test]
+    fn traffic_ranks_local_running_guests_by_direction_before_rounding() {
+        let mut items = fixtures();
+        let mut ranking = Ranking {
+            metric: Metric::Receive,
+            ..Ranking::default()
+        };
+        let first = ranking.display(&items, "lab");
+        assert!(first.rows.is_empty());
+        assert!(first.empty_message.unwrap().contains("연속 측정"));
+        assert_eq!(first.toggle, Some("모두 펼치기"));
+
+        for item in &mut items {
+            (item.receive_rate, item.send_rate) = match item.guest.vmid {
+                13 => (Some(10.), Some(1.2)),
+                12 => (Some(10.), Some(1.1)),
+                8 => (None, Some(2.)),
+                14 => (Some(0.), Some(0.)),
+                _ => (Some(100.), Some(100.)),
+            };
+        }
+        let receive = ranking.display(&items, "lab");
+        assert_eq!(receive.caption, "전체 4대  ·  측정 3대");
+        assert_eq!(displayed_ids(&receive), [12, 13, 14]);
+        ranking.expanded = true;
+        assert_eq!(
+            displayed_ids(&ranking.display(&items, "lab")),
+            [12, 13, 14, 8]
+        );
+
+        ranking.metric = Metric::Send;
+        ranking.expanded = false;
+        let send = ranking.display(&items, "lab");
+        assert_eq!(send.caption, "전체 4대  ·  측정 4대 중 상위 3대");
+        assert_eq!(displayed_ids(&send), [8, 13, 12]);
+        ranking.expanded = true;
+        assert_eq!(
+            displayed_ids(&ranking.display(&items, "lab")),
+            [8, 13, 12, 14]
+        );
     }
 
     #[test]
