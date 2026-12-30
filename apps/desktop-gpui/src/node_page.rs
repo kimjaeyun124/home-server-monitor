@@ -27,6 +27,14 @@ fn speed(n: f64) -> String {
     }
 }
 
+pub(super) fn guest_speed(n: f64) -> String {
+    if n > 0. && n < 1. {
+        "1 B/s 미만".into()
+    } else {
+        speed(n)
+    }
+}
+
 fn guest_traffic_line(item: &Item, selected: Metric) -> Div {
     row().gap(px(14.)).flex_wrap().children(
         [(Metric::Receive, "수신"), (Metric::Send, "송신")]
@@ -34,8 +42,7 @@ fn guest_traffic_line(item: &Item, selected: Metric) -> Div {
             .map(|(metric, title)| {
                 let value = match metric.read(item) {
                     None => "—".into(),
-                    Some(n) if n > 0. && n < 1. => "1 B/s 미만".into(),
-                    Some(n) => speed(n),
+                    Some(n) => guest_speed(n),
                 };
                 let text = format!("{title} {value}");
                 if metric == selected {
