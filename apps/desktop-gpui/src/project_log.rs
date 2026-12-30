@@ -270,6 +270,12 @@ impl Viewer {
             .map_or(0..self.lines.len(), |s| s.range.clone())
     }
 
+    fn has_line_filter(&self, cx: &Context<Dashboard>) -> bool {
+        self.scope.is_some()
+            || self.range().len() < self.lines.len()
+            || !self.search.read(cx).text.trim().is_empty()
+    }
+
     fn enter_stage(&mut self, start: usize, cx: &mut Context<Dashboard>) {
         if self.scope != Some(Marker::Step)
             || self.stage.is_some()
@@ -495,7 +501,7 @@ impl Viewer {
         } else {
             ""
         };
-        let can_reveal = self.context.is_none() && self.results.len() < self.lines.len();
+        let can_reveal = self.context.is_none() && self.has_line_filter(cx);
         let entry = row()
             .items_start()
             .gap(px(10.))
@@ -677,7 +683,7 @@ impl Viewer {
             }
             return bar;
         }
-        if self.results.len() != self.lines.len() {
+        if self.has_line_filter(cx) {
             bar = bar.child(label(format!("결과 {}줄", self.results.len()), 12., MUTED).ml_auto());
             if !self.results.is_empty() {
                 bar = bar.child(label("·  줄 선택 시 문맥 보기", 12., MUTED))
@@ -980,7 +986,7 @@ impl Dashboard {
                     };
                     v.enter_stage(v.results[index], cx);
                     w.focus(&self.focus, cx);
-                } else if v.results.len() < v.lines.len() && !v.results.is_empty() {
+                } else if v.has_line_filter(cx) && !v.results.is_empty() {
                     v.reveal(if k.modifiers.shift {
                         v.results[v.results.len() - 1]
                     } else {
