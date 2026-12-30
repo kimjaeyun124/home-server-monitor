@@ -75,15 +75,17 @@ fn reference(body: &str) -> Option<(&str, Expression)> {
     Some((name, expression))
 }
 
-// 표시용 탐색에서만 주석과 블록 매핑 키를 제외한다. 원본 YAML은 그대로 배포한다.
+// 표시용 탐색에서만 주석과 매핑 키를 제외한다. 원본 YAML은 그대로 배포한다.
 #[derive(Default)]
 struct CommentContext {
     quote: Option<u8>,
     block_indent: Option<usize>,
+    flow_keys: Vec<std::ops::Range<usize>>,
 }
 
 impl CommentContext {
     fn content<'a>(&mut self, source: &'a str) -> &'a str {
+        self.flow_keys.clear();
         let trimmed = source.trim_start();
         let indent = source.len() - trimmed.len();
         if trimmed.is_empty() || self.block_indent.is_some_and(|base| indent > base) {
@@ -99,6 +101,9 @@ impl CommentContext {
             .unwrap_or(trimmed)
             .trim_start();
         let block_entry = self.quote.is_none() && !item.starts_with(['[', '{', '?']);
+        // 값의 첫 문자에서 시작한 묶음만 해석한다. 명령 안의 JSON은 문자열이다.
+        let mut flow_start = self.quote.is_none().then_some(source.len() - item.len());
+        let mut flow: Vec<(u8, Option<usize>)> = Vec::new();
         let mut value_start = 0;
         let mut content = source;
         let mut bytes = source.bytes().enumerate().peekable();
@@ -123,6 +128,43 @@ impl CommentContext {
                     content = &source[..i];
                     break;
                 }
+                (None, b'[' | b'{') if flow_start == Some(i) || !flow.is_empty() => {
+                    if byte == b'{' && prev == b'$' {
+                        // 기본값에 포함된 쉼표와 콜론은 매핑 구분자가 아니다.
+                        flow.push((b'$', None));
+                    } else {
+                        // 복합 키는 경계가 확실한 단일 문자열 키로 취급하지 않는다.
+                        if let Some((_, key)) = flow.last_mut() {
+                            *key = None;
+                        }
+                        flow.push((byte, (byte == b'{').then_some(i + 1)));
+                    }
+                }
+                (None, b'}' | b']') if !flow.is_empty() => {
+                    if !matches!(
+                        (flow.pop(), byte),
+                        (Some((b'{' | b'$', _)), b'}') | (Some((b'[', _)), b']')
+                    ) {
+                        self.flow_keys.clear();
+                        flow.clear();
+                    }
+                }
+                (None, b',') if !flow.is_empty() => {
+                    if let Some((b'{', key)) = flow.last_mut() {
+                        *key = Some(i + 1);
+                    }
+                }
+                (None, b':') if !flow.is_empty() => {
+                    if let Some((b'{', key)) = flow.last_mut()
+                        && (matches!(prev, b'\'' | b'"')
+                            || bytes
+                                .peek()
+                                .is_some_and(|(_, b)| matches!(b, b' ' | b'\t' | b',' | b'}')))
+                        && let Some(start) = key.take()
+                    {
+                        self.flow_keys.push(start - value_start..i - value_start);
+                    }
+                }
                 (None, b':')
                     if block_entry
                         && value_start == 0
@@ -131,11 +173,16 @@ impl CommentContext {
                             .is_none_or(|(_, next)| matches!(next, b' ' | b'\t')) =>
                 {
                     value_start = i + 1;
+                    flow_start = Some(source.len() - source[value_start..].trim_start().len());
                 }
                 _ => {}
             }
         }
 
+        // 닫히지 않은 한 줄 입력은 키와 값을 단정하지 않는다.
+        if !flow.is_empty() {
+            self.flow_keys.clear();
+        }
         // |-, >+2 같은 블록 머리 뒤의 들여쓴 줄은 그대로 탐색한다.
         if self.quote.is_none()
             && let Some(marker) = content.split_ascii_whitespace().next_back()
@@ -156,10 +203,15 @@ fn candidates(yaml: &str) -> Vec<Candidate> {
     let mut comments = CommentContext::default();
     for (line, source) in yaml.lines().enumerate() {
         let source = comments.content(source);
+        let mut keys = comments.flow_keys.iter().peekable();
         // 한 줄 단위로 짝이 맞는 중괄호만 처리한다. 깊은 중첩에도 재귀 호출을 하지 않는다.
         stack.clear();
         let mut bytes = source.bytes().enumerate().peekable();
         while let Some((i, b)) = bytes.next() {
+            if let Some(key) = keys.next_if(|key| key.start == i) {
+                while bytes.next_if(|(pos, _)| *pos < key.end).is_some() {}
+                continue;
+            }
             let found = match b {
                 b'$' if bytes.next_if(|(_, b)| *b == b'$').is_some() => continue,
                 b'$' if bytes.next_if(|(_, b)| *b == b'{').is_some() => {
@@ -558,6 +610,63 @@ items:
                 ("FALLBACK", 5, 1, Expression::Nested),
             ]
         );
+    }
+
+    #[test]
+    fn flow_mapping_keys_do_not_change_value_priority_count_or_first_line() {
+        let yaml = r###"labels: {"app.${TAG:?unused}": "${VALUE:-x}", "app.$SHORT":"$VALUE"}
+environment: { $NAME: "$NAME", 'prefix, ''a'': ${OTHER}': "${TAG:-${FALLBACK}}" } # $OFF
+extra: [{ "$VALUE": "$VALUE" }, {"sub": {"$EXCLUDED": "$NAME"}}]"###;
+        let rows = candidates(yaml);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.name.as_str(), r.first, r.count, r.expression))
+                .collect::<Vec<_>>(),
+            [
+                ("VALUE", 1, 3, Expression::Direct),
+                ("NAME", 2, 2, Expression::Direct),
+                ("TAG", 2, 1, Expression::Default),
+                ("FALLBACK", 2, 1, Expression::Nested),
+            ]
+        );
+    }
+
+    #[test]
+    fn quoted_lists_and_commands_preserve_interpolation_that_looks_like_yaml_keys() {
+        let yaml = r###"labels: ["prefix.$PART=$VALUE", "json={\"$BODY\":\"$VALUE\"}"]
+command: echo {"$JSON": "$ARG"}
+script: |
+  {"$SCRIPT": "$LITERAL"}
+items:
+  - { "$OMIT": "https://example.invalid:$PORT/${PATHNAME:-home}", "$SKIP": "$KEEP: here" }
+  - ["$PRESERVE: $ALSO", { "한글.$EXCLUDE": "$LAST" }]"###;
+        let names = candidates(yaml)
+            .into_iter()
+            .map(|c| c.name)
+            .collect::<BTreeSet<_>>();
+        let expected = [
+            "PART", "VALUE", "BODY", "JSON", "ARG", "SCRIPT", "LITERAL", "PORT", "PATHNAME",
+            "KEEP", "PRESERVE", "ALSO", "LAST",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<BTreeSet<_>>();
+        assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn unfinished_flow_falls_back_without_leaking_key_offsets_to_the_next_line() {
+        for yaml in [
+            "x: { $KEY: $VALUE\ny: $NEXT",
+            "x: [{ $KEY: $VALUE ]\ny: $NEXT",
+            "x: [{ $KEY: $VALUE }\ny: $NEXT",
+        ] {
+            let rows = candidates(yaml);
+            assert_eq!(
+                rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+                ["KEY", "VALUE", "NEXT"]
+            );
+        }
     }
 
     #[test]
