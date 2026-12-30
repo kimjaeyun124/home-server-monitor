@@ -202,8 +202,14 @@ fn container_line(
     session: Option<&std::sync::Weak<()>>,
     cx: &Context<Dashboard>,
 ) -> Div {
+    use crate::ssh::Health;
     let (status, color) = match c.state.as_str() {
-        "running" => ("실행 중", GREEN),
+        "running" => match p.catalog.as_ref().and_then(|catalog| catalog.health(&c.id)) {
+            Some(Health::Unhealthy) => ("실행 · 검사 실패", ORANGE),
+            Some(Health::Starting) => ("실행 · 검사 중", MUTED),
+            Some(Health::Healthy) => ("실행 · 검사 정상", GREEN),
+            None => ("실행 중", GREEN),
+        },
         "paused" => ("일시 정지", ORANGE),
         "exited" | "dead" | "stopped" => ("정지", MUTED),
         "removing" => ("제거 중", MUTED),
@@ -572,6 +578,7 @@ impl Dashboard {
 
     fn runtime_filters(&self, results: &Results<'_>, cx: &Context<Self>) -> Div {
         let p = &self.delivery;
+        let failed = runtime_filter::filters_failures(&p.search.read(cx).text);
         let mut line = row().gap(px(5.)).flex_wrap();
         if let Some(group) = &p.filter.group {
             line = line
@@ -614,6 +621,40 @@ impl Dashboard {
                             this.delivery.filter.attention = !this.delivery.filter.attention;
                             this.delivery.go_to(0, cx);
                         })),
+                )
+                .when(
+                    failed || (p.filter.scope != Scope::Swarm && !p.filter.attention),
+                    |v| {
+                        v.child(
+                            button("runtime-health", "검사 실패", failed)
+                                .role(gpui::Role::Button)
+                                .aria_label(if failed {
+                                    "검사 실패 조건 해제"
+                                } else {
+                                    "검사 실패 컨테이너만 표시"
+                                })
+                                .tooltip(|_, cx| {
+                                    cx.new(|_| {
+                                        console::ToolLabel(
+                                            "검색 조건  ·  검사:실패  검사:정상  검사:진행".into(),
+                                        )
+                                    })
+                                    .into()
+                                })
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    let search = &this.delivery.search;
+                                    let input = search.read(cx);
+                                    if input.composing() {
+                                        return;
+                                    }
+                                    let enabled = !runtime_filter::filters_failures(&input.text);
+                                    let text = runtime_filter::with_failures(&input.text, enabled);
+                                    let focus = input.focus.clone();
+                                    search.update(cx, |f, c| f.set(text, c));
+                                    w.focus(&focus, cx);
+                                })),
+                        )
+                    },
                 )
                 .child(div().ml_auto())
                 .when(changed, |v| {

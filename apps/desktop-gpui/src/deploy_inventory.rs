@@ -3,7 +3,7 @@ use super::{Destination, INVALID, Result, guest::GuestRoute, read_docker, valid_
 use std::collections::{BTreeMap, HashSet};
 
 // Swarm이 꺼져 있거나 이 노드가 작업자여도 로컬 컨테이너는 볼 수 있어야 한다.
-const INVENTORY: &str = r#"docker_read 8 ps -a --no-trunc --format '[{{json .ID}},{{json .Names}},{{json .Image}},{{json .State}},{{json .CreatedAt}},{{json (.Label "com.docker.compose.project")}},{{json (.Label "com.docker.swarm.service.id")}},{{json (.Label "com.docker.swarm.service.name")}}]' || exit $?
+const INVENTORY: &str = r#"docker_read 8 ps -a --no-trunc --format '[{{json .ID}},{{json .Names}},{{json .Image}},{{json .State}},{{json .CreatedAt}},{{json (.Label "com.docker.compose.project")}},{{json (.Label "com.docker.swarm.service.id")}},{{json (.Label "com.docker.swarm.service.name")}},{{json .Status}}]' || exit $?
 printf '\036'
 case "$(docker_read 4 info --format '{{.Swarm.LocalNodeState}}/{{.Swarm.ControlAvailable}}' 2>/dev/null)" in
   active/true) printf 'manager\n'; docker_read 7 service ls --format '[{{json .ID}},{{json .Name}},{{json .Image}},{{json .Replicas}}]' || printf '\036partial' ;;
@@ -39,9 +39,14 @@ pub struct Catalog {
     pub services: Vec<Service>,
     pub local: Vec<Container>,
     pub partial: bool,
+    health_by_id: BTreeMap<String, super::Health>,
 }
 
 impl Catalog {
+    pub fn health(&self, id: &str) -> Option<super::Health> {
+        self.health_by_id.get(id).copied()
+    }
+
     // 로그는 같은 그룹에서 확인한 전체 ID로만 연다. 교체된 동명 컨테이너는 포함하지 않는다.
     pub fn log_target(&self, project: Option<&str>, id: &str) -> Option<super::Target> {
         if !valid_id(id) {
@@ -56,20 +61,33 @@ impl Catalog {
             id: c.id.clone(),
             name: c.name.clone(),
             state: c.state.clone(),
-            health: None,
+            health: self.health(&c.id),
             project: project.map(str::to_owned),
             image: c.image.clone(),
         }))
     }
 }
 
-fn fields<const N: usize>(line: &str) -> Result<[String; N]> {
+fn validated_fields(line: &str) -> Result<Vec<String>> {
     let values: Vec<String> = serde_json::from_str(line).map_err(|_| INVALID)?;
     if values
         .iter()
         .any(|s| s.len() > 1024 || s.chars().any(char::is_control))
     {
         return Err(INVALID);
+    }
+    Ok(values)
+}
+
+fn fields<const N: usize>(line: &str) -> Result<[String; N]> {
+    validated_fields(line)?.try_into().map_err(|_| INVALID)
+}
+
+fn container_fields(line: &str) -> Result<[String; 9]> {
+    let mut values = validated_fields(line)?;
+    // 이전 8열 응답에는 Docker 검사 결과가 없다.
+    if values.len() == 8 {
+        values.push(String::new());
     }
     values.try_into().map_err(|_| INVALID)
 }
@@ -111,6 +129,7 @@ fn parse(data: &[u8]) -> Result<Catalog> {
         Some("partial" | "manager") => result.partial = true,
         _ => return Err(INVALID),
     }
+    let mut container_ids = HashSet::new();
     for (i, line) in local.lines().enumerate() {
         let [
             id,
@@ -121,13 +140,21 @@ fn parse(data: &[u8]) -> Result<Catalog> {
             project,
             service,
             swarm_name,
-        ] = fields(line)?;
-        if !valid_id(&id) || name.is_empty() || i >= 2048 {
+            status,
+        ] = container_fields(line)?;
+        if !valid_id(&id)
+            || name.is_empty()
+            || i >= 2048
+            || !container_ids.insert(id.to_ascii_lowercase())
+        {
             return Err(INVALID);
         }
         // 관리 노드의 목록에 실제로 있는 서비스만 중복 제거한다.
         if swarm_id(&service) && ids.contains(&service[..12]) {
             continue;
+        }
+        if let Some(health) = super::Health::from_status(&state, &status) {
+            result.health_by_id.insert(id.clone(), health);
         }
         let container = Container {
             id,
@@ -192,11 +219,93 @@ pub fn tasks(route: GuestRoute, id: &str) -> Result<Vec<Task>> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Health, Target};
     use super::*;
+
+    impl Catalog {
+        pub(crate) fn from_test_snapshot(data: &[u8]) -> Self {
+            parse(data).unwrap()
+        }
+    }
 
     fn container(n: char, project: &str, swarm: &str) -> String {
         let id = n.to_string().repeat(64);
         format!(r#"["{id}","web-{n}","demo","running","now","{project}","{swarm}",""]"#)
+    }
+
+    fn with_status(row: String, status: &str) -> String {
+        let mut fields: Vec<String> = serde_json::from_str(&row).unwrap();
+        fields.push(status.into());
+        serde_json::to_string(&fields).unwrap()
+    }
+
+    #[test]
+    fn health_follows_the_full_id_into_logs_for_mixed_row_formats() {
+        assert!(INVENTORY.contains("{{json .Status}}]"));
+        let a = "a".repeat(64);
+        let b = "a".repeat(63) + "b";
+        let rows = [
+            with_status(container('a', "web", ""), "Up 1 hour (healthy)"),
+            with_status(
+                container('a', "", "").replace(&a, &b),
+                "Up 1 hour (unhealthy)",
+            ),
+            with_status(container('c', "", ""), "Up 5 seconds (health: starting)"),
+            container('d', "", ""),
+        ]
+        .join("\n");
+        let catalog = parse(format!("{rows}\n\x1einactive").as_bytes()).unwrap();
+        assert_eq!(catalog.health(&a[..12]), None);
+        for (project, id, expected) in [
+            (Some("web"), a, Some(Health::Healthy)),
+            (None, b, Some(Health::Unhealthy)),
+            (None, "c".repeat(64), Some(Health::Starting)),
+            (None, "d".repeat(64), None),
+        ] {
+            assert_eq!(catalog.health(&id), expected);
+            let Some(Target::Logs(target)) = catalog.log_target(project, &id) else {
+                panic!("로그 대상을 찾을 수 없습니다");
+            };
+            assert_eq!(target.id, id);
+            assert_eq!(target.health, expected);
+        }
+    }
+
+    #[test]
+    fn excludes_stopped_ambiguous_and_deduplicated_swarm_health() {
+        let sid = "s".repeat(25);
+        let rows = [
+            with_status(
+                container('a', "", "").replace("running", "exited"),
+                "Up 1 hour (healthy)",
+            ),
+            with_status(container('b', "", ""), "Up 1 hour (healthy) (unhealthy)"),
+            with_status(container('c', "", &sid), "Up 1 hour (unhealthy)"),
+        ]
+        .join("\n");
+        let data = format!(
+            "{rows}\n\x1emanager\n[\"{}\",\"site\",\"demo\",\"1/1\"]",
+            &sid[..12]
+        );
+        let catalog = parse(data.as_bytes()).unwrap();
+        assert_eq!(catalog.local.len(), 2);
+        for id in ["a", "b", "c"] {
+            assert_eq!(catalog.health(&id.repeat(64)), None);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_status_fields_and_duplicate_container_ids() {
+        let row = with_status(container('a', "web", ""), "Up 1 hour (healthy)");
+        for invalid in [
+            with_status(row.clone(), "extra"),
+            with_status(container('b', "", ""), "Up 1 hour\n(healthy)"),
+            with_status(container('b', "", ""), &"x".repeat(1025)),
+            format!("{row}\n{}", container('a', "", "")),
+            format!("{row}\n{}", container('A', "", "")),
+        ] {
+            assert!(parse(format!("{invalid}\n\x1einactive").as_bytes()).is_err());
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! 실행 현황은 Compose 컨테이너와 Swarm 서비스, 개별 컨테이너를 한 항목씩 센다.
 use super::{Catalog, Container};
+use crate::ssh::Health;
 use crate::ssh::inventory::Service;
 use std::collections::BTreeMap;
 
@@ -53,6 +54,31 @@ fn inactive(c: &Container) -> bool {
     )
 }
 
+const FAILED: &str = "검사:실패";
+
+pub(super) fn filters_failures(query: &str) -> bool {
+    query.split_whitespace().any(|term| term == FAILED)
+}
+
+fn health_term(word: &str) -> Option<Health> {
+    match word {
+        FAILED => Some(Health::Unhealthy),
+        "검사:정상" => Some(Health::Healthy),
+        "검사:진행" => Some(Health::Starting),
+        _ => None,
+    }
+}
+
+// 빠른 필터는 검사 조건만 교체한다. 이름, 이미지 태그와 ID 조건은 유지한다.
+pub(super) fn with_failures(query: &str, enabled: bool) -> String {
+    query
+        .split_whitespace()
+        .filter(|term| health_term(term).is_none())
+        .chain(enabled.then_some(FAILED))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl Filter {
     pub(super) fn for_project(name: &str) -> Self {
         // 직접 배포에서 쓰는 Compose -p 값이다. 소유권 또는 버전 판정에는 사용하지 않는다.
@@ -89,6 +115,9 @@ impl Filter {
             }
             let fields = format!("{group} {name} {image}").to_lowercase();
             query.split_whitespace().all(|word| {
+                if let Some(health) = health_term(word) {
+                    return c.health(id) == Some(health);
+                }
                 fields.contains(word)
                     || (word.len() >= 4
                         && id
@@ -172,6 +201,50 @@ mod tests {
             name: "preview-web".into(),
             image: "example/web".into(),
         }
+    }
+
+    #[test]
+    fn health_search_respects_scope_identity_and_replica_counts() {
+        let mut rows = String::new();
+        for (key, project, marker) in [
+            ('a', "hsp-api", "Up 5 minutes (unhealthy)"),
+            ('b', "hsp-api", "Up 1 minute (health: starting)"),
+            ('c', "hsp-api-old", "Up 2 minutes (unhealthy)"),
+            ('d', "", "Up 3 hours (healthy)"),
+            ('e', "", "Up 3 hours"),
+        ] {
+            let id = key.to_string().repeat(64);
+            rows += &format!(
+                "[\"{id}\",\"web-{key}\",\"db:16\",\"running\",\"now\",\"{project}\",\"\",\"\",\"{marker}\"]\n"
+            );
+        }
+        rows += "\x1emanager\n[\"abcdef012345\",\"db-svc\",\"db:16\",\"0/1\"]\n";
+        let catalog = Catalog::from_test_snapshot(rows.as_bytes());
+        let all = Filter::default();
+        let failures = all.select(&catalog, "DB:16 검사:실패");
+        assert_eq!((failures.count, failures.attention), (2, 0));
+        assert!(failures.services.is_empty());
+        assert_eq!(all.select(&catalog, "검사:정상").local[0].name, "web-d");
+        assert_eq!(all.select(&catalog, "검사:정상").count, 1);
+        assert_eq!(all.select(&catalog, "검사:정상 검사:실패").count, 0);
+        assert_eq!(all.select(&catalog, "db:16").attention, 1);
+        let project = Filter::for_project("api");
+        let matches = project.select(&catalog, "web 검사:실패");
+        assert_eq!(matches.count, 1);
+        assert_eq!(matches.compose["hsp-api"][0].id, "a".repeat(64));
+        assert_eq!(project.select(&catalog, "BBBB 검사:진행").count, 1);
+        assert_eq!(project.select(&catalog, "AAAA 검사:진행").count, 0);
+    }
+
+    #[test]
+    fn failure_shortcut_only_replaces_explicit_health_terms() {
+        let query = "DB:16  검사:진행 web 검사:정상 cafe";
+        let failed = with_failures(query, true);
+        assert_eq!(failed, "DB:16 web cafe 검사:실패");
+        assert_eq!(with_failures(&failed, true), failed);
+        assert_eq!(with_failures(&failed, false), "DB:16 web cafe");
+        assert_eq!(with_failures("검사:실패중", false), "검사:실패중");
+        assert_eq!(with_failures(FAILED, false), "");
     }
 
     #[test]
