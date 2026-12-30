@@ -183,18 +183,38 @@ impl GuestList {
         start..count.min(start.saturating_add(PAGE_SIZE))
     }
 
+    fn includes(&self, i: &Item, terms: &[&str]) -> bool {
+        (self.kind.is_empty() || i.guest.kind == self.kind)
+            && self.state.matches(i)
+            && self.usage.is_none_or(|f| f.matches(i))
+            && matches(i, terms)
+    }
+
+    // 마지막 쪽이 사라진 뒤 결과가 늘어도 읽던 쪽을 유지한다. 정렬 없이 첫 행까지만 센다.
+    pub fn clamp_after_refresh(&mut self, items: &[Item], query: &str) -> bool {
+        if self.page == 0 {
+            return false;
+        }
+        let query = query.trim().to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
+        let count = items
+            .iter()
+            .filter(|i| self.includes(i, &terms))
+            .take(self.page.saturating_mul(PAGE_SIZE).saturating_add(1))
+            .count();
+        let page = self.range(count).start / PAGE_SIZE;
+        if self.page == page {
+            return false;
+        }
+        self.page = page;
+        self.cursor = None;
+        true
+    }
+
     pub fn select<'a>(&self, items: &'a [Item], query: &str) -> Vec<&'a Item> {
         let query = query.trim().to_lowercase();
         let terms: Vec<_> = query.split_whitespace().collect();
-        let mut shown: Vec<_> = items
-            .iter()
-            .filter(|i| {
-                (self.kind.is_empty() || i.guest.kind == self.kind)
-                    && self.state.matches(i)
-                    && self.usage.is_none_or(|f| f.matches(i))
-                    && matches(i, &terms)
-            })
-            .collect();
+        let mut shown: Vec<_> = items.iter().filter(|i| self.includes(i, &terms)).collect();
         // 실제 0과 미측정을 구분하고, 갱신 시 동률인 행이 뒤섞이지 않도록 한다.
         shown.sort_unstable_by(|a, b| {
             match self.order {
@@ -343,6 +363,52 @@ mod tests {
             assert!(ids(&list, &items, bad).is_empty());
         }
         assert_eq!(ids(&list, &items, " \t "), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn load_fluctuations_do_not_reopen_a_lost_page_or_point_at_another_guest() {
+        let mut items = vec![inventory()[0].clone(); PAGE_SIZE + 2];
+        for (n, i) in items.iter_mut().enumerate() {
+            i.guest.vmid = 100 + n as u32;
+            i.cpu = Some(0.8);
+        }
+        items[0].tags = None;
+        let query = "NODE:first tag:prod";
+        let mut list = GuestList {
+            page: 1,
+            kind: "lxc",
+            state: StatusFilter::Running,
+            usage: Some(UsageFilter::INITIAL),
+            cursor: Some(items[1 + PAGE_SIZE].guest.clone()),
+            ..Default::default()
+        };
+        assert!(!list.clamp_after_refresh(&items, query));
+        assert_eq!(list.pointed(&list.select(&items, query)), Some(PAGE_SIZE));
+        items[1].cpu = Some(0.79);
+        assert!(list.clamp_after_refresh(&items, query));
+        assert_eq!(list.page, 0);
+        assert!(list.cursor.is_none());
+        items[1].cpu = Some(0.8);
+        assert!(!list.clamp_after_refresh(&items, query));
+        assert_eq!(list.range(list.select(&items, query).len()), 0..PAGE_SIZE);
+        assert!(list.cursor.is_none());
+    }
+
+    #[test]
+    fn refresh_keeps_the_nearest_surviving_page_including_an_empty_inventory() {
+        let items = vec![inventory()[1].clone(); PAGE_SIZE * 2 + 1];
+        let mut list = GuestList {
+            page: 2,
+            ..Default::default()
+        };
+        assert!(list.clamp_after_refresh(&items[..PAGE_SIZE * 2], ""));
+        assert_eq!(list.page, 1);
+        assert!(!list.clamp_after_refresh(&items, ""));
+        assert_eq!(list.page, 1);
+        list.page = 2;
+        assert!(list.clamp_after_refresh(&[], ""));
+        assert!(!list.clamp_after_refresh(&items, ""));
+        assert_eq!(list.page, 0);
     }
 
     #[test]
