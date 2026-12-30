@@ -356,6 +356,33 @@ class GuestDeploy(unittest.TestCase):
         history = self.call(dict(op="list"))["projects"][0]["history"]
         self.assertEqual([item["action"] for item in history], ["시작", "중지"])
 
+    def test_log_returns_only_the_selected_event_id_and_final_status(self):
+        first = "20260101000000-aaaaaaaa"
+        outcomes = [(first, "성공"), ("20260101000000-aaaaaaab", "실패")]
+        for target, status in outcomes:
+            self.g["write"](self.base / target / "log.json", "[보호된 로그]")
+            self.g["write"](self.base / target / "event.json",
+                            dict(id=target, status=status, release=first, version="example-sensitive"))
+        for target, status in outcomes:
+            self.assertEqual(self.call(dict(op="log", name="web", target=target)),
+                             dict(log="[보호된 로그]", log_event=dict(id=target, status=status)))
+
+    def test_log_preserves_protected_output_without_a_matching_final_event(self):
+        target = "20260101000000-aaaaaaaa"
+        request = dict(op="log", name="web", target=target)
+        folder = self.base / target
+        with self.assertRaisesRegex(self.failure, "배포가 완료되면"):
+            self.call(request)
+        log = "[보호된 로그]\n빌드 출력 · 완료 · 실패"
+        self.g["write"](folder / "log.json", log)
+        self.assertEqual(self.call(request), dict(log=log))
+        for event in (dict(id=target, status="진행 중"), dict(id=target, status="완료"),
+                      dict(id="20260101000000-aaaaaaab", status="실패", release=target),
+                      dict(id=target), dict(status="성공"), [], b'{"id":', b'\xff'):
+            with self.subTest(event=event):
+                self.g["write"](folder / "event.json", event)
+                self.assertEqual(self.call(request), dict(log=log))
+
     def test_project_lifecycle_keeps_images_and_secrets_on_guest(self):
         project = self.change("publish", spec=spec())
         first = project["config"]["release"]

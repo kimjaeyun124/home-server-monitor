@@ -6,9 +6,28 @@ use gpui::{HighlightStyle, ListAlignment, ListOffset, ListState, Pixels, Point, 
 mod diagnosis;
 
 pub(super) struct HistoryLink {
-    title: String,
-    failed: bool,
+    target: String,
+    action: String,
+    status: String,
+    time: String,
     offset: Point<Pixels>,
+}
+
+impl HistoryLink {
+    pub(super) fn with_result(mut self, result: &Response) -> Self {
+        if let Some(status) = result.log_status(&self.target) {
+            self.status = status.to_owned();
+        }
+        self
+    }
+
+    fn title(&self) -> String {
+        let status = match self.status.as_str() {
+            "진행 중" => "목록 조회 시 진행 중",
+            status => status,
+        };
+        format!("{} {status}  ·  {}", self.action, self.time)
+    }
 }
 
 impl State {
@@ -25,13 +44,10 @@ impl State {
             .iter()
             .find(|e| &e.id == target)?;
         Some(HistoryLink {
-            title: format!(
-                "{name}  ·  {} {}  ·  {}",
-                event.action,
-                event.status,
-                self.zone.display(&event.time)
-            ),
-            failed: event.status == "실패",
+            target: target.clone(),
+            action: format!("{name}  ·  {}", event.action),
+            status: event.status.clone(),
+            time: self.zone.display(&event.time),
             offset: self.scroll.offset(),
         })
     }
@@ -693,22 +709,21 @@ impl Viewer {
     }
 
     pub(super) fn view(&self, state: &State, w: &Window, cx: &Context<Dashboard>) -> Div {
-        let title = self
-            .history
-            .as_ref()
-            .map(|h| h.title.as_str())
-            .or_else(|| (!state.message.is_empty()).then_some(state.message.as_str()))
-            .or(state.selected.as_deref())
-            .unwrap_or("");
-        let failed = self
-            .history
-            .as_ref()
-            .map_or_else(|| state.message.ends_with("실패"), |h| h.failed);
+        let (title, failed) = if let Some(history) = &self.history {
+            (history.title(), history.status == "실패")
+        } else {
+            let title = if state.message.is_empty() {
+                state.selected.clone().unwrap_or_default()
+            } else {
+                state.message.clone()
+            };
+            (title, state.message.ends_with("실패"))
+        };
         let header = row()
             .gap(px(10.))
             .child(bold("빌드 및 실행 로그", 15.))
             .child(
-                label(title.to_owned(), 12., if failed { ORANGE } else { MUTED })
+                label(title, 12., if failed { ORANGE } else { MUTED })
                     .min_w_0()
                     .flex_1()
                     .truncate(),
@@ -1026,6 +1041,56 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_title_accepts_only_final_results_for_the_selected_event() {
+        use serde_json::json;
+
+        let target = "20260101000000-aaaaaaaa";
+        let log = "[보호된 로그]\n빌드 출력 · 완료 · 실패";
+        let check = |status: &str, result: &Response, expected: &str, shown: &str| {
+            let link = HistoryLink {
+                target: target.into(),
+                action: "web  ·  자동 배포".into(),
+                status: status.into(),
+                time: "09:00 KST".into(),
+                offset: Default::default(),
+            }
+            .with_result(result);
+            assert_eq!(result.log, log);
+            assert_eq!(link.status, expected);
+            assert_eq!(
+                link.title(),
+                format!("web  ·  자동 배포 {shown}  ·  09:00 KST")
+            );
+        };
+        for (event, expected) in [
+            (json!({"id":target,"status":"성공"}), Some("성공")),
+            (json!({"id":target,"status":"실패"}), Some("실패")),
+            (
+                json!({"id":"20260101000000-aaaaaaab","status":"실패"}),
+                None,
+            ),
+            (json!({"id":target,"status":"완료"}), None),
+            (json!({"id":target,"status":"진행 중"}), None),
+            (json!({"id":target,"status":false}), None),
+            (json!({"status":"실패"}), None),
+            (json!([]), None),
+        ] {
+            let result: Response =
+                serde_json::from_value(json!({"log":log,"log_event":event})).unwrap();
+            check(
+                "진행 중",
+                &result,
+                expected.unwrap_or("진행 중"),
+                expected.unwrap_or("목록 조회 시 진행 중"),
+            );
+        }
+        let legacy: Response = serde_json::from_value(json!({"log":log})).unwrap();
+        check("진행 중", &legacy, "진행 중", "목록 조회 시 진행 중");
+        check("실패", &legacy, "실패", "실패");
+        check("성공", &legacy, "성공", "성공");
+    }
 
     #[test]
     fn marked_spans_follow_the_filtered_text_without_rewriting_it() {
