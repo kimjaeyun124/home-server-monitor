@@ -885,6 +885,16 @@ mod tests {
     }
 
     #[test]
+    fn recalling_a_vm_address_never_overwrites_text_or_composition() {
+        assert!(can_recall("", false));
+        assert!(!can_recall("", true));
+        for text in [" ", "ㄱ", "dev@", "dev@192.0.2.23:2222"] {
+            assert!(!can_recall(text, false));
+            assert!(!can_recall(text, true));
+        }
+    }
+
+    #[test]
     fn preview_shows_only_the_address_of_an_applicable_vm() {
         assert_eq!(vm_address_preview(" ", false), Ok(None));
         assert_eq!(vm_address_preview("dev@192.0.2.23", true), Ok(None));

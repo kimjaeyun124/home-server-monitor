@@ -470,6 +470,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    impl State {
+        pub(crate) fn accept_test_inventory(&mut self, items: Vec<Item>, at: Instant) {
+            self.accept_timed(Ok((items, at)));
+        }
+    }
+
     fn connected() -> State {
         let mut p = State {
             active: true,
