@@ -105,8 +105,19 @@ fn target_amount(bytes: u64, round_up: bool) -> String {
     format!("{}.{:02} {name}", value / 100, value % 100)
 }
 
+fn target_bytes(total: u64, goal: u8) -> u64 {
+    (u128::from(total) * u128::from(goal) / 100) as u64
+}
+
+fn within_goal(space: &Space, extra: u64, goal: u8) -> bool {
+    space
+        .used
+        .checked_add(extra)
+        .is_some_and(|used| used <= target_bytes(space.total, goal))
+}
+
 fn target_balance(space: &Space, extra: u64, goal: u8) -> (String, u32) {
-    let allowed = (u128::from(space.total) * u128::from(goal) / 100) as u64;
+    let allowed = target_bytes(space.total, goal);
     // 추가할 용량만으로 목표를 넘으면 기존 데이터를 전부 비워도 맞출 수 없다.
     if extra > allowed {
         return (
@@ -149,6 +160,7 @@ impl Dashboard {
             w.focus(&input.read(cx).focus.clone(), cx);
             self.node_capacity = Some(input);
             self.node_usage_goal = 85;
+            self.node_goal_only = false;
             anchor.scroll_to(w, cx);
         }
         cx.notify();
@@ -222,6 +234,9 @@ pub(super) fn controls(
     ] {
         targets = targets.child(
             button(("storage-goal", usize::from(n)), caption, n == goal)
+                .role(gpui::Role::Button)
+                .aria_label(format!("목표 사용률 {caption}"))
+                .aria_toggled((n == goal).into())
                 .h(px(27.))
                 .border_1()
                 .border_color(rgb(if goal == n { CPU } else { LINE }))
@@ -256,17 +271,70 @@ pub(super) fn controls(
     (form, result.ok().map(|extra| extra.unwrap_or(0)))
 }
 
-pub(super) fn estimates(caption: &'static str, list: &[Space], extra: u64, goal: u8) -> Div {
+pub(super) fn result_filter(goal_only: bool, cx: &Context<Dashboard>) -> Div {
+    let mut options = row().gap(px(6.)).flex_wrap().child(bold("계산 결과", 13.));
+    for (id, caption, only) in [
+        ("capacity-all", "전체 보기", false),
+        ("capacity-goal-only", "목표 이내만 보기", true),
+    ] {
+        let selected = only == goal_only;
+        options = options.child(
+            button(id, caption, selected)
+                .role(gpui::Role::Button)
+                .aria_label(format!("계산 결과 {caption}"))
+                .aria_toggled(selected.into())
+                .border_1()
+                .border_color(rgb(if selected { CPU } else { LINE }))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if let Some(field) = &this.node_capacity {
+                        this.node_goal_only = only;
+                        w.focus(&field.read(cx).focus.clone(), cx);
+                        cx.notify();
+                    }
+                })),
+        );
+    }
+    options
+}
+
+pub(super) fn estimates(
+    caption: &'static str,
+    list: &[Space],
+    extra: u64,
+    goal: u8,
+    goal_only: bool,
+) -> Div {
+    let matches = list.iter().filter(|s| within_goal(s, extra, goal)).count();
     let mut rows = col()
         .gap(px(11.))
         .border_t_1()
         .border_color(rgb(LINE))
         .pt(px(11.))
-        .child(bold(caption, 13.));
+        .child(
+            row()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(bold(caption, 13.))
+                .child(label(
+                    format!("목표 이내 {matches} / {}개", list.len()),
+                    12.,
+                    MUTED,
+                )),
+        );
     if list.is_empty() {
         return rows.child(label("최근 사용량을 확인할 수 없습니다.", 13., MUTED));
     }
+    if goal_only && matches == 0 {
+        return rows.child(label(
+            "목표 이내인 항목이 없습니다. ‘전체 보기’에서 초과량을 확인하세요.",
+            13.,
+            MUTED,
+        ));
+    }
     for (index, space) in list.iter().enumerate() {
+        if goal_only && !within_goal(space, extra, goal) {
+            continue;
+        }
         let free = space.total - space.used;
         let (usage, balance, color) = estimate(space, extra);
         let full = space.name.clone();
@@ -303,9 +371,11 @@ pub(super) fn estimates(caption: &'static str, list: &[Space], extra: u64, goal:
                 .child(
                     row()
                         .gap(px(8.))
+                        .flex_wrap()
                         .child(
                             bold(space.name.clone(), 13.)
                                 .min_w_0()
+                                .max_w_full()
                                 .truncate()
                                 .id((caption, index))
                                 .tooltip(move |_, cx| {
@@ -421,6 +491,31 @@ mod tests {
         assert_eq!(estimate(&v, 100).2, ORANGE);
         assert_eq!(percent(1, u64::MAX), "<0.1%");
         assert_eq!(percent(0, u64::MAX), "0.0%");
+    }
+
+    #[test]
+    fn target_filter_respects_whole_bytes_at_the_limit() {
+        let current = volume(101, 80);
+        assert!(within_goal(&current, 5, 85));
+        assert!(!within_goal(&current, 6, 85));
+        assert!(within_goal(&current, 6, 90));
+        assert!(!within_goal(&current, 0, 75));
+        assert!(within_goal(&volume(100 * GIB, 75 * GIB), 10 * GIB, 85));
+        assert!(!within_goal(&volume(100 * GIB, 75 * GIB + 1), 10 * GIB, 85));
+    }
+
+    #[test]
+    fn target_filter_cannot_wrap_or_combine_matching_names() {
+        let mut spaces = [
+            volume(100, 79),
+            volume(120, 80),
+            volume(u64::MAX, u64::MAX - 1),
+        ];
+        assert_eq!(spaces.iter().filter(|s| within_goal(s, 10, 85)).count(), 1);
+        assert!(!within_goal(&spaces[2], 2, 90));
+        spaces[2].used = u64::MAX / 2;
+        assert!(within_goal(&spaces[2], 1, 85));
+        assert!(!within_goal(&spaces[2], u64::MAX, 85));
     }
 
     #[test]
