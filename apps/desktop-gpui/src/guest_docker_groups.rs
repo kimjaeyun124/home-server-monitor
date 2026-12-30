@@ -227,7 +227,9 @@ impl Dashboard {
         let mut table = col()
             .child(
                 label(
-                    if by_headroom {
+                    if self.guest_tools.list.scope == Scope::MemoryUnknown {
+                        "메모리 사용량이나 한도를 확인할 수 없는 실행 중 컨테이너만 집계합니다."
+                    } else if by_headroom {
                         "검색과 필터를 적용한 뒤 그룹별로 메모리 여유가 가장 적은 컨테이너를 비교합니다."
                     } else if by_limit {
                         "그룹마다 메모리 한도 대비 사용률이 가장 높은 컨테이너를 기준으로 비교합니다."

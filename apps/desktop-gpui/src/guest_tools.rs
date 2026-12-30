@@ -475,6 +475,44 @@ impl Dashboard {
             )
     }
 
+    fn docker_memory_summary(
+        &self,
+        counts: guest_docker_list::MemoryCounts,
+        cx: &Context<Self>,
+    ) -> Div {
+        let (title, next) = if self.guest_tools.list.scope == Scope::MemoryUnknown {
+            ("‹ 경고 목록", Scope::MemoryPressure)
+        } else {
+            ("미확인만 보기", Scope::MemoryUnknown)
+        };
+        row()
+            .gap(px(9.))
+            .flex_wrap()
+            .child(label(
+                format!(
+                    "메모리 85% 이상 {}개  ·  85% 미만 {}개  ·  비율 미확인 {}개",
+                    counts.high, counts.below, counts.unknown
+                ),
+                12.,
+                INK,
+            ))
+            .child(
+                button("inside-memory-switch", title, false)
+                    .role(gpui::Role::Button)
+                    .aria_label(title)
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .flex_shrink_0()
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        let tools = &mut this.guest_tools;
+                        tools.list.scope = next;
+                        tools.search_changed(cx);
+                        tools.resume_search(w, cx);
+                        cx.notify();
+                    })),
+            )
+    }
+
     fn guest_docker_detail(
         &self,
         entry: &guest_docker_list::Row<'_>,
@@ -528,13 +566,17 @@ impl Dashboard {
                     r.child(label(format!("Compose    {p}"), 12., MUTED))
                 });
         if let Some((used, _)) = entry.memory
-            && (entry.limit.is_some() || matches!(t.list.order, Order::Limit | Order::Headroom))
+            && (entry.limit.is_some()
+                || t.list.scope == Scope::MemoryUnknown
+                || matches!(t.list.order, Order::Limit | Order::Headroom))
         {
             let limit_text = entry.limit.map_or_else(
                 || format!("메모리  {used}  ·  한도 미확인"),
                 |limit| memory_hint(used, limit),
             );
             detail = detail.child(label(limit_text, 12., INK));
+        } else if t.list.scope == Scope::MemoryUnknown {
+            detail = detail.child(label("메모리 사용량 미확인", 12., MUTED));
         }
         if let Some((item, action)) = &t.pending
             && item == c
@@ -624,21 +666,26 @@ impl Dashboard {
         if !t.docker_loaded {
             return panel;
         }
-        let mut rows = t.list.select(&t.docker, &t.search.read(cx).text);
-        if matches!(t.view, View::Members(_)) {
-            rows.retain(|entry| t.view.matches(entry.item));
-        }
+        let (rows, counts) = t
+            .list
+            .select_with_counts(&t.docker, &t.search.read(cx).text, |c| t.view.matches(c));
         panel = panel.child(self.guest_docker_filters(rows.len(), narrow, cx));
         if let View::Members(project) = &t.view {
             panel = panel.child(self.member_bar(project.as_deref(), cx));
         }
         let pressure = t.list.scope == Scope::MemoryPressure;
+        let unknown = t.list.scope == Scope::MemoryUnknown;
+        if pressure || unknown {
+            panel = panel.child(self.docker_memory_summary(counts, cx));
+        }
         if rows.is_empty() {
             if t.busy.is_some() && !t.docker.items.is_empty() {
                 return panel;
             }
             let hint = if pressure && !t.docker.items.is_empty() {
-                "조건에 맞는 실행 중 컨테이너가 없습니다. 메모리 사용량이나 한도가 측정되지 않은 항목은 제외합니다."
+                "메모리 사용률이 85.0% 이상인 실행 중 컨테이너가 없습니다."
+            } else if unknown && !t.docker.items.is_empty() {
+                "메모리 비율 미확인 항목이 없습니다."
             } else if matches!(t.view, View::Members(_)) {
                 "이 그룹에는 조건에 맞는 컨테이너가 없습니다. 그룹 목록에서 다른 대상을 선택하세요."
             } else if t.docker.items.is_empty() {
@@ -649,7 +696,7 @@ impl Dashboard {
             return panel.child(label(hint, 13., MUTED).py(px(16.)).text_center());
         }
         let by_headroom = t.list.order == Order::Headroom;
-        if by_headroom {
+        if by_headroom && !unknown {
             panel = panel.child(label(
                 "여유는 Docker가 표시한 메모리 한도에서 사용량을 뺀 추정치로, 호스트의 여유 메모리와 다를 수 있습니다.",
                 12.,
@@ -661,7 +708,13 @@ impl Dashboard {
         }
         let by_limit = t.list.order == Order::Limit;
         let memory_width = px(if by_headroom { 108. } else { 92. });
-        if pressure {
+        if unknown {
+            panel = panel.child(label(
+                "메모리 사용량이나 한도를 확인할 수 없는 실행 중 컨테이너만 표시합니다.",
+                12.,
+                MUTED,
+            ));
+        } else if pressure {
             panel = panel.child(label(
                 "Docker 메모리 한도의 85.0% 이상을 쓰는 실행 중 컨테이너만 표시합니다.",
                 12.,
