@@ -1,5 +1,5 @@
 //! 실행 현황은 Compose 컨테이너와 Swarm 서비스, 개별 컨테이너를 한 항목씩 센다.
-use super::{Catalog, Container};
+use super::{Catalog, Container, LogOrigin};
 use crate::ssh::inventory::Service;
 use std::collections::BTreeMap;
 
@@ -29,6 +29,7 @@ pub(super) struct Results<'a> {
     pub local: Vec<&'a Container>,
     pub count: usize,
     pub attention: usize,
+    pub origin_page: Option<usize>,
 }
 
 // 작업 완료율을 표시하는 문자열, 판독 불가능한 수치와 의도한 0/0은 제외한다.
@@ -66,6 +67,15 @@ impl Filter {
     }
 
     pub(super) fn select<'a>(&self, c: &'a Catalog, query: &str) -> Results<'a> {
+        self.select_with_origin(c, query, None)
+    }
+
+    pub(super) fn select_with_origin<'a>(
+        &self,
+        c: &'a Catalog,
+        query: &str,
+        origin: Option<&LogOrigin>,
+    ) -> Results<'a> {
         let mut result = Results::default();
         let query = query.trim().to_lowercase();
         let matches = |group: &str, name: &str, image: &str, id: &str| {
@@ -81,14 +91,20 @@ impl Filter {
                             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(word)))
             })
         };
-        let mut show = |attention: bool| {
+        let is_origin = |project: Option<&str>, id: &str| {
+            origin.is_some_and(|o| o.project.as_deref() == project && o.id == id)
+        };
+        let mut show = |attention: bool, from_log: bool| {
             result.attention += usize::from(attention);
             if self.attention && !attention {
                 return false;
             }
-            let index = result.count;
+            let page = result.count / PAGE;
             result.count += 1;
-            index / PAGE == self.page
+            if from_log {
+                result.origin_page = Some(page);
+            }
+            page == self.page
         };
         if matches!(self.scope, Scope::All | Scope::Compose) {
             for (name, items) in &c.compose {
@@ -96,7 +112,9 @@ impl Filter {
                     continue;
                 }
                 for item in items {
-                    if matches(name, &item.name, &item.image, &item.id) && show(inactive(item)) {
+                    if matches(name, &item.name, &item.image, &item.id)
+                        && show(inactive(item), is_origin(Some(name), &item.id))
+                    {
                         result.compose.entry(name.as_str()).or_default().push(item);
                     }
                 }
@@ -105,7 +123,7 @@ impl Filter {
         if matches!(self.scope, Scope::All | Scope::Swarm) {
             for (index, item) in c.services.iter().enumerate() {
                 if matches(&item.id, &item.name, &item.image, &item.id)
-                    && show(shortfall(&item.replicas))
+                    && show(shortfall(&item.replicas), false)
                 {
                     result.services.push((index, item));
                 }
@@ -113,7 +131,9 @@ impl Filter {
         }
         if matches!(self.scope, Scope::All | Scope::Local) {
             for item in &c.local {
-                if matches("", &item.name, &item.image, &item.id) && show(inactive(item)) {
+                if matches("", &item.name, &item.image, &item.id)
+                    && show(inactive(item), is_origin(None, &item.id))
+                {
                     result.local.push(item);
                 }
             }

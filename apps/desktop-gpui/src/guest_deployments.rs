@@ -21,8 +21,15 @@ enum Tab {
     Dokploy,
 }
 
+struct LogOrigin {
+    project: Option<String>,
+    id: String,
+    page: usize,
+}
+
 pub(super) struct Panel {
     tab: Tab,
+    log_origin: Option<LogOrigin>,
     search: Entity<Input>,
     filter: Filter,
     selection: runtime_details::Selection,
@@ -41,12 +48,14 @@ impl Panel {
         let search = Input::new(cx, "프로젝트, 서비스, 이미지, ID 검색", "", false);
         cx.observe(&search, |this, field, cx| {
             if this.delivery.search == field {
+                this.delivery.log_origin = None;
                 this.delivery.go_to(0, cx);
             }
         })
         .detach();
         Self {
             tab: Tab::Projects,
+            log_origin: None,
             search,
             filter: Filter::default(),
             selection: Default::default(),
@@ -65,6 +74,10 @@ impl Panel {
     }
 
     fn go_to(&mut self, page: usize, cx: &mut Context<Dashboard>) {
+        // 재조회가 목록을 비우는 동안에는 복귀 위치를 보존한다.
+        if self.catalog.is_some() {
+            self.log_origin = None;
+        }
         self.selection.close();
         self.filter.page = page;
         self.scroll.set_offset(Default::default());
@@ -233,6 +246,11 @@ fn container_line(
                     && let Some(catalog) = &this.delivery.catalog
                     && let Some(target) = catalog.log_target(project.as_deref(), &id)
                 {
+                    this.delivery.log_origin = Some(LogOrigin {
+                        project: project.clone(),
+                        id: id.clone(),
+                        page: this.delivery.filter.page,
+                    });
                     this.start_workspace(Destination::Guest(route), Some(target), w, cx);
                 }
             })),
@@ -332,6 +350,7 @@ impl Dashboard {
                 if session.upgrade().is_none() {
                     return;
                 }
+                let loaded_catalog = matches!(&result, Ok(Reading::Catalog(_)));
                 let p = &mut this.delivery;
                 p.busy = false;
                 match result {
@@ -341,6 +360,19 @@ impl Dashboard {
                         p.details = Some((id, rows));
                     }
                     Err(error) => p.error = Some(error),
+                }
+                if loaded_catalog
+                    && this.page == Page::Deployments
+                    && p.runtime()
+                    && let Some(catalog) = &p.catalog
+                    && let Some(origin) = p.log_origin.take()
+                {
+                    p.selection.restore_log(
+                        &mut p.filter,
+                        catalog,
+                        &p.search.read(cx).text,
+                        origin,
+                    );
                 }
                 cx.notify();
             });
@@ -397,6 +429,7 @@ impl Dashboard {
                             if this.delivery.filter.group.is_some() {
                                 this.delivery.reset(cx);
                             }
+                            this.delivery.log_origin = None;
                             this.delivery.selection.close();
                             this.delivery.tab = tab;
                             this.open_guest_deployments(cx);
