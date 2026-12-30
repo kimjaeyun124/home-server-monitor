@@ -185,16 +185,58 @@ fn capacity(
     stat(path, title, value, detail, ratio, remaining)
 }
 
-fn resource_cards(item: &Item, narrow: bool) -> Div {
+fn network_values(item: &Item, previous: bool) -> [(String, String); 2] {
+    let running = item.guest.status == "running";
+    [
+        (item.receive_rate, item.netin),
+        (item.send_rate, item.netout),
+    ]
+    .map(|(rate, total)| {
+        let speed = rate
+            .filter(|n| running && !previous && n.is_finite() && *n >= 0.)
+            .map_or_else(|| "—".into(), crate::dashboard::node_page::guest_speed);
+        let bytes = total
+            .filter(|_| running)
+            .map_or_else(|| "—".into(), quantity);
+        (speed, bytes)
+    })
+}
+
+fn network_card(item: &Item, previous: bool) -> Stateful<Div> {
+    let [(rx, received), (tx, sent)] = network_values(item, previous);
+    let cumulative = if previous { "이전 누적" } else { "누적" };
+    let tip =
+        format!("수신 {rx}  ·  {cumulative} {received}  /  송신 {tx}  ·  {cumulative} {sent}");
+    let line = |arrow: &str, speed: String, total: String| {
+        row()
+            .gap(px(5.))
+            .child(bold(format!("{arrow} {speed}"), 14.).min_w_0().truncate())
+            .child(label(total, 11.5, MUTED).ml_auto().min_w_0().truncate())
+    };
+    card()
+        .id("guest-traffic")
+        .p(px(14.))
+        .gap(px(8.))
+        .flex_1()
+        .min_w_0()
+        .child(
+            row()
+                .gap(px(6.))
+                .child(icon(TRAFFIC, CPU, 16.))
+                .child(label("네트워크", 13., MUTED))
+                .child(label(cumulative, 11., MUTED).ml_auto()),
+        )
+        .child(line("↓", rx, received))
+        .child(line("↑", tx, sent))
+        .tooltip(move |_, cx| cx.new(|_| ToolLabel(tip.clone().into())).into())
+}
+
+fn resource_cards(item: &Item, narrow: bool, previous: bool) -> Div {
     let cpu = guest_list::cpu(item);
     let cores = item
         .maxcpu
         .filter(|n| *n > 0)
         .map_or("할당량 미확인".into(), |n| format!("가상 CPU {n}개"));
-    let traffic = |n: Option<u64>| {
-        n.filter(|_| item.guest.status == "running")
-            .map_or("—".into(), quantity)
-    };
     let pair = || {
         row()
             .items_stretch()
@@ -233,14 +275,7 @@ fn resource_cards(item: &Item, narrow: bool) -> Div {
                     disk_usage(item),
                     item.maxdisk,
                 ))
-                .child(stat(
-                    TRAFFIC,
-                    "누적 네트워크",
-                    format!("↓ {}", traffic(item.netin)),
-                    format!("↑ {}", traffic(item.netout)),
-                    None,
-                    None,
-                )),
+                .child(network_card(item, previous)),
         )
 }
 
@@ -434,7 +469,7 @@ impl Dashboard {
                             ),
                     ),
             )
-            .child(resource_cards(item, narrow))
+            .child(resource_cards(item, narrow, previous))
             .child(self.pve_detail(m, item, cx))
             .child(self.recovery_card(m, item, cx))
     }
@@ -840,6 +875,65 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_card_keeps_measured_zero_and_independent_counters() {
+        let mut item: Item = serde_json::from_value(serde_json::json!({
+            "vmid": 105, "node":"lab", "name":"worker", "type":"qemu",
+            "status":"running", "netin":0, "netout":1536
+        }))
+        .unwrap();
+        assert_eq!(
+            network_values(&item, false),
+            [("—".into(), "0 B".into()), ("—".into(), "1.5 KiB".into()),]
+        );
+        item.receive_rate = Some(0.);
+        item.send_rate = Some(0.5);
+        assert_eq!(
+            network_values(&item, false),
+            [
+                ("0 B/s".into(), "0 B".into()),
+                ("1 B/s 미만".into(), "1.5 KiB".into()),
+            ]
+        );
+        item.netin = None;
+        item.receive_rate = None;
+        item.send_rate = Some(1500.);
+        assert_eq!(
+            network_values(&item, false),
+            [
+                ("—".into(), "—".into()),
+                ("1.5 KB/s".into(), "1.5 KiB".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn network_card_hides_stale_rates_and_counters_after_stop() {
+        let mut item: Item = serde_json::from_value(serde_json::json!({
+            "vmid": 106, "node":"lab", "name":"worker", "type":"lxc",
+            "status":"running", "netin":1024, "netout":0
+        }))
+        .unwrap();
+        item.receive_rate = Some(720.);
+        item.send_rate = Some(0.);
+        let last = [("—".into(), "1.0 KiB".into()), ("—".into(), "0 B".into())];
+        assert_eq!(network_values(&item, true), last);
+        for invalid in [-1., f64::NAN, f64::INFINITY] {
+            item.receive_rate = Some(invalid);
+            item.send_rate = Some(invalid);
+            assert_eq!(network_values(&item, false), last);
+        }
+        item.receive_rate = Some(720.);
+        item.send_rate = Some(0.);
+        item.guest.status = "stopped".into();
+        for previous in [false, true] {
+            assert_eq!(
+                network_values(&item, previous),
+                [("—".into(), "—".into()), ("—".into(), "—".into()),]
+            );
+        }
+    }
 
     #[test]
     fn vm_disk_and_inactive_guests_never_report_root_usage() {
