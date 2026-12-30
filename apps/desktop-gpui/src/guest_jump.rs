@@ -1,6 +1,58 @@
 //! 현재 Proxmox 목록만 검색한다. 대상 전환과 작업 손실 확인은 서버 목록의 경로로 넘긴다.
 use super::*;
 
+#[derive(Default)]
+pub(super) struct Recent {
+    client: std::sync::Weak<Client>,
+    guests: Vec<Guest>,
+}
+
+impl Recent {
+    pub(super) fn record(&mut self, client: std::sync::Weak<Client>, guest: &Guest) {
+        if !self.client.ptr_eq(&client) {
+            self.guests.clear();
+            self.client = client;
+        }
+        self.guests.retain(|g| g.vmid != guest.vmid);
+        self.guests.insert(0, guest.clone());
+        self.guests.truncate(3);
+    }
+
+    pub(super) fn sync(&mut self, state: &State) {
+        if !state.active
+            || !state
+                .client
+                .as_ref()
+                .is_some_and(|c| self.client.ptr_eq(&Arc::downgrade(c)))
+        {
+            *self = Self::default();
+            return;
+        }
+        // 한 번 사라진 게스트는 같은 번호와 이름으로 돌아와도 새로 열어야 한다.
+        self.guests
+            .retain(|g| state.items.iter().any(|i| same_guest(g, &i.guest)));
+    }
+
+    // 현재 목록의 행만 이동해 페이지 크기와 총개수, 키보드 이동 순서를 일치시킨다.
+    fn promote(&self, rows: &mut [&Item], current: Option<&Item>) -> usize {
+        let mut count = 0;
+        for guest in self.guests.iter().rev() {
+            if let Some(i) = rows.iter().position(|item| same_guest(&item.guest, guest)) {
+                rows[..=i].rotate_right(1);
+                count += 1;
+            }
+        }
+        if let Some(current) = current
+            && let Some(i) = rows[..count]
+                .iter()
+                .position(|item| item.guest == current.guest)
+        {
+            rows[i..count].rotate_left(1);
+        }
+        count
+    }
+}
+
 pub(super) struct Jump {
     client: std::sync::Weak<Client>,
     search: Entity<Input>,
@@ -16,11 +68,14 @@ fn shortcut(e: &KeyDownEvent) -> bool {
     k.key == "j" && m.platform && !m.shift && !m.alt && !m.control
 }
 
-fn visible(list: &GuestList, items: &[Item], query: &str, target: &Guest) -> bool {
-    let matches = list.select(items, query);
+fn visible(list: &GuestList, matches: &[&Item], target: &Guest) -> bool {
     matches[list.range(matches.len())]
         .iter()
         .any(|i| &i.guest == target)
+}
+
+fn show_recent(list: &GuestList, query: &str, composing: bool) -> bool {
+    !composing && query.trim().is_empty() && list.kind.is_empty() && list.state == StatusFilter::All
 }
 
 fn reset_results(list: &mut GuestList, items: &[Item], query: &str, composing: bool) {
@@ -147,11 +202,11 @@ impl Dashboard {
         let m = self.monitor.read(cx);
         let field = jump.search.read(cx);
         // 클릭 직전에 같은 번호가 재사용되거나 현재 검색 결과에서 빠진 경우 열지 않는다.
-        if !jump.available(m)
-            || !self.can_find_guest(m)
-            || field.composing()
-            || !visible(&jump.list, &m.pve.items, &field.text, target)
-        {
+        if !jump.available(m) || !self.can_find_guest(m) || field.composing() {
+            return;
+        }
+        let (rows, _) = jump.rows(m, &self.pve, field);
+        if !visible(&jump.list, &rows, target) {
             return;
         }
         // 전환 확인을 취소할 수 있도록 기존 탭과 입력 상태를 유지한다.
@@ -175,7 +230,7 @@ impl Dashboard {
             cx.stop_propagation();
             return true;
         }
-        let Some(jump) = &mut self.pve.jump else {
+        let Some(jump) = &self.pve.jump else {
             return false;
         };
         let input = jump.search.read(cx);
@@ -193,24 +248,22 @@ impl Dashboard {
         }
         match key {
             "escape" if !e.is_held => self.close_jump(w, cx),
-            "up" | "down" => {
-                let rows = jump
-                    .list
-                    .select(&self.monitor.read(cx).pve.items, &input.text);
-                jump.list.step(&rows, key == "up");
-                jump.reveal.set(true);
-                cx.notify();
-            }
-            "enter" if !e.is_held => {
-                let rows = jump
-                    .list
-                    .select(&self.monitor.read(cx).pve.items, &input.text);
-                if let Some(i) = jump.list.pointed(&rows) {
-                    let target = rows[i].guest.clone();
-                    self.jump_to(&target, w, cx);
+            "up" | "down" | "enter" => {
+                let (rows, _) = jump.rows(self.monitor.read(cx), &self.pve, input);
+                if key == "enter" {
+                    if !e.is_held
+                        && let Some(i) = jump.list.pointed(&rows)
+                    {
+                        let target = rows[i].guest.clone();
+                        self.jump_to(&target, w, cx);
+                    }
+                } else if let Some(jump) = &mut self.pve.jump {
+                    jump.list.step(&rows, key == "up");
+                    jump.reveal.set(true);
+                    cx.notify();
                 }
             }
-            "tab" | "enter" | "escape" => {}
+            "tab" | "escape" => {}
             _ => return true,
         }
         cx.stop_propagation();
@@ -219,6 +272,19 @@ impl Dashboard {
 }
 
 impl Jump {
+    fn rows<'a>(&self, m: &'a Monitor, panel: &Panel, input: &Input) -> (Vec<&'a Item>, usize) {
+        let mut rows = self.list.select(&m.pve.items, &input.text);
+        let recent = if show_recent(&self.list, &input.text, input.composing())
+            && self.client.ptr_eq(&panel.recent.client)
+            && self.available(m)
+        {
+            panel.recent.promote(&mut rows, panel.current(m))
+        } else {
+            0
+        };
+        (rows, recent)
+    }
+
     fn reset(&mut self, items: &[Item], input: &Input) {
         reset_results(&mut self.list, items, &input.text, input.composing());
         self.scroll.set_offset(Default::default());
@@ -274,6 +340,7 @@ impl Jump {
         &self,
         item: &Item,
         current: bool,
+        recent: bool,
         pointed: bool,
         reveal: bool,
         cx: &Context<Dashboard>,
@@ -287,10 +354,11 @@ impl Jump {
             state => (state, MUTED),
         };
         let full = g.label();
+        let prefix = if recent { "최근  " } else { "" };
         row()
             .id((gpui::ElementId::from("jump-result"), full.clone()))
             .role(gpui::Role::Button)
-            .aria_label(format!("{full}  {status}"))
+            .aria_label(format!("{prefix}{full}  {status}"))
             .tooltip(move |_, cx| cx.new(|_| ToolLabel(full.clone().into())).into())
             .gap(px(10.))
             .rounded(px(7.))
@@ -306,9 +374,11 @@ impl Jump {
             })
             .when(!pointed, |r| r.hover(|s| s.bg(rgb(0xf1f5fb))))
             .child(
-                label(guest_badge(g), 12., CPU)
+                col()
                     .w(px(76.))
-                    .font_weight(FontWeight::SEMIBOLD),
+                    .flex_shrink_0()
+                    .child(label(guest_badge(g), 12., CPU).font_weight(FontWeight::SEMIBOLD))
+                    .when(recent, |r| r.child(label("최근", 11., MUTED))),
             )
             .child(
                 col()
@@ -329,6 +399,14 @@ impl Jump {
 
     pub(super) fn sync_page(&mut self, items: &[Item], cx: &gpui::App) {
         let input = self.search.read(cx);
+        if self
+            .list
+            .cursor
+            .as_ref()
+            .is_some_and(|target| !items.iter().any(|i| &i.guest == target))
+        {
+            self.list.cursor = None;
+        }
         if !input.composing() && self.list.clamp_after_refresh(items, &input.text) {
             self.scroll.set_offset(Default::default());
             self.reveal.set(false);
@@ -350,11 +428,12 @@ impl Jump {
     pub(super) fn view(
         &self,
         m: &Monitor,
-        current: Option<&Item>,
+        panel: &Panel,
         w: &Window,
         cx: &Context<Dashboard>,
     ) -> Div {
-        let rows = self.list.select(&m.pve.items, &self.search.read(cx).text);
+        let current = panel.current(m);
+        let (rows, recent) = self.rows(m, panel, self.search.read(cx));
         let range = self.list.range(rows.len());
         let page = range.start / PAGE_SIZE;
         let pointed = self.list.pointed(&rows);
@@ -412,6 +491,7 @@ impl Jump {
                         self.result(
                             item,
                             current.is_some_and(|c| c.guest == item.guest),
+                            i < recent,
                             Some(i) == pointed,
                             reveal,
                             cx,
@@ -487,6 +567,161 @@ mod tests {
         .unwrap()
     }
 
+    fn client() -> Arc<Client> {
+        let profile = Profile::new(
+            "https://lab.invalid:8006",
+            "viewer@pve!sample",
+            "00000000-0000-0000-0000-000000000000",
+        );
+        Arc::new(Client::new(&profile).unwrap())
+    }
+
+    #[test]
+    fn recent_keeps_three_distinct_visits_and_puts_the_current_guest_last_among_them() {
+        let client = client();
+        let mut items = [item(110), item(111), item(112), item(113), item(114)];
+        items[4].guest.kind = "lxc".into();
+        let mut recent = Recent::default();
+        let list = GuestList::default();
+        let mut rows = list.select(&items, "");
+        let ids = |rows: &[&Item]| rows.iter().map(|i| i.guest.vmid).collect::<Vec<_>>();
+        assert_eq!(recent.promote(&mut rows, Some(&items[3])), 0);
+        assert_eq!(ids(&rows), [110, 111, 112, 113, 114]);
+
+        for index in [1, 3, 2, 4, 3, 3] {
+            recent.record(Arc::downgrade(&client), &items[index].guest);
+        }
+        assert_eq!(recent.promote(&mut rows, None), 3);
+        assert_eq!(ids(&rows), [113, 114, 112, 110, 111]);
+        assert_eq!(recent.promote(&mut rows, Some(&items[3])), 3);
+        assert_eq!(ids(&rows), [114, 112, 113, 110, 111]);
+    }
+
+    #[test]
+    fn recent_uses_live_status_but_a_previous_selection_cannot_open_it() {
+        let client = client();
+        let mut state = State::default();
+        state.active = true;
+        state.client = Some(client.clone());
+        state.items = vec![item(110), item(111)];
+        let mut recent = Recent::default();
+        let target = state.items[1].guest.clone();
+        recent.record(Arc::downgrade(&client), &target);
+        let list = GuestList {
+            cursor: Some(target.clone()),
+            ..Default::default()
+        };
+
+        state.items[1].guest.status = "stopped".into();
+        recent.sync(&state);
+        let mut rows = list.select(&state.items, "");
+        assert_eq!(recent.promote(&mut rows, None), 1);
+        assert_eq!(rows[0].guest.status, "stopped");
+        assert_eq!(list.pointed(&rows), None);
+        assert!(!visible(&list, &rows, &target));
+        assert!(visible(&list, &rows, &rows[0].guest));
+    }
+
+    #[test]
+    fn recent_forgets_replaced_or_missing_guests_even_if_the_original_identity_returns() {
+        let client = client();
+        let mut state = State::default();
+        state.active = true;
+        state.client = Some(client.clone());
+        let mut recent = Recent::default();
+        let list = GuestList::default();
+        for change in ["node", "kind", "name", "vmid", "missing"] {
+            recent.record(Arc::downgrade(&client), &item(110).guest);
+            state.items = vec![item(110)];
+            match change {
+                "node" => state.items[0].guest.node = "west".into(),
+                "kind" => state.items[0].guest.kind = "lxc".into(),
+                "name" => state.items[0].guest.name = "other".into(),
+                "vmid" => state.items[0].guest.vmid = 111,
+                _ => state.items.clear(),
+            }
+            assert_eq!(
+                recent.promote(&mut list.select(&state.items, ""), None),
+                0,
+                "{change}"
+            );
+            recent.sync(&state);
+            state.items = vec![item(110)];
+            recent.sync(&state);
+            assert_eq!(
+                recent.promote(&mut list.select(&state.items, ""), None),
+                0,
+                "{change}"
+            );
+        }
+    }
+
+    #[test]
+    fn recent_is_scoped_to_one_active_connection_even_for_the_same_server() {
+        let first = client();
+        let next = client();
+        let mut state = State::default();
+        state.items = vec![item(110), item(111)];
+        state.client = Some(first.clone());
+        let mut recent = Recent::default();
+        recent.record(Arc::downgrade(&first), &state.items[0].guest);
+        recent.sync(&state);
+        assert!(recent.guests.is_empty());
+
+        state.active = true;
+        recent.record(Arc::downgrade(&first), &state.items[0].guest);
+        state.client = Some(next.clone());
+        recent.sync(&state);
+        assert!(recent.guests.is_empty());
+
+        recent.record(Arc::downgrade(&first), &state.items[0].guest);
+        recent.record(Arc::downgrade(&next), &state.items[1].guest);
+        assert_eq!(recent.guests.len(), 1);
+        assert_eq!(recent.guests[0].vmid, 111);
+    }
+
+    #[test]
+    fn search_filters_and_composition_keep_the_normal_order() {
+        let mut list = GuestList::default();
+        assert!(show_recent(&list, "  ", false));
+        assert!(!show_recent(&list, "", true));
+        assert!(!show_recent(&list, "tag:web", false));
+        list.kind = "qemu";
+        assert!(!show_recent(&list, "", false));
+        list.kind = "";
+        list.state = StatusFilter::Running;
+        assert!(!show_recent(&list, "", false));
+    }
+
+    #[test]
+    fn recent_and_displaced_rows_follow_the_same_page_for_arrows_and_clicks() {
+        let client = client();
+        let items: Vec<_> = (100..=100 + PAGE_SIZE as u32).map(item).collect();
+        let promoted = &items[PAGE_SIZE].guest;
+        let displaced = &items[PAGE_SIZE - 1].guest;
+        let mut recent = Recent::default();
+        recent.record(Arc::downgrade(&client), promoted);
+        let mut list = GuestList::default();
+        let mut rows = list.select(&items, "");
+        assert_eq!(recent.promote(&mut rows, None), 1);
+        assert_eq!(list.pointed(&rows), None);
+        list.step(&rows, false);
+        assert!(list.cursor.as_ref() == Some(promoted));
+        assert!(visible(&list, &rows, promoted));
+        assert!(!visible(&list, &rows, displaced));
+
+        for _ in 0..PAGE_SIZE {
+            list.step(&rows, false);
+        }
+        assert_eq!(list.page, 1);
+        assert!(list.cursor.as_ref() == Some(displaced));
+        assert!(visible(&list, &rows, displaced));
+        assert!(!visible(&list, &rows, promoted));
+        list.step(&rows, true);
+        assert_eq!(list.page, 0);
+        assert_eq!(list.pointed(&rows), Some(PAGE_SIZE - 1));
+    }
+
     #[test]
     fn narrowing_with_filters_alone_marks_only_a_unique_guest() {
         let mut items = [item(110), item(111), item(112)];
@@ -532,10 +767,10 @@ mod tests {
         reset_results(&mut list, &items, query, false);
         let target = list.cursor.as_ref().unwrap();
         assert_eq!(target.vmid, 110);
-        assert!(visible(&list, &items, query, target));
+        assert!(visible(&list, &list.select(&items, query), target));
         items[0].lock = None;
         items[1].lock = Some("backup".into());
-        assert!(!visible(&list, &items, query, target));
+        assert!(!visible(&list, &list.select(&items, query), target));
         assert_eq!(list.pointed(&list.select(&items, query)), None);
     }
 
@@ -544,13 +779,21 @@ mod tests {
         let mut items: Vec<_> = (0..=PAGE_SIZE as u32).map(item).collect();
         let target = items.last().unwrap().guest.clone();
         let mut list = GuestList::default();
-        assert!(!visible(&list, &items, "api", &target));
+        assert!(!visible(&list, &list.select(&items, "api"), &target));
         list.page = 1;
-        assert!(visible(&list, &items, "api tag:prod", &target));
+        assert!(visible(
+            &list,
+            &list.select(&items, "api tag:prod"),
+            &target
+        ));
         items.last_mut().unwrap().tags = Some("dev".into());
-        assert!(!visible(&list, &items, "api tag:prod", &target));
+        assert!(!visible(
+            &list,
+            &list.select(&items, "api tag:prod"),
+            &target
+        ));
         items.pop();
-        assert!(!visible(&list, &items, "api", &target));
+        assert!(!visible(&list, &list.select(&items, "api"), &target));
     }
 
     #[test]
@@ -559,7 +802,7 @@ mod tests {
         let mut items = [item(110)];
         let target = items[0].guest.clone();
         items[0].cpu = Some(0.22);
-        assert!(visible(&list, &items, "#110", &target));
+        assert!(visible(&list, &list.select(&items, "#110"), &target));
         for property in [0, 1, 2, 3] {
             items[0] = item(110);
             let guest = &mut items[0].guest;
@@ -569,7 +812,7 @@ mod tests {
                 2 => guest.name = "new".into(),
                 _ => guest.status = "stopped".into(),
             }
-            assert!(!visible(&list, &items, "#110", &target));
+            assert!(!visible(&list, &list.select(&items, "#110"), &target));
         }
     }
 

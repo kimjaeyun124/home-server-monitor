@@ -47,6 +47,7 @@ pub(super) struct Panel {
     vm_input: Entity<Input>,
     list: GuestList,
     jump: Option<guest_jump::Jump>,
+    recent: guest_jump::Recent,
     facets: Option<guest_facets::Picker>,
     list_scroll: gpui::ScrollHandle,
     current_row: gpui::ScrollAnchor,
@@ -59,6 +60,13 @@ pub(super) struct Panel {
     pending: Option<(Arc<Client>, Guest, Power)>,
     reveal_power: std::cell::Cell<bool>,
     forget: bool,
+}
+
+fn same_guest(left: &Guest, right: &Guest) -> bool {
+    left.vmid == right.vmid
+        && left.kind == right.kind
+        && left.node == right.node
+        && left.name == right.name
 }
 
 impl Panel {
@@ -90,6 +98,7 @@ impl Panel {
             vm_input,
             list: GuestList::default(),
             jump: None,
+            recent: Default::default(),
             facets: None,
             reveal_cursor: Default::default(),
             current_row: gpui::ScrollAnchor::for_handle(list_scroll.clone()),
@@ -114,12 +123,10 @@ impl Panel {
         {
             return None;
         }
-        let target = &selected.guest;
-        m.pve.items.iter().find(|i| {
-            let g = &i.guest;
-            (g.vmid, &g.kind, &g.node, &g.name)
-                == (target.vmid, &target.kind, &target.node, &target.name)
-        })
+        m.pve
+            .items
+            .iter()
+            .find(|i| same_guest(&i.guest, &selected.guest))
     }
 
     pub fn sync_list_pages(&mut self, m: &Monitor, cx: &gpui::App) {
@@ -139,6 +146,7 @@ impl Panel {
 
     // 끊긴 뒤 같은 ID와 상태가 돌아와도 이전 확인을 되살리지 않는다.
     pub fn check_pending(&mut self, m: &Monitor) {
+        self.recent.sync(&m.pve);
         self.check_switch(m);
         if self
             .pause
@@ -1752,7 +1760,7 @@ impl Dashboard {
             .child(content.child(body))
             .when_some(self.form.as_ref(), |r, d| r.child(self.dialog(d, cx)))
             .when_some(self.pve.jump.as_ref(), |r, jump| {
-                r.child(jump.view(m, self.pve.current(m), w, cx))
+                r.child(jump.view(m, &self.pve, w, cx))
             })
             .when_some(
                 self.pve
