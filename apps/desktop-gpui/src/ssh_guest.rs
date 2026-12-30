@@ -209,6 +209,32 @@ mod tests {
     const JUMP: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 
     #[test]
+    fn node_mismatch_compares_short_names_and_skips_ipv4_hosts() {
+        for (host, node, mismatch) in [
+            ("pve.test", "pve", false),
+            ("pve", "pve.test", false),
+            ("pve.test", "pve2.test", true),
+            ("192.0.2.1", "pve2", false),
+        ] {
+            assert_eq!(
+                GuestRoute::node_mismatch(host, node),
+                Ok(mismatch),
+                "{host} / {node}"
+            );
+        }
+    }
+
+    #[test]
+    fn node_mismatch_preserves_invalid_name_errors() {
+        for (host, node) in [("bad host", "pve"), ("pve.test", ".invalid")] {
+            assert!(
+                GuestRoute::node_mismatch(host, node).is_err(),
+                "{host} / {node}"
+            );
+        }
+    }
+
+    #[test]
     fn blocks_stale_guest_lease_and_changed_identity() {
         let (owner, r, item) = fixture("lxc");
         assert!(r.check(std::slice::from_ref(&item)).is_ok());
