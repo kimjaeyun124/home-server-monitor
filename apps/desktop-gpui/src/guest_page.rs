@@ -186,37 +186,75 @@ fn capacity(
 }
 
 fn network_values(item: &Item, previous: bool) -> [(String, String); 2] {
-    let running = item.guest.status == "running";
-    [
-        (item.receive_rate, item.netin),
-        (item.send_rate, item.netout),
-    ]
-    .map(|(rate, total)| {
-        let speed = rate
-            .filter(|n| running && !previous && n.is_finite() && *n >= 0.)
+    [(Order::Receive, item.netin), (Order::Send, item.netout)].map(|(direction, total)| {
+        let speed = direction
+            .rate(item, previous)
             .map_or_else(|| "—".into(), crate::dashboard::node_page::guest_speed);
         let bytes = total
-            .filter(|_| running)
+            .filter(|_| item.guest.status == "running")
             .map_or_else(|| "—".into(), quantity);
         (speed, bytes)
     })
 }
 
+fn network_note(item: &Item, previous: bool) -> (String, &'static str) {
+    if previous {
+        return (
+            "이전 목록".into(),
+            "이전 목록에서는 현재 속도를 확인할 수 없습니다.",
+        );
+    }
+    if item.guest.status != "running" {
+        let state = if item.guest.status == "stopped" {
+            "게스트 정지"
+        } else {
+            "실행 미확인"
+        };
+        return (
+            state.into(),
+            "실행 중인 게스트만 네트워크 사용량을 표시합니다.",
+        );
+    }
+
+    let status =
+        |direction: Order, total: Option<u64>| match (direction.rate(item, previous), total) {
+            (_, None) => Some("누적량 미확인"),
+            (None, _) => Some("연속 측정 대기"),
+            _ => None,
+        };
+    let note = match (
+        status(Order::Receive, item.netin),
+        status(Order::Send, item.netout),
+    ) {
+        (None, None) => "최근 평균 속도".into(),
+        (Some(rx), Some(tx)) if rx == tx => rx.into(),
+        (Some(rx), Some(tx)) => format!("↓ {rx} · ↑ {tx}"),
+        (Some(rx), None) => format!("수신 {rx}"),
+        (None, Some(tx)) => format!("송신 {tx}"),
+    };
+    (
+        note,
+        "속도를 계산하려면 누적량을 두 번 연속 측정하고\n두 측정 사이에 가동 시간이 늘어야 합니다.",
+    )
+}
+
 fn network_card(item: &Item, previous: bool) -> Stateful<Div> {
     let [(rx, received), (tx, sent)] = network_values(item, previous);
+    let (note, detail) = network_note(item, previous);
     let cumulative = if previous { "이전 누적" } else { "누적" };
-    let tip =
-        format!("수신 {rx}  ·  {cumulative} {received}  /  송신 {tx}  ·  {cumulative} {sent}");
+    let tip = format!(
+        "{note}\n수신 {rx}  ·  {cumulative} {received}\n송신 {tx}  ·  {cumulative} {sent}\n{detail}"
+    );
     let line = |arrow: &str, speed: String, total: String| {
         row()
             .gap(px(5.))
             .child(bold(format!("{arrow} {speed}"), 14.).min_w_0().truncate())
-            .child(label(total, 11.5, MUTED).ml_auto().min_w_0().truncate())
+            .child(label(total, 11.5, MUTED).ml_auto().flex_shrink_0())
     };
     card()
         .id("guest-traffic")
         .p(px(14.))
-        .gap(px(8.))
+        .gap(px(4.))
         .flex_1()
         .min_w_0()
         .child(
@@ -228,6 +266,7 @@ fn network_card(item: &Item, previous: bool) -> Stateful<Div> {
         )
         .child(line("↓", rx, received))
         .child(line("↑", tx, sent))
+        .child(label(note, 11., MUTED).truncate())
         .tooltip(move |_, cx| cx.new(|_| ToolLabel(tip.clone().into())).into())
 }
 
