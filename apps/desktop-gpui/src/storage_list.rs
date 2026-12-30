@@ -979,6 +979,20 @@ mod existing_upload_tests {
     }
 
     #[test]
+    fn escape_can_dismiss_only_an_unstarted_upload_without_an_error() {
+        let queue = |done| Mode::Upload {
+            files: VecDeque::from([queued("report.txt")]),
+            done,
+        };
+        let first = queue(0);
+        assert!(first.can_dismiss_upload(None, ""));
+        assert!(!first.can_dismiss_upload(Some("서버 확인 중"), ""));
+        assert!(!first.can_dismiss_upload(None, "저장 여부를 확인할 수 없습니다."));
+        assert!(!queue(1).can_dismiss_upload(None, ""));
+        assert!(!Mode::Browse.can_dismiss_upload(None, ""));
+    }
+
+    #[test]
     fn skip_counts_each_server_collision_and_preserves_all_local_duplicates_in_order() {
         let list = listing();
         let mut files: VecDeque<_> = ["local", "old", "OLD", "logs", "local", "old", "end"]
