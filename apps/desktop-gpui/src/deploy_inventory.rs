@@ -19,6 +19,11 @@ pub struct Container {
     pub created: String,
 }
 
+pub struct ServiceContainer {
+    pub container: Container,
+    pub health: Option<super::Health>,
+}
+
 pub struct Service {
     pub id: String,
     pub name: String,
@@ -40,6 +45,7 @@ pub struct Catalog {
     pub local: Vec<Container>,
     pub partial: bool,
     health_by_id: BTreeMap<String, super::Health>,
+    service_containers: BTreeMap<String, Vec<ServiceContainer>>,
 }
 
 impl Catalog {
@@ -47,23 +53,46 @@ impl Catalog {
         self.health_by_id.get(id).copied()
     }
 
-    // 로그는 같은 그룹에서 확인한 전체 ID로만 연다. 교체된 동명 컨테이너는 포함하지 않는다.
-    pub fn log_target(&self, project: Option<&str>, id: &str) -> Option<super::Target> {
-        if !valid_id(id) {
+    pub fn service_containers(&self, service: &str) -> &[ServiceContainer] {
+        self.service_containers
+            .get(service)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn service_log_target(&self, service: &str, id: &str) -> Option<super::Target> {
+        if !self.services.iter().any(|s| s.id == service) {
             return None;
         }
+        let item = self
+            .service_containers(service)
+            .iter()
+            .find(|item| item.container.id == id)?;
+        item.container.logs(None, item.health)
+    }
+
+    // 로그는 같은 그룹에서 확인한 전체 ID로만 연다. 교체된 동명 컨테이너는 포함하지 않는다.
+    pub fn log_target(&self, project: Option<&str>, id: &str) -> Option<super::Target> {
         let items = match project {
             Some(name) => self.compose.get(name)?,
             None => &self.local,
         };
         let c = items.iter().find(|item| item.id == id)?;
+        c.logs(project, self.health(&c.id))
+    }
+}
+
+impl Container {
+    fn logs(&self, project: Option<&str>, health: Option<super::Health>) -> Option<super::Target> {
+        if !valid_id(&self.id) {
+            return None;
+        }
         Some(super::Target::Logs(super::Container {
-            id: c.id.clone(),
-            name: c.name.clone(),
-            state: c.state.clone(),
-            health: self.health(&c.id),
+            id: self.id.clone(),
+            name: self.name.clone(),
+            state: self.state.clone(),
+            health,
             project: project.map(str::to_owned),
-            image: c.image.clone(),
+            image: self.image.clone(),
         }))
     }
 }
@@ -103,17 +132,12 @@ fn parse(data: &[u8]) -> Result<Catalog> {
     let raw = std::str::from_utf8(data).map_err(|_| INVALID)?;
     let (local, swarm) = raw.split_once('\x1e').ok_or(INVALID)?;
     let mut result = Catalog::default();
-    let mut ids = HashSet::new();
     let mut lines = swarm.lines();
     match lines.next() {
         Some("manager") if !swarm.contains('\x1e') => {
             for line in lines {
                 let [id, name, image, replicas] = fields(line)?;
-                if !swarm_id(&id)
-                    || !ids.insert(id[..12].to_owned())
-                    || name.is_empty()
-                    || ids.len() > 2048
-                {
+                if !swarm_id(&id) || name.is_empty() || result.services.len() >= 2048 {
                     return Err(INVALID);
                 }
                 result.services.push(Service {
@@ -128,6 +152,15 @@ fn parse(data: &[u8]) -> Result<Catalog> {
         Some("inactive") => {}
         Some("partial" | "manager") => result.partial = true,
         _ => return Err(INVALID),
+    }
+    let mut groups = BTreeMap::new();
+    for service in &result.services {
+        if groups
+            .insert(&service.id[..12], (service, Vec::new()))
+            .is_some()
+        {
+            return Err(INVALID);
+        }
     }
     let mut container_ids = HashSet::new();
     for (i, line) in local.lines().enumerate() {
@@ -149,13 +182,7 @@ fn parse(data: &[u8]) -> Result<Catalog> {
         {
             return Err(INVALID);
         }
-        // 관리 노드의 목록에 실제로 있는 서비스만 중복 제거한다.
-        if swarm_id(&service) && ids.contains(&service[..12]) {
-            continue;
-        }
-        if let Some(health) = super::Health::from_status(&state, &status) {
-            result.health_by_id.insert(id.clone(), health);
-        }
+        let health = super::Health::from_status(&state, &status);
         let container = Container {
             id,
             name,
@@ -163,6 +190,16 @@ fn parse(data: &[u8]) -> Result<Catalog> {
             state,
             created,
         };
+        // 서비스 행과 중복 집계하지 않고, 같은 응답 안의 ID 충돌을 모두 확인한 뒤 연결한다.
+        if swarm_id(&service)
+            && let Some((_, rows)) = groups.get_mut(&service[..12])
+        {
+            rows.push((service, swarm_name, ServiceContainer { container, health }));
+            continue;
+        }
+        if let Some(health) = health {
+            result.health_by_id.insert(container.id.clone(), health);
+        }
         if !service.is_empty() || !swarm_name.is_empty() {
             result.partial = true;
             result.local.push(container);
@@ -171,6 +208,32 @@ fn parse(data: &[u8]) -> Result<Catalog> {
         } else {
             result.compose.entry(project).or_default().push(container);
         }
+    }
+    for (service, rows) in groups.into_values() {
+        if rows.is_empty() {
+            continue;
+        }
+        // 12자리 ID는 해당 접두사에 서로 다른 전체 ID가 보이지 않을 때만 신뢰한다.
+        let ambiguous = rows
+            .iter()
+            .map(|(id, ..)| id.as_str())
+            .chain([service.id.as_str()])
+            .filter(|id| id.len() == 25)
+            .collect::<HashSet<_>>()
+            .len()
+            > 1;
+        let items = rows
+            .into_iter()
+            .filter_map(|(id, name, item)| {
+                let matches = if service.id.len() == 25 && id.len() == 25 {
+                    service.id == id
+                } else {
+                    !ambiguous
+                };
+                (matches && (name.is_empty() || name == service.name)).then_some(item)
+            })
+            .collect();
+        result.service_containers.insert(service.id.clone(), items);
     }
     Ok(result)
 }
