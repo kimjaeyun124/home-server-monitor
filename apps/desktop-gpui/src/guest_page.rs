@@ -286,6 +286,24 @@ fn vm_address_line(value: String, size: f32, color: u32) -> Stateful<Div> {
         .tooltip(move |_, cx| cx.new(|_| ToolLabel(value.clone().into())).into())
 }
 
+#[derive(Clone, Copy)]
+enum VmAddressAction {
+    Remember,
+    Recall,
+    Forget,
+}
+
+#[derive(Clone, PartialEq)]
+struct VmAddressChoice {
+    address: String,
+    remembered: bool,
+    bound: bool,
+}
+
+fn can_recall(text: &str, composing: bool) -> bool {
+    text.is_empty() && !composing
+}
+
 impl Dashboard {
     pub(super) fn guest_storage(&self, item: &Item) -> Div {
         let g = &item.guest;
@@ -445,6 +463,29 @@ pub(super) fn inside_allowed(m: &Monitor, g: &Guest) -> bool {
 }
 
 impl Panel {
+    fn vm_address_choice(&self, m: &Monitor) -> Option<VmAddressChoice> {
+        let item = self.current(m)?;
+        let selected = self.selected.as_ref()?;
+        if !selected.enabled || !inside_allowed(m, &item.guest) {
+            return None;
+        }
+        let visit = self.recent.vm_visit(&m.pve, item)?;
+        let bound = selected.vm.as_ref();
+        Some(VmAddressChoice {
+            address: visit.address.as_ref().or(bound)?.address(),
+            remembered: visit.address.is_some(),
+            bound: bound.is_some(),
+        })
+    }
+
+    fn recalled_vm_current(&self, m: &Monitor) -> bool {
+        self.recalled_vm.as_ref().is_none_or(|address| {
+            self.vm_address_choice(m).is_some_and(|choice| {
+                choice.remembered && !choice.bound && choice.address == *address
+            })
+        })
+    }
+
     // 전원 상태가 바뀌어도 개요는 유지하되 내부 명령과 대기 중인 파일 전송의 수명은 끝낸다.
     pub(in crate::dashboard) fn sync_guest(&mut self, m: &Monitor) -> bool {
         if self.selected.is_none() {
@@ -486,6 +527,20 @@ impl Panel {
 }
 
 impl Dashboard {
+    pub(in crate::dashboard) fn clear_stale_vm_input(&mut self, cx: &mut Context<Self>) {
+        if self.pve.recalled_vm_current(self.monitor.read(cx)) {
+            return;
+        }
+        // 사용자가 수정한 초안이나 조합 중인 입력은 이 창에서 기억한 주소와 구별한다.
+        if let Some(address) = self.pve.recalled_vm.take() {
+            self.pve.vm_input.update(cx, |input, c| {
+                if !input.composing() && input.text == address {
+                    input.set(String::new(), c);
+                }
+            });
+        }
+    }
+
     pub(in crate::dashboard) fn reset_inside(&mut self, cx: &mut Context<Self>) {
         self.ssh = None;
         self.guest_tools = guest_tools::Tools::new(cx);
@@ -577,7 +632,13 @@ impl Dashboard {
                         ),
                 );
             } else {
-                return card.child(self.vm_address_form(g, cx));
+                card = card.child(self.vm_address_form(g, cx));
+            }
+            if let Some(controls) = self.vm_address_controls(m, cx) {
+                card = card.child(controls);
+            }
+            if vm.is_none() {
+                return card;
             }
         } else {
             card = card.child(label(
@@ -607,27 +668,114 @@ impl Dashboard {
             ),
         )
     }
+    fn vm_address_controls(&self, m: &Monitor, cx: &Context<Self>) -> Option<Div> {
+        let shown = self.pve.vm_address_choice(m)?;
+        let session = &self.pve.selected.as_ref()?.session;
+        let control = |id: &'static str, title, action| {
+            let shown = shown.clone();
+            let session = Arc::downgrade(session);
+            button(id, title, false)
+                .flex_shrink_0()
+                .role(gpui::Role::Button)
+                .aria_label(title)
+                .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                    let Some(selected) = &this.pve.selected else {
+                        return;
+                    };
+                    if event.click_count() != 1
+                        || !session.ptr_eq(&Arc::downgrade(&selected.session))
+                        || this.pve.vm_address_choice(this.monitor.read(cx)).as_ref()
+                            != Some(&shown)
+                    {
+                        return;
+                    }
+                    match action {
+                        VmAddressAction::Remember => {
+                            this.pve
+                                .recent
+                                .remember_vm(&selected.guest, selected.vm.clone());
+                        }
+                        VmAddressAction::Forget => {
+                            this.pve.recent.remember_vm(&selected.guest, None);
+                            this.clear_stale_vm_input(cx);
+                        }
+                        VmAddressAction::Recall => {
+                            let input = this.pve.vm_input.read(cx);
+                            if !can_recall(&input.text, input.composing()) {
+                                return;
+                            }
+                            this.pve.recalled_vm = Some(shown.address.clone());
+                            this.pve
+                                .vm_input
+                                .update(cx, |input, c| input.set(shown.address.clone(), c));
+                            w.focus(&this.pve.vm_input.read(cx).focus.clone(), cx);
+                        }
+                    }
+                    cx.notify();
+                }))
+        };
+        let input = self.pve.vm_input.read(cx);
+        let recall = !shown.bound && can_recall(&input.text, input.composing());
+        let hint = if !shown.remembered {
+            "다른 게스트로 이동하면 주소가 지워집니다."
+        } else if shown.bound {
+            "이 창의 최근 게스트에 주소를 기억했습니다."
+        } else if recall {
+            "이 창에서 기억한 주소가 있습니다."
+        } else if self.pve.recalled_vm.is_some() {
+            "불러온 주소를 확인한 뒤 대상을 지정하세요."
+        } else {
+            "입력란을 비우면 기억한 주소를 불러올 수 있습니다."
+        };
+        Some(
+            row()
+                .gap(px(8.))
+                .child(label(hint, 12., MUTED).flex_1().min_w_0())
+                .when(recall, |r| {
+                    r.child(control(
+                        "vm-recall",
+                        "주소 불러오기",
+                        VmAddressAction::Recall,
+                    ))
+                })
+                .child(if shown.remembered {
+                    control("vm-forget", "기억 지우기", VmAddressAction::Forget)
+                } else {
+                    control("vm-remember", "이 창에서 기억", VmAddressAction::Remember)
+                }),
+        )
+    }
+
     fn vm_address_form(&self, guest: &Guest, cx: &Context<Self>) -> Div {
         let input = self.pve.vm_input.read(cx);
         let preview = vm_address_preview(&input.text, input.composing());
-        let bind = if let Ok(Some(expected)) = &preview {
+        let bind = if let Ok(Some(expected)) = &preview
+            && let Some(selected) = &self.pve.selected
+        {
             let expected = expected.clone();
             let target = guest.clone();
+            let session = Arc::downgrade(&selected.session);
             button("vm-bind", "대상 지정", true)
                 .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                     let input = this.pve.vm_input.read(cx);
+                    let monitor = this.monitor.read(cx);
                     if e.click_count() != 1
                         || input.composing()
-                        || !inside_allowed(this.monitor.read(cx), &target)
+                        || !inside_allowed(monitor, &target)
+                        || !this.pve.recalled_vm_current(monitor)
                     {
                         return;
                     }
                     if let Ok(vm) = Vm::parse(&input.text)
                         && vm.address() == expected
+                        && let Some(item) = this.pve.current(monitor)
                         && let Some(selected) = &mut this.pve.selected
                         && selected.guest == target
+                        && session.ptr_eq(&Arc::downgrade(&selected.session))
                         && selected.vm.is_none()
                     {
+                        this.pve.recent.bind_vm(&monitor.pve, item, &vm);
+                        this.pve.recalled_vm = None;
                         selected.vm = Some(vm);
                         this.guest_navigate(this.page, w, cx);
                     }
@@ -682,7 +830,7 @@ impl Dashboard {
             )
             .child(hint)
             .child(label(
-                "이 Mac에서 두 호스트의 SSH 키를 먼저 확인하세요. 주소는 현재 선택에만 유지됩니다.",
+                "이 Mac에서 두 호스트의 SSH 키를 먼저 확인하세요.",
                 12.,
                 MUTED,
             ))
@@ -734,6 +882,16 @@ mod tests {
         assert_eq!(percentage(0.00001), "<0.1%");
         assert_eq!(percentage(0.8496), "85.0%");
         assert_eq!(percentage(1.02), "102.0%");
+    }
+
+    #[test]
+    fn recalling_a_vm_address_never_overwrites_text_or_composition() {
+        assert!(can_recall("", false));
+        assert!(!can_recall("", true));
+        for text in [" ", "ㄱ", "dev@", "dev@192.0.2.23:2222"] {
+            assert!(!can_recall(text, false));
+            assert!(!can_recall(text, true));
+        }
     }
 
     #[test]
