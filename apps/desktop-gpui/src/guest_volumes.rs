@@ -354,6 +354,71 @@ mod tests {
     }
 
     #[test]
+    fn unknown_free_space_excludes_zero_and_keeps_the_selected_order() {
+        let volumes = [
+            vol("/reserved", 100, 80, Some(0)),
+            vol("/full", 100, 100, None),
+            vol("/data", 100, 10, None),
+            vol("/free", 100, 99, Some(1)),
+            vol("/backup", 200, 20, None),
+        ];
+        let paths = |view: &View| {
+            view.rows(&volumes)
+                .into_iter()
+                .map(|v| v.mount.as_str())
+                .collect::<Vec<_>>()
+        };
+        let mut view = View {
+            page: 1,
+            ..Default::default()
+        };
+        view.set_filter(Filter::UnknownFree);
+        assert_eq!(view.page, 0);
+        assert_eq!(Filter::UnknownFree.count(&volumes), 3);
+        assert_eq!(paths(&view), ["/full", "/backup", "/data"]);
+        view.order = Sort::Free;
+        assert_eq!(paths(&view), ["/backup", "/data", "/full"]);
+        view.set_filter(Filter::NoFree);
+        assert_eq!(paths(&view), ["/reserved"]);
+        view.set_filter(Filter::All);
+        assert_eq!(
+            paths(&view),
+            ["/reserved", "/free", "/backup", "/data", "/full"]
+        );
+    }
+
+    #[test]
+    fn refreshed_space_readings_shrink_the_filtered_page_and_allow_return_to_all() {
+        let mut volumes = (0..ops::VOLUME_LIMIT)
+            .map(|i| vol(&format!("/data-{i:02}"), 100, 50, (i > PAGE).then_some(1)))
+            .collect::<Vec<_>>();
+        let mut view = View {
+            filter: Filter::UnknownFree,
+            order: Sort::Path,
+            page: 1,
+        };
+        let rows = view.rows(&volumes);
+        assert_eq!(rows.len(), PAGE + 1);
+        assert_eq!(view.page(rows.len()), 1);
+        assert!(
+            volume_notice(&volumes)
+                .unwrap()
+                .contains("조회한 64개 기준")
+        );
+
+        volumes[0].available = Some(0);
+        assert_eq!(view.page(view.rows(&volumes).len()), 0);
+        assert_eq!(Filter::NoFree.count(&volumes), 1);
+        volumes.truncate(1);
+        assert!(view.rows(&volumes).is_empty());
+        assert!(volume_notice(&volumes).is_none());
+        view.set_filter(Filter::All);
+        assert_eq!(view.page, 0);
+        assert!(view.order == Sort::Path);
+        assert_eq!(view.rows(&volumes)[0].mount, "/data-00");
+    }
+
+    #[test]
     fn high_usage_uses_exact_values_including_large_totals() {
         let disks = [
             vol("/near", 100000, 84999, Some(0)),
