@@ -296,11 +296,12 @@ impl DeleteAttempt {
     }
 }
 
+// 이번 삭제가 일부만 처리됐을 수 있으면 새 목록을 받기 전까지 이전 상태로 조작하지 않는다.
 fn update_delete_warnings(
     warnings: &mut Vec<DeleteAttempt>,
     attempt: Option<DeleteAttempt>,
     reply: &Result<Response, &'static str>,
-) {
+) -> bool {
     match reply {
         Ok(report) if report.error.is_empty() => {
             if let Some(list) = &report.projects {
@@ -312,10 +313,12 @@ fn update_delete_warnings(
             if let Some(attempt) = attempt {
                 warnings.retain(|w| w.name != attempt.name);
                 warnings.push(attempt);
+                return true;
             }
         }
         Err(_) => {}
     }
+    false
 }
 
 #[derive(Clone, Copy)]
@@ -566,7 +569,10 @@ impl Dashboard {
                     this.projects = State::new(cx);
                     this.projects.error = "연결이 변경됐습니다. 프로젝트를 다시 불러오세요.".into();
                 } else {
-                    update_delete_warnings(&mut this.projects.delete_warnings, deletion, &reply);
+                    if update_delete_warnings(&mut this.projects.delete_warnings, deletion, &reply)
+                    {
+                        this.projects.unconfirmed = true;
+                    }
                     match reply {
                         Ok(report) => this.projects.show(report, history, cx),
                         Err(crate::ssh::deploy::UNKNOWN) => {
@@ -757,9 +763,9 @@ impl Dashboard {
                 .p(px(16.))
                 .gap(px(8.))
                 .child(bold(format!("{}  /  {name}", self.project_target(cx)), 14.))
-                .child(bold("실행 결과를 확인하지 못했습니다", 16.).text_color(rgb(ORANGE)))
+                .child(bold("작업 후 상태를 다시 확인하세요", 16.).text_color(rgb(ORANGE)))
                 .child(label(
-                    "작업이 이미 끝났을 수 있습니다. 최근 이력과 컨테이너 상태를 확인하세요.",
+                    "작업의 일부 또는 전부가 처리됐을 수 있습니다. 다시 실행하기 전에 최근 이력과 컨테이너 상태를 확인하세요.",
                     13.,
                     INK,
                 ));
@@ -1439,7 +1445,11 @@ mod tests {
         DeleteResource::Images.toggle(&mut request);
         let attempt = || DeleteAttempt::for_request(&request);
         let mut warnings = Vec::new();
-        update_delete_warnings(&mut warnings, attempt(), &Err("승인 전 연결 실패"));
+        assert!(!update_delete_warnings(
+            &mut warnings,
+            attempt(),
+            &Err("승인 전 연결 실패")
+        ));
         assert!(warnings.is_empty());
 
         let failure = Ok(Response {
@@ -1447,8 +1457,10 @@ mod tests {
             projects: Some(vec![]),
             ..Default::default()
         });
-        update_delete_warnings(&mut warnings, attempt(), &failure);
-        update_delete_warnings(&mut warnings, None, &failure);
+        assert!(update_delete_warnings(&mut warnings, attempt(), &failure));
+        assert!(!update_delete_warnings(&mut warnings, None, &failure));
+        assert!(!allowed_during_recovery(&request, false));
+        assert!(allowed_during_recovery(&Request::List, false));
         let mut refreshed = delete_project("web");
         refreshed.runtime = Some(Runtime::Missing);
         refreshed.history[0].id = "older".into();
@@ -1468,6 +1480,38 @@ mod tests {
     }
 
     #[test]
+    fn only_an_actual_delete_error_requires_rechecking_the_previous_resources() {
+        let project = delete_project("web");
+        let delete = project.delete_request().unwrap();
+        let preview = super::project_delete_preview::request(&delete).unwrap();
+        let mut warnings = Vec::new();
+        let reply = Ok(Response {
+            error: "네트워크 정리 실패".into(),
+            ..Default::default()
+        });
+        for request in [&preview, &Request::List] {
+            assert!(!update_delete_warnings(
+                &mut warnings,
+                DeleteAttempt::for_request(request),
+                &reply
+            ));
+        }
+        assert!(warnings.is_empty());
+        assert!(update_delete_warnings(
+            &mut warnings,
+            DeleteAttempt::for_request(&delete),
+            &reply
+        ));
+        assert!(warnings[0].matches(&project));
+        assert!(!update_delete_warnings(
+            &mut warnings,
+            DeleteAttempt::for_request(&delete),
+            &list_reply(vec![])
+        ));
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
     fn lost_delete_replies_are_tracked_per_project_until_replaced_or_removed() {
         let mut warnings = Vec::new();
         let mut web = delete_project("web");
@@ -1475,7 +1519,11 @@ mod tests {
         let attempt = |p: &Project| DeleteAttempt::for_request(&p.delete_request().unwrap());
         let lost = Err(crate::ssh::deploy::UNKNOWN);
         for project in [&web, &api, &web] {
-            update_delete_warnings(&mut warnings, attempt(project), &lost);
+            assert!(update_delete_warnings(
+                &mut warnings,
+                attempt(project),
+                &lost
+            ));
         }
         assert_eq!(warnings.len(), 2);
         web.config.as_mut().unwrap().generation = "new".into();
