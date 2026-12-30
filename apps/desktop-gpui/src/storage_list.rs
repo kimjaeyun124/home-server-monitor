@@ -1295,6 +1295,75 @@ mod tests {
     use super::*;
 
     #[test]
+    fn child_folder_browse_keeps_the_full_target_until_success() {
+        let name = "긴 폴더 이름 ".repeat(10);
+        let target = Some(name.as_str());
+        let reading = Some("폴더를 읽고 있습니다");
+        assert_eq!(
+            child_folder_feedback(&Mode::Browse, target, reading, ""),
+            Some(("폴더 여는 중", name.as_str()))
+        );
+        assert_eq!(
+            child_folder_feedback(&Mode::Browse, target, None, "접근 거부"),
+            Some(("폴더 열기 실패", name.as_str()))
+        );
+        assert_eq!(child_folder_feedback(&Mode::Browse, target, None, ""), None);
+        assert_eq!(
+            child_folder_feedback(&Mode::Browse, None, reading, ""),
+            None
+        );
+    }
+
+    #[test]
+    fn child_folder_move_distinguishes_choosing_a_folder_from_moving_the_item() {
+        let mode = Mode::Move {
+            source: serde_json::from_value(serde_json::json!({
+                "root": "/fixture", "root_id": "r", "path": [], "id": "r"
+            }))
+            .unwrap(),
+            item: serde_json::from_value(serde_json::json!({
+                "name": "원본", "kind": "file", "size": 1, "modified": 0, "version": "v1"
+            }))
+            .unwrap(),
+        };
+        let target = Some("보관");
+        assert_eq!(
+            child_folder_feedback(&mode, target, Some("폴더를 읽고 있습니다"), ""),
+            Some(("이동 대상 폴더 여는 중", "보관"))
+        );
+        assert_eq!(
+            child_folder_feedback(&mode, target, None, "연결 끊김"),
+            Some(("이동 대상 폴더 열기 실패", "보관"))
+        );
+        assert_eq!(
+            child_folder_feedback(&mode, None, Some("이동 중"), ""),
+            None
+        );
+        assert_eq!(child_folder_feedback(&mode, None, None, "이동 실패"), None);
+    }
+
+    #[test]
+    fn child_folder_unrelated_modes_ignore_a_stale_target() {
+        for mode in [
+            Mode::Open,
+            Mode::Name(None),
+            Mode::Upload {
+                files: VecDeque::new(),
+                done: 0,
+            },
+        ] {
+            assert_eq!(
+                child_folder_feedback(&mode, Some("이전"), Some("처리 중"), ""),
+                None
+            );
+            assert_eq!(
+                child_folder_feedback(&mode, Some("이전"), None, "오류"),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn page_target_uses_one_based_numbers_through_the_partial_last_page() {
         for (count, last) in [(31usize, 2), (60, 2), (61, 3), (20_000, 667)] {
             let pages = count.div_ceil(PAGE);
