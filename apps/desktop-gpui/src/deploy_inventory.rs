@@ -385,8 +385,9 @@ mod tests {
             container('c', "", short),
         ];
         let snapshot = |service: &str, rows: &[String]| {
+            let newline = if rows.is_empty() { "" } else { "\n" };
             let data = format!(
-                "{}\n\x1emanager\n[\"{service}\",\"web\",\"demo\",\"1/1\"]",
+                "{}{newline}\x1emanager\n[\"{service}\",\"web\",\"demo\",\"1/1\"]",
                 rows.join("\n")
             );
             Catalog::from_test_snapshot(data.as_bytes())
