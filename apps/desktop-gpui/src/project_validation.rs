@@ -24,6 +24,64 @@ pub(super) fn github(s: &str) -> bool {
         })
 }
 
+fn image_registry(address: &str) -> bool {
+    let host = if let Some((host, port)) = address.split_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        host
+    } else {
+        address
+    };
+    !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b))
+}
+
+pub(super) fn image_reference(source: &str) -> Result<(), &'static str> {
+    if source.is_empty() {
+        return Err("레지스트리 이미지 주소를 입력하세요.");
+    }
+    let mut path = source;
+    if let Some((base, digest)) = path.split_once('@') {
+        if !digest.strip_prefix("sha256:").is_some_and(|hash| {
+            hash.len() == 64
+                && hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }) {
+            return Err("이미지 다이제스트는 @sha256: 뒤에 소문자 16진수 64자를 입력하세요.");
+        }
+        path = base;
+    }
+    // 마지막 슬래시 앞의 콜론은 레지스트리 포트에 쓰인다.
+    if let Some((base, tag)) = path.rsplit_once(':').filter(|(_, tag)| !tag.contains('/')) {
+        if tag.is_empty()
+            || !tag
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        {
+            return Err("이미지 태그는 영문·숫자·밑줄·점·하이픈으로 입력하세요.");
+        }
+        path = base;
+    }
+    let valid_name = |s: &str| {
+        let mut bytes = s.bytes();
+        bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._/-".contains(&b))
+    };
+    // deploy_g10.py의 IMAGE에서 레지스트리는 선택 사항이므로 첫 경로도 이미지 이름일 수 있다.
+    (valid_name(path)
+        || path
+            .split_once('/')
+            .is_some_and(|(registry, rest)| image_registry(registry) && valid_name(rest)))
+    .then_some(())
+    .ok_or("이미지 이름은 소문자로 쓰고 https:// 없이 ghcr.io/owner/app:tag처럼 입력하세요.")
+}
+
 fn branch_or_file(input: &str, branch: bool) -> bool {
     let word = |ch: char| ch.is_alphanumeric() || ch == '_';
     let Some(first) = input.chars().next() else {
@@ -179,12 +237,11 @@ impl Hints {
                     !file.is_empty(),
                 );
             }
-        } else if edit.kind == Kind::Image && text(&edit.source, cx).is_empty() {
-            hints.source = mark(
-                &edit.source.read(cx).focus,
-                "레지스트리 이미지 주소를 입력하세요.",
-                false,
-            );
+        } else if edit.kind == Kind::Image {
+            let source = text(&edit.source, cx);
+            if let Err(issue) = image_reference(&source) {
+                hints.source = mark(&edit.source.read(cx).focus, issue, !source.is_empty());
+            }
         } else if edit.kind == Kind::Yaml && !edit.stored_yaml && edit.yaml.is_none() {
             hints.source = mark(
                 &edit.yaml_focus,
@@ -298,6 +355,47 @@ mod tests {
         for s in ["0", "-1", "65536", "12.3", "443/tcp"] {
             assert!(internal_port(s).is_err());
             assert!(server_port(s, false).is_err());
+        }
+    }
+
+    #[test]
+    fn image_references_allow_optional_registry_tag_and_digest() {
+        let digest = "a9".repeat(32);
+        for valid in [
+            "nginx",
+            "nginx:alpine",
+            "registry.example:5000/team/api",
+            "team_name/_api",
+            "-registry/api",
+            &format!("app@sha256:{digest}"),
+            &format!("registry.example:5000/team/api:RC_1.0-2@sha256:{digest}"),
+        ] {
+            assert!(image_reference(valid).is_ok(), "{valid}");
+        }
+    }
+
+    #[test]
+    fn invalid_image_references_do_not_leak_into_errors() {
+        assert_eq!(
+            image_reference(""),
+            Err("레지스트리 이미지 주소를 입력하세요.")
+        );
+        for invalid in [
+            "https://registry.example/team/private-app",
+            "Team/private-app",
+            "bad_host:5000/private-app",
+            "registry:abc/private-app",
+            "registry:5000/_private-app",
+            "private-app:",
+            "private-app:한글",
+            "private-app:v1:next",
+            &format!("private-app@sha512:{}", "a".repeat(64)),
+            &format!("private-app@sha256:{}", "A".repeat(64)),
+            &format!("private-app@sha256:{}", "a".repeat(63)),
+            &format!("private-app@sha256:{}", "a".repeat(65)),
+        ] {
+            let issue = image_reference(invalid).unwrap_err();
+            assert!(!issue.contains("private-app"));
         }
     }
 

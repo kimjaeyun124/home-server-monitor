@@ -373,6 +373,8 @@ impl Editor {
                 if spec.file.is_empty() || spec.branch.is_empty() {
                     return Err("브랜치와 파일 경로를 입력하세요.");
                 }
+            } else if self.kind == Kind::Image {
+                validation::image_reference(&spec.source)?;
             }
         }
         if !self.kind.compose() {
