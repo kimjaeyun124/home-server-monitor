@@ -23,6 +23,18 @@ fn visible(list: &GuestList, items: &[Item], query: &str, target: &Guest) -> boo
         .any(|i| &i.guest == target)
 }
 
+fn reset_results(list: &mut GuestList, items: &[Item], query: &str, composing: bool) {
+    list.search_changed(items, if composing { "" } else { query });
+    // 빠른 찾기에서는 검색어 없이 필터만으로 대상을 하나로 좁힐 수도 있다.
+    if !composing
+        && query.trim().is_empty()
+        && (!list.kind.is_empty() || list.state != StatusFilter::All)
+        && let [only] = list.select(items, query).as_slice()
+    {
+        list.cursor = Some(only.guest.clone());
+    }
+}
+
 impl Dashboard {
     pub(in crate::dashboard) fn can_find_guest(&self, m: &Monitor) -> bool {
         let p = &self.pve;
@@ -85,11 +97,7 @@ impl Dashboard {
             if let Some(jump) = &mut this.pve.jump
                 && jump.search == field
             {
-                let input = field.read(cx);
-                let query = if input.composing() { "" } else { &input.text };
-                jump.list
-                    .search_changed(&this.monitor.read(cx).pve.items, query);
-                jump.scroll.set_offset(Default::default());
+                jump.reset(&this.monitor.read(cx).pve.items, field.read(cx));
                 cx.notify();
             }
         })
@@ -112,6 +120,26 @@ impl Dashboard {
             w.focus(jump.previous.as_ref().unwrap_or(&self.focus), cx);
             cx.notify();
         }
+    }
+
+    fn filter_jump(
+        &mut self,
+        update: impl FnOnce(&mut GuestList),
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let m = self.monitor.read(cx);
+        let Some(jump) = &mut self.pve.jump else {
+            return;
+        };
+        if !jump.available(m) {
+            return;
+        }
+        let input = jump.search.read(cx);
+        update(&mut jump.list);
+        jump.reset(&m.pve.items, input);
+        w.focus(&input.focus.clone(), cx);
+        cx.notify();
     }
 
     fn jump_to(&mut self, target: &Guest, w: &mut Window, cx: &mut Context<Self>) {
@@ -191,6 +219,12 @@ impl Dashboard {
 }
 
 impl Jump {
+    fn reset(&mut self, items: &[Item], input: &Input) {
+        reset_results(&mut self.list, items, &input.text, input.composing());
+        self.scroll.set_offset(Default::default());
+        self.reveal.set(false);
+    }
+
     pub(super) fn available(&self, m: &Monitor) -> bool {
         m.pve.active
             && m.pve.updated.is_some()
@@ -200,6 +234,40 @@ impl Jump {
                 .client
                 .as_ref()
                 .is_some_and(|client| self.client.ptr_eq(&Arc::downgrade(client)))
+    }
+
+    fn filters(&self, cx: &Context<Dashboard>) -> Div {
+        let option = |id: (&'static str, usize), title, active| {
+            button(id, title, active)
+                .h(px(26.))
+                .px(px(9.))
+                .role(gpui::Role::Button)
+                .aria_label(title)
+        };
+        let kinds = [("", "전체"), ("qemu", "VM"), ("lxc", "LXC")];
+        let kind_buttons = kinds.into_iter().enumerate().map(|(i, (kind, title))| {
+            option(("jump-kind", i), title, self.list.kind == kind).on_click(cx.listener(
+                move |this, _, w, cx| {
+                    this.filter_jump(|list| list.kind = kind, w, cx);
+                },
+            ))
+        });
+        let state_buttons =
+            StatusFilter::OPTIONS
+                .into_iter()
+                .enumerate()
+                .map(|(i, (state, title))| {
+                    option(("jump-state", i), title, self.list.state == state).on_click(
+                        cx.listener(move |this, _, w, cx| {
+                            this.filter_jump(|list| list.state = state, w, cx);
+                        }),
+                    )
+                });
+        row()
+            .flex_shrink_0()
+            .gap(px(4.))
+            .children(kind_buttons)
+            .child(row().ml_auto().gap(px(4.)).children(state_buttons))
     }
 
     fn result(
@@ -292,7 +360,7 @@ impl Jump {
             .max_h(relative(1.))
             .overflow_hidden()
             .p(px(14.))
-            .gap(px(10.))
+            .gap(px(8.))
             .child(
                 row()
                     .gap(px(8.))
@@ -311,23 +379,25 @@ impl Jump {
                     ),
             )
             .child(self.search.clone())
+            .child(self.filters(cx))
             .child(
                 col()
                     .id("guest-jump-results")
-                    .max_h(px(322.))
+                    .max_h(px(297.))
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .gap(px(3.))
                     .when(rows.is_empty(), |r| {
-                        r.child(
-                            label(
-                                "일치하는 게스트가 없습니다. 이름이나 #번호를 확인하세요.",
-                                13.,
-                                MUTED,
-                            )
-                            .p(px(18.)),
-                        )
+                        let message = if m.pve.items.is_empty() {
+                            "조회 가능한 게스트가 없습니다."
+                        } else if !self.list.kind.is_empty() || self.list.state != StatusFilter::All
+                        {
+                            "검색 결과가 없습니다. ‘전체’와 ‘모든 상태’로 필터를 해제하세요."
+                        } else {
+                            "일치하는 게스트가 없습니다. 검색어를 확인하세요."
+                        };
+                        r.child(label(message, 13., MUTED).p(px(18.)))
                     })
                     .children(range.clone().map(|i| {
                         let item = rows[i];
@@ -344,9 +414,9 @@ impl Jump {
                 row()
                     .border_t_1()
                     .border_color(rgb(LINE))
-                    .pt(px(8.))
+                    .pt(px(5.))
                     .flex_shrink_0()
-                    .child(label("↑↓ 선택", 12., MUTED))
+                    .child(label("↑↓ 선택", 12., MUTED).flex_shrink_0())
                     .when_some(pointed, |bar, idx| {
                         let g = &rows[idx].guest;
                         bar.child(
@@ -356,6 +426,7 @@ impl Jump {
                                 CPU,
                             )
                             .ml(px(12.))
+                            .flex_1()
                             .min_w_0()
                             .truncate(),
                         )
@@ -406,6 +477,58 @@ mod tests {
             "status":"running","tags":"web;prod"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn narrowing_with_filters_alone_marks_only_a_unique_guest() {
+        let mut items = [item(110), item(111), item(112)];
+        items[1].guest.kind = "lxc".into();
+        items[2].guest.kind = "lxc".into();
+        items[2].guest.status = "stopped".into();
+        let mut list = GuestList {
+            kind: "lxc",
+            state: StatusFilter::Stopped,
+            page: 1,
+            cursor: Some(items[0].guest.clone()),
+            ..Default::default()
+        };
+        reset_results(&mut list, &items, "  ", false);
+        assert_eq!(list.page, 0);
+        assert!(list.cursor.as_ref() == Some(&items[2].guest));
+        list.state = StatusFilter::All;
+        reset_results(&mut list, &items, "", false);
+        assert!(list.cursor.is_none());
+        list.kind = "qemu";
+        reset_results(&mut list, &items, "", false);
+        assert!(list.cursor.as_ref() == Some(&items[0].guest));
+        list.kind = "";
+        reset_results(&mut list, &items[..1], "", false);
+        assert!(list.cursor.is_none());
+    }
+
+    #[test]
+    fn jump_respects_composition_and_rechecks_the_lock_on_refresh() {
+        let mut items = [item(110), item(111)];
+        items[0].lock = Some("backup".into());
+        let mut list = GuestList {
+            state: StatusFilter::Locked,
+            ..Default::default()
+        };
+        for query in ["", "node:lab tag:web"] {
+            reset_results(&mut list, &items, query, true);
+            assert!(list.cursor.is_none());
+        }
+        reset_results(&mut list, &items, "tag:dev", false);
+        assert!(list.cursor.is_none());
+        let query = "node:lab tag:web";
+        reset_results(&mut list, &items, query, false);
+        let target = list.cursor.as_ref().unwrap();
+        assert_eq!(target.vmid, 110);
+        assert!(visible(&list, &items, query, target));
+        items[0].lock = None;
+        items[1].lock = Some("backup".into());
+        assert!(!visible(&list, &items, query, target));
+        assert_eq!(list.pointed(&list.select(&items, query)), None);
     }
 
     #[test]
