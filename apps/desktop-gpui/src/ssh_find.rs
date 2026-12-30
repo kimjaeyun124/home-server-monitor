@@ -161,10 +161,15 @@ impl Find {
     }
 
     pub(super) fn reset_results(&mut self) {
+        self.query.clear();
+        self.clear_matches();
+    }
+
+    // 재개할 때는 입력 관찰자가 같은 문구를 다시 검색해 과거 위치로 이동하지 않도록 쿼리를 남긴다.
+    pub(super) fn clear_matches(&mut self) {
         self.new_output = false;
         self.truncated = false;
         self.map = None;
-        self.query.clear();
         self.index = None;
         self.count.clear();
         self.error = None;
@@ -392,7 +397,86 @@ impl Pane {
         }));
     }
 
+    fn log_pause_control(&self, colors: &'static Palette, cx: &Context<Self>) -> Stateful<Div> {
+        let compact = self.find.is_some();
+        let live = self.live_log();
+        let limit = LOG_PAUSE_LIMIT / 1024;
+        let stop = "표시 정지";
+        let (title, detail, hint) = if let Some(bytes) = &self.log_pause.pending {
+            let n = bytes.len();
+            let detail = match (compact, n < 1024) {
+                (true, true) => format!("{n} B"),
+                (true, false) => format!("{} KiB", n / 1024),
+                (false, true) => format!("{n} B / {limit} KiB"),
+                (false, false) => format!("{} / {limit} KiB", n / 1024),
+            };
+            (
+                "재개",
+                detail,
+                format!("로그 표시 재개 · {n} B 보류 중 · {limit} KiB에서 자동 재개"),
+            )
+        } else if let Some(reason) = self.log_pause.auto_resume_reason {
+            let hint = format!("{reason} · 자동 재개 · {}", self.status);
+            if live {
+                let detail = if compact {
+                    "자동 재개"
+                } else {
+                    "한도 · 자동 재개"
+                };
+                (
+                    stop,
+                    detail.to_owned(),
+                    format!("로그 표시 정지 · {limit} KiB {hint}"),
+                )
+            } else {
+                ("자동 재개", self.status.to_owned(), hint)
+            }
+        } else {
+            (
+                stop,
+                self.status.to_owned(),
+                format!("로그 표시 정지 · 수신은 계속되며 {limit} KiB 또는 수신 종료 시 자동 재개"),
+            )
+        };
+        let paused = self.log_pause.pending.is_some();
+        let hint: SharedString = hint.into();
+        col()
+            .id(if paused { "resume-log" } else { "pause-log" })
+            .aria_label(hint.clone())
+            .tooltip(move |_, cx| cx.new(|_| ToolLabel(hint.clone())).into())
+            .w(px(if compact { 54. } else { 80. }))
+            .h(px(30.))
+            .justify_center()
+            .items_center()
+            .rounded(px(5.))
+            .flex_shrink_0()
+            .when(live, |v| {
+                v.role(gpui::Role::Button)
+                    .cursor_pointer()
+                    .bg(rgb(if paused { colors.tint } else { colors.button }))
+                    .hover(move |r| r.bg(rgb(colors.hover)))
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                    .on_click(cx.listener(move |p, _, w, cx| p.set_log_paused(!paused, w, cx)))
+            })
+            .child(label(title, 11., colors.accent).line_height(px(14.)))
+            .child(
+                label(
+                    detail,
+                    10.,
+                    if paused || self.log_pause.auto_resume_reason.is_some() {
+                        colors.warning
+                    } else {
+                        colors.muted
+                    },
+                )
+                .line_height(px(12.))
+                .max_w_full()
+                .truncate(),
+            )
+    }
+
     pub(super) fn status_bar(&self, colors: &'static Palette, cx: &Context<Self>) -> Div {
+        let log_control = self.live_log() || self.log_pause.auto_resume_reason.is_some();
         let bar = row()
             .h(px(35.))
             .px(px(8.))
@@ -400,7 +484,10 @@ impl Pane {
             .when(self.target.read_only(), |v| v.px(px(5.)).gap(px(3.)))
             .flex_shrink_0()
             .border_t_1()
-            .border_color(rgb(colors.rule));
+            .border_color(rgb(colors.rule))
+            .when(log_control, |r| {
+                r.gap(px(2.)).child(self.log_pause_control(colors, cx))
+            });
         let control = |id: &'static str, title: &'static str| {
             row()
                 .id(id)
@@ -409,6 +496,7 @@ impl Pane {
                 .cursor_pointer()
                 .rounded(px(5.))
                 .px(px(if self.target.read_only() { 5. } else { 6. }))
+                .when(log_control, |r| r.px(px(3.)))
                 .h(px(24.))
                 .flex_shrink_0()
                 .hover(|s| s.bg(rgb(colors.hover)))
@@ -455,21 +543,23 @@ impl Pane {
                 } else {
                     ("↓", colors.muted)
                 };
+                let hint: SharedString = format!("{} · {hint}", find.count).into();
                 row()
                     .id("latest-log-match")
                     .role(gpui::Role::Button)
-                    .aria_label(format!("{} · {hint}", find.count))
-                    .tooltip(move |_, cx| cx.new(|_| ToolLabel(hint.into())).into())
+                    .aria_label(hint.clone())
+                    .tooltip(move |_, cx| cx.new(|_| ToolLabel(hint.clone())).into())
                     .cursor_pointer()
                     .rounded(px(5.))
                     .h(px(24.))
                     .px(px(4.))
                     .gap(px(3.))
                     .flex_shrink_0()
+                    .when(log_control, |r| r.flex_initial().min_w_0())
                     .when(find.new_output, |v| v.bg(rgb(colors.tint)))
                     .hover(|v| v.bg(rgb(colors.hover)))
                     .child(label(icon, 13., color))
-                    .child(label(find.count.clone(), 11., color))
+                    .child(label(find.count.clone(), 11., color).truncate().min_w_0())
                     .on_click(cx.listener(|p, _, w, cx| p.latest_log_match(w, cx)))
                     .into_any_element()
             } else {
@@ -526,6 +616,7 @@ impl Pane {
                     div()
                         .flex_1()
                         .min_w_0()
+                        .when(log_control, |r| r.min_w(px(60.)))
                         .px(px(7.))
                         .rounded(px(5.))
                         .border_1()
@@ -562,28 +653,32 @@ impl Pane {
                         .on_click(cx.listener(|p, _, w, cx| p.close_find(w, cx))),
                 );
         }
-        let status: SharedString = match self.retry {
-            Some(Retry::Waiting(delay)) => format!("SSH 연결 끊김 · {delay}초 후 자동 재연결"),
-            Some(Retry::Connecting) => "SSH 재연결 중…".into(),
-            None => self.warning.unwrap_or(self.status).to_owned(),
-        }
-        .into();
-        bar.child(dot(if self.retry.is_some() {
-            colors.warning
-        } else if self.ready {
-            colors.success
+        let bar = if log_control {
+            bar.child(div().flex_1().min_w_0())
         } else {
-            colors.muted
-        }))
-        .child(
-            label(status.clone(), 11., colors.muted)
-                .id("panel-status")
-                .tooltip(move |_, cx| cx.new(|_| ToolLabel(status.clone())).into())
-                .truncate()
-                .min_w_0()
-                .flex_1(),
-        )
-        .when(self.target.read_only(), |bar| {
+            let status: SharedString = match self.retry {
+                Some(Retry::Waiting(delay)) => format!("SSH 연결 끊김 · {delay}초 후 자동 재연결"),
+                Some(Retry::Connecting) => "SSH 재연결 중…".into(),
+                None => self.warning.unwrap_or(self.status).to_owned(),
+            }
+            .into();
+            bar.child(dot(if self.retry.is_some() {
+                colors.warning
+            } else if self.ready {
+                colors.success
+            } else {
+                colors.muted
+            }))
+            .child(
+                label(status.clone(), 11., colors.muted)
+                    .id("panel-status")
+                    .tooltip(move |_, cx| cx.new(|_| ToolLabel(status.clone())).into())
+                    .truncate()
+                    .min_w_0()
+                    .flex_1(),
+            )
+        };
+        bar.when(self.target.read_only(), |bar| {
             bar.child(
                 control("log-marks", "오류 찾기")
                     .aria_label("오류·경고 표기 찾기 ⇧⌘E")
