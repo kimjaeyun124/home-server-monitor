@@ -36,15 +36,31 @@ pub(super) enum Order {
     Memory,
     Ratio,
     Root,
+    Receive,
+    Send,
 }
 impl Order {
-    pub const OPTIONS: [(Self, &'static str); 5] = [
+    pub const OPTIONS: [(Self, &'static str); 7] = [
         (Self::Root, "LXC 루트 ↓"),
         (Self::Id, "번호 ↑"),
         (Self::Cpu, "CPU ↓"),
         (Self::Memory, "메모리 사용량 ↓"),
         (Self::Ratio, "메모리 사용률 ↓"),
+        (Self::Receive, "수신 ↓"),
+        (Self::Send, "송신 ↓"),
     ];
+
+    pub fn rate(self, item: &Item, previous: bool) -> Option<f64> {
+        if previous || item.guest.status != "running" {
+            return None;
+        }
+        match self {
+            Self::Receive => item.receive_rate,
+            Self::Send => item.send_rate,
+            _ => None,
+        }
+        .filter(|n| n.is_finite() && *n >= 0.)
+    }
 }
 
 pub(super) fn cpu(i: &Item) -> Option<f64> {
@@ -212,6 +228,15 @@ impl GuestList {
     }
 
     pub fn select<'a>(&self, items: &'a [Item], query: &str) -> Vec<&'a Item> {
+        self.select_inventory(items, query, false)
+    }
+
+    pub fn select_inventory<'a>(
+        &self,
+        items: &'a [Item],
+        query: &str,
+        previous: bool,
+    ) -> Vec<&'a Item> {
         let query = query.trim().to_lowercase();
         let terms: Vec<_> = query.split_whitespace().collect();
         let mut shown: Vec<_> = items.iter().filter(|i| self.includes(i, &terms)).collect();
@@ -229,6 +254,11 @@ impl GuestList {
                 Order::Memory => ram(b).cmp(&ram(a)),
                 Order::Ratio => ram_ratio(b)
                     .partial_cmp(&ram_ratio(a))
+                    .unwrap_or(Ordering::Equal),
+                Order::Receive | Order::Send => self
+                    .order
+                    .rate(b, previous)
+                    .partial_cmp(&self.order.rate(a, previous))
                     .unwrap_or(Ordering::Equal),
             }
             .then_with(|| a.guest.vmid.cmp(&b.guest.vmid))
@@ -543,6 +573,80 @@ mod tests {
         list.order = Order::Memory;
         assert_eq!(ids(&list, &items, ""), [2, 4, 3, 1, 5]);
         assert!(items[0].guest == selected);
+    }
+
+    #[test]
+    fn ranks_each_network_direction_before_rounding_and_breaks_ties_by_number() {
+        let mut items = inventory();
+        for item in &mut items {
+            (item.receive_rate, item.send_rate) = match item.guest.vmid {
+                4 => (Some(2000.25), Some(10.)),
+                2 => (Some(2000.), Some(10.)),
+                3 => (Some(0.), None),
+                5 => (None, Some(0.)),
+                _ => (Some(9000.), Some(9000.)), // 정지한 게스트
+            };
+        }
+        for (order, expected) in [
+            (Order::Receive, [4, 2, 3, 1, 5]),
+            (Order::Send, [2, 4, 5, 1, 3]),
+        ] {
+            let list = GuestList {
+                order,
+                ..Default::default()
+            };
+            assert_eq!(ids(&list, &items, ""), expected);
+            let previous: Vec<_> = list
+                .select_inventory(&items, "", true)
+                .iter()
+                .map(|i| i.guest.vmid)
+                .collect();
+            assert_eq!(previous, [1, 2, 3, 4, 5]);
+        }
+    }
+
+    #[test]
+    fn invalid_rates_do_not_use_counters_or_the_other_direction() {
+        let mut items = inventory();
+        items[1].netin = Some(90_000);
+        items[1].netout = Some(80_000);
+        items[2].receive_rate = Some(0.);
+        items[2].send_rate = Some(0.);
+        for order in [Order::Receive, Order::Send] {
+            let list = GuestList {
+                order,
+                ..Default::default()
+            };
+            for invalid in [None, Some(-1.), Some(f64::NAN), Some(f64::INFINITY)] {
+                (items[1].receive_rate, items[1].send_rate) = if order == Order::Receive {
+                    (invalid, Some(100.))
+                } else {
+                    (Some(100.), invalid)
+                };
+                assert_eq!(ids(&list, &items, ""), [3, 1, 2, 4, 5]);
+            }
+        }
+    }
+
+    #[test]
+    fn network_refresh_tracks_the_pointed_guest_in_filtered_results() {
+        let mut items = inventory();
+        let mut list = GuestList {
+            order: Order::Receive,
+            state: StatusFilter::Running,
+            ..Default::default()
+        };
+        let query = "tag:prod node:first";
+        items[0].receive_rate = Some(20.);
+        items[1].receive_rate = Some(5.);
+        items[2].receive_rate = Some(90.);
+        assert_eq!(ids(&list, &items, query), [4, 2]);
+        list.step(&list.select(&items, query), false);
+        items[1].receive_rate = Some(25.);
+        let shown = list.select(&items, query);
+        assert_eq!(list.pointed(&shown), Some(1));
+        items[0].guest.status = "stopped".into();
+        assert!(list.pointed(&list.select(&items, query)).is_none());
     }
 
     #[test]
