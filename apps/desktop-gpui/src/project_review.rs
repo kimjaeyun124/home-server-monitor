@@ -228,6 +228,11 @@ pub(super) fn source(spec: &Spec) -> String {
     spec.source.clone()
 }
 
+// 도메인 없는 Compose는 양식의 포트와 무관하게 파일에서 게시 포트를 정한다.
+pub(super) fn route_port(spec: &Spec) -> Option<u16> {
+    (spec.port != 0 && (!spec.kind.compose() || !spec.domain.is_empty())).then_some(spec.port)
+}
+
 fn settings(s: &Spec) -> [(&'static str, String); 8] {
     let domain = if s.domain.is_empty() {
         String::new()
@@ -249,10 +254,10 @@ fn settings(s: &Spec) -> [(&'static str, String); 8] {
         ),
         (
             "서버 포트",
-            if s.port > 0 {
-                s.port.to_string()
-            } else {
-                String::new()
+            match route_port(s) {
+                Some(port) => port.to_string(),
+                None if s.kind.compose() => "Compose 파일 확인".into(),
+                None => String::new(),
             },
         ),
         ("도메인", domain),
@@ -309,6 +314,7 @@ pub(super) enum Binding {
 
 impl Binding {
     fn owners<'a>(self, projects: &'a [Project], editing: &str, next: &Spec) -> Vec<&'a Project> {
+        let port = route_port(next);
         projects
             .iter()
             .filter(|p| {
@@ -318,7 +324,7 @@ impl Binding {
                             !next.domain.is_empty()
                                 && spec.domain.eq_ignore_ascii_case(&next.domain)
                         }
-                        Self::Port => next.port != 0 && spec.port == next.port,
+                        Self::Port => port.is_some() && route_port(spec) == port,
                     })
             })
             .collect()
@@ -335,7 +341,7 @@ pub(super) fn port_candidate(projects: &[Project], editing: &str, next: &Spec) -
     }
     let reserved: std::collections::BTreeSet<_> = projects
         .iter()
-        .filter_map(|p| p.config.as_ref().map(|spec| spec.port))
+        .filter_map(|p| p.config.as_ref().and_then(route_port))
         .collect();
     // 같은 거리라면 큰 번호를 먼저 고른다. 범위 양 끝에서 반대편으로 넘어가지 않는다.
     (1..=u16::MAX - 1024)
@@ -350,7 +356,7 @@ pub(super) fn overlaps(
     next: &Spec,
     cx: &Context<Dashboard>,
 ) -> Option<Div> {
-    if next.port == 0 && next.domain.is_empty() {
+    if route_port(next).is_none() && next.domain.is_empty() {
         return None;
     }
     let mut rows = Vec::new();
@@ -394,7 +400,16 @@ pub(super) fn overlaps(
         );
     }
     if rows.is_empty() {
-        return None;
+        let uses_compose = projects
+            .iter()
+            .any(|p| p.name != editing && p.config.as_ref().is_some_and(|s| s.kind.compose()));
+        return (uses_compose && route_port(next).is_some()).then(|| {
+            label(
+                "다른 프로젝트의 Compose 파일에서 같은 포트를 게시하는지 확인하세요.",
+                12.,
+                MUTED,
+            )
+        });
     }
     if let Some(port) = port_candidate(projects, editing, next) {
         rows.push(
@@ -404,7 +419,7 @@ pub(super) fn overlaps(
                 .child(bold(format!("후보 {port}"), 13.).w(px(88.)).flex_shrink_0())
                 .child(
                     label(
-                        "현재 목록에 없는 번호입니다. 선택하면 양식으로 돌아갑니다.",
+                        "설정에 없는 번호입니다. 선택하면 양식으로 돌아갑니다.",
                         12.,
                         0x784f30,
                     )
@@ -425,7 +440,7 @@ pub(super) fn overlaps(
     Some(col().gap(px(5.)).rounded(px(9.)).p(px(12.)).bg(rgb(0xfff5e9))
         .child(label("다른 프로젝트와 겹치는 설정", 13., 0x88420f).font_weight(FontWeight::SEMIBOLD))
         .children(rows)
-        .child(label("같은 서버의 직접 배포 설정을 비교했습니다. 중지된 프로젝트도 포함되며 실제 포트 점유 여부는 확인하지 않습니다.", 12., 0x784f30)))
+        .child(label("중지된 프로젝트를 포함해 같은 서버의 설정을 비교했습니다. Compose 파일의 게시 포트와 실제 사용 여부는 따로 확인하세요.", 12., 0x784f30)))
 }
 
 pub(super) fn publish(
@@ -657,6 +672,41 @@ mod tests {
                 ..Default::default()
             };
             assert_eq!(port_candidate(&list, "service", &next), want);
+        }
+    }
+
+    #[test]
+    fn compose_form_ports_need_a_domain_to_reserve_candidates() {
+        for kind in [Kind::Compose, Kind::Yaml] {
+            let mut compose = listed("db", 8081, "");
+            compose.config.as_mut().unwrap().kind = kind;
+            let mut projects = [listed("app", 8080, ""), compose];
+            let next = Spec {
+                port: 8080,
+                ..Default::default()
+            };
+            let file = Spec {
+                kind,
+                port: 8080,
+                ..Default::default()
+            };
+            assert!(
+                !settings(&file)
+                    .iter()
+                    .any(|(name, value)| *name == "서버 포트" && value == "8080")
+            );
+            assert!(Binding::Port.owners(&projects, "new", &file).is_empty());
+            assert_eq!(port_candidate(&projects, "new", &next), Some(8081));
+            projects[1].config.as_mut().unwrap().domain = "db.example.test".into();
+            assert_eq!(port_candidate(&projects, "new", &next), Some(8079));
+            let with_domain = Spec {
+                domain: "api.example.test".into(),
+                ..file
+            };
+            assert_eq!(
+                Binding::Port.owners(&projects, "new", &with_domain).len(),
+                1
+            );
         }
     }
 

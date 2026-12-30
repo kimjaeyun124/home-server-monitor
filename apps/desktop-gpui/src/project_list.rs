@@ -44,7 +44,7 @@ impl Scope {
             Self::Routes | Self::Overlaps => p
                 .config
                 .as_ref()
-                .is_some_and(|s| s.port > 0 || !s.domain.is_empty()),
+                .is_some_and(|s| !s.domain.is_empty() || project_review::route_port(s).is_some()),
             Self::Certificates => p
                 .config
                 .as_ref()
@@ -741,7 +741,7 @@ impl Dashboard {
                     )
                     .child(
                         label(
-                            "전체 설정 기준  ·  서버 로컬 포트 검색 port:8080  ·  도메인 검색 domain:app.example.com",
+                            "전체 설정 기준  ·  도메인 없는 Compose는 파일에서 포트 확인  ·  port:8080  ·  domain:app.example.com",
                             12.,
                             MUTED,
                         )
@@ -1233,6 +1233,39 @@ mod tests {
             filter.rows(&all, "store", OffsetDateTime::UNIX_EPOCH).len(),
             2
         );
+    }
+
+    #[test]
+    fn compose_without_a_domain_does_not_claim_a_form_port() {
+        for kind in [Kind::Compose, Kind::Yaml] {
+            let mut all = [
+                item("compose", Some(Runtime::Running), "", "성공"),
+                item("app", Some(Runtime::Stopped), "", "성공"),
+                item("worker", Some(Runtime::Running), "", "성공"),
+            ];
+            for project in &mut all {
+                let spec = project.config.as_mut().unwrap();
+                spec.port = 8080;
+                spec.domain.clear();
+            }
+            all[0].config.as_mut().unwrap().kind = kind;
+            let routes = Filter {
+                scope: Scope::Routes,
+                ..Filter::default()
+            };
+            let now = OffsetDateTime::UNIX_EPOCH;
+            let overlaps = routes::Overlaps::collect(&all);
+            assert_eq!(overlaps.len(), 2);
+            assert_eq!(overlaps.label(&all[0]), None);
+            assert_eq!(routes.rows(&all, "", now).len(), 2);
+            let search = Filter::default();
+            assert!(search.rows(&all, "compose port:8080", now).is_empty());
+            assert_eq!(search.rows(&all, "compose", now).len(), 1);
+
+            all[0].config.as_mut().unwrap().domain = "compose.example.test".into();
+            assert_eq!(routes.rows(&all, "port:8080", now).len(), 3);
+            assert_eq!(routes::Overlaps::collect(&all).len(), 3);
+        }
     }
 
     #[test]
