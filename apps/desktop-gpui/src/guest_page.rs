@@ -1110,6 +1110,58 @@ mod tests {
     }
 
     #[test]
+    fn network_note_distinguishes_missing_counters_from_waiting_for_a_second_sample() {
+        let mut item: Item = serde_json::from_value(serde_json::json!({
+            "vmid": 105, "node":"lab", "type":"qemu", "status":"running"
+        }))
+        .unwrap();
+        assert_eq!(network_note(&item, false).0, "누적량 미확인");
+        item.netin = Some(0);
+        assert_eq!(
+            network_note(&item, false).0,
+            "↓ 연속 측정 대기 · ↑ 누적량 미확인"
+        );
+        item.netout = Some(4096);
+        let (note, detail) = network_note(&item, false);
+        assert_eq!(note, "연속 측정 대기");
+        assert!(detail.contains("두 번 연속"));
+        assert!(detail.contains("가동 시간"));
+    }
+
+    #[test]
+    fn network_note_only_flags_the_missing_direction_when_the_other_measures_zero() {
+        let mut item: Item = serde_json::from_value(serde_json::json!({
+            "vmid": 106, "node":"lab", "type":"lxc", "status":"running", "netout":0
+        }))
+        .unwrap();
+        item.send_rate = Some(0.);
+        assert_eq!(network_note(&item, false).0, "수신 누적량 미확인");
+        assert_eq!(network_values(&item, false)[1].0, "0 B/s");
+        item.netin = Some(8192);
+        item.receive_rate = Some(0.);
+        assert_eq!(network_note(&item, false).0, "최근 평균 속도");
+        for missing in [None, Some(f64::NAN), Some(-1.), Some(f64::INFINITY)] {
+            item.send_rate = missing;
+            assert_eq!(network_note(&item, false).0, "송신 연속 측정 대기");
+            assert_eq!(network_values(&item, false)[0].0, "0 B/s");
+        }
+    }
+
+    #[test]
+    fn network_note_prioritizes_previous_inventory_over_cached_power_state() {
+        let mut item: Item = serde_json::from_value(serde_json::json!({
+            "vmid": 107, "node":"lab", "type":"qemu", "status":"stopped"
+        }))
+        .unwrap();
+        assert_eq!(network_note(&item, false).0, "게스트 정지");
+        assert_eq!(network_note(&item, true).0, "이전 목록");
+        item.guest.status = "unknown".into();
+        assert_eq!(network_note(&item, false).0, "실행 미확인");
+        item.guest.status = "running".into();
+        assert_eq!(network_note(&item, true).0, "이전 목록");
+    }
+
+    #[test]
     fn network_card_hides_stale_rates_and_counters_after_stop() {
         let mut item: Item = serde_json::from_value(serde_json::json!({
             "vmid": 106, "node":"lab", "name":"worker", "type":"lxc",
