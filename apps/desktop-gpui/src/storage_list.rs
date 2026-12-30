@@ -195,7 +195,95 @@ fn modified(seconds: i64) -> String {
     )
 }
 
+fn child_folder_feedback<'a>(
+    mode: &Mode,
+    target: Option<&'a str>,
+    busy: Option<&str>,
+    error: &str,
+) -> Option<(&'static str, &'a str)> {
+    let name = target?;
+    let title = match (mode, busy, error.is_empty()) {
+        (Mode::Browse, Some(_), _) => "폴더 여는 중",
+        (Mode::Browse, None, false) => "폴더 열기 실패",
+        (Mode::Move { .. }, Some(_), _) => "이동 대상 폴더 여는 중",
+        (Mode::Move { .. }, None, false) => "이동 대상 폴더 열기 실패",
+        _ => return None,
+    };
+    Some((title, name))
+}
+
 impl Dashboard {
+    pub(in crate::dashboard) fn child_folder_status(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let f = &self.files;
+        if self.page != Page::Storage {
+            return None;
+        }
+        let (title, name) =
+            child_folder_feedback(&f.mode, f.child_folder.as_deref(), f.busy, &f.error)?;
+        let m = self.monitor.read(cx);
+        let session = if m.pve.active {
+            self.pve.route(m)?.session
+        } else {
+            let live = m.live.as_ref()?;
+            live.latest.as_ref()?;
+            Arc::downgrade(&live.session)
+        };
+        if !f.session.as_ref()?.ptr_eq(&session) {
+            return None;
+        }
+        let failed = f.busy.is_none();
+        let color = if failed { 0x954807 } else { CPU };
+        let hint: SharedString = if failed {
+            format!("{title} · {name}  {}", f.error)
+        } else {
+            format!("{title} · {name}")
+        }
+        .into();
+        Some(
+            row()
+                .id("child-folder-status")
+                .role(gpui::Role::Status)
+                .aria_label(hint.clone())
+                .tooltip(move |_, cx| cx.new(|_| ToolLabel(hint.clone())).into())
+                .flex_shrink_0()
+                .gap(px(8.))
+                .px(px(18.))
+                .py(px(8.))
+                .border_t_1()
+                .border_color(rgb(LINE))
+                .bg(rgb(if failed { 0xfff5e8 } else { BLUE_BG }))
+                .child(icon(FOLDER, color, 16.).flex_shrink_0())
+                .child(label(title, 12., color).flex_shrink_0())
+                .child(
+                    bold(name.to_owned(), 12.)
+                        .min_w_0()
+                        .truncate()
+                        .when(failed, |v| v.max_w(relative(0.35))),
+                )
+                .when(failed, |r| {
+                    r.child(
+                        label(f.error.clone(), 12., INK)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(
+                        control("dismiss-folder-error", "닫기", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if this.files.busy.is_none() && this.files.child_folder.is_some() {
+                                    this.files.clear_messages();
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    )
+                }),
+        )
+    }
+
     pub(in crate::dashboard) fn storage_files(&self, cx: &Context<Self>) -> Div {
         let f = &self.files;
         let connection = self.file_connection(cx);
@@ -212,9 +300,9 @@ impl Dashboard {
             .child(bold("파일 관리", 15.))
             .child(label(name, 12., MUTED))
             .child(div().flex_1());
-        if let Some(busy) = f.busy {
+        if let Some(busy) = f.busy.filter(|_| f.child_folder.is_none()) {
             header = header.child(label(busy, 12., CPU));
-        } else if normal {
+        } else if normal && idle {
             header = header
                 .child(
                     control("change-root", "폴더 변경", false).on_click(cx.listener(
@@ -271,7 +359,7 @@ impl Dashboard {
                     _ => {}
                 }
             }));
-        if !ready {
+        if !ready && f.child_folder.is_none() {
             panel = panel.child(label(
                 "파일을 관리하려면 서버 연결과 실시간 갱신을 확인하세요.",
                 12.,
@@ -281,7 +369,7 @@ impl Dashboard {
         if !f.notice.is_empty() {
             panel = panel.child(label(f.notice.clone(), 12., GREEN));
         }
-        if !f.error.is_empty() {
+        if !f.error.is_empty() && f.child_folder.is_none() {
             panel = panel.child(label(f.error.clone(), 12., ORANGE));
         }
         let cancel = || {
@@ -852,12 +940,9 @@ impl Dashboard {
                     .when(folder && active, |r| {
                         r.cursor_pointer()
                             .hover(|s| s.bg(rgb(0xf4f7fd)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(folder) = this.files.folder() {
-                                    let mut path = folder.path.clone();
-                                    path.push(name.clone());
-                                    this.files.clear_messages();
-                                    this.browse_folder(path, cx);
+                            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                if event.click_count() == 1 {
+                                    this.open_child_folder(&name, cx);
                                 }
                             }))
                     }),

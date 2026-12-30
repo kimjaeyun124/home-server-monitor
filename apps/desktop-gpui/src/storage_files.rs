@@ -57,6 +57,7 @@ pub(super) struct State {
     path_expanded: bool,
     page: usize,
     page_jump: Option<list::PageJump>,
+    child_folder: Option<String>,
     busy: Option<&'static str>,
     progress: Arc<AtomicU64>,
     error: String,
@@ -90,6 +91,7 @@ impl State {
             search,
             page: 0,
             page_jump: None,
+            child_folder: None,
             busy: None,
             progress: Default::default(),
             error: String::new(),
@@ -193,6 +195,7 @@ impl State {
     }
 
     fn clear_messages(&mut self) {
+        self.child_folder = None;
         self.error.clear();
         self.notice.clear();
     }
@@ -308,6 +311,7 @@ impl Dashboard {
                 match result {
                     Err(error) => files.error = error,
                     Ok(Some(listing)) => {
+                        files.child_folder = None;
                         if opening {
                             files.mode = Mode::Browse;
                         }
@@ -369,6 +373,22 @@ impl Dashboard {
             }
         })
         .detach();
+    }
+
+    fn open_child_folder(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.files.busy.is_some() || !matches!(self.files.mode, Mode::Browse | Mode::Move { .. })
+        {
+            return;
+        }
+        let Some(folder) = self.files.folder() else {
+            return;
+        };
+        let mut path = folder.path.clone();
+        path.push(name.to_owned());
+        self.files.clear_messages();
+        // 새로고침과 이동 취소도 Browse를 사용하므로 목록에서 고른 폴더만 따로 기억한다.
+        self.files.child_folder = Some(name.to_owned());
+        self.browse_folder(path, cx);
     }
 
     fn browse_folder(&mut self, path: Vec<String>, cx: &mut Context<Self>) {
