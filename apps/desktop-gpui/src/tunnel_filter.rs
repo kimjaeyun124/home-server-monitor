@@ -294,6 +294,63 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn hostless_rules_uses_the_last_unfiltered_rule() {
+        let rows = [
+            json!({"service":"http_status:404"}),
+            json!({"hostname":"app.example.test","service":"https://app.example.test"}),
+            json!({"path":"/private","service":"http_status:404"}),
+            json!({"hostname":null,"path":null,"service":"http_status:404","originRequest":{}}),
+        ];
+        assert_eq!(hostless_rules(&rows[..2]), ["기타 규칙 1개"]);
+        assert_eq!(hostless_rules(&rows[..3]), ["기타 규칙 2개"]);
+        assert_eq!(
+            hostless_rules(&rows),
+            ["기본 응답  ·  HTTP 404", "기타 규칙 2개"]
+        );
+    }
+
+    #[test]
+    fn hostless_rules_does_not_infer_a_missing_service_or_hostname() {
+        assert!(hostless_rules(&[]).is_empty());
+        assert!(
+            hostless_rules(&[
+                Value::Null,
+                json!({}),
+                json!({"service":" "}),
+                json!({"service":false}),
+                json!({"hostname":false,"service":"http_status:404"}),
+                json!({"hostname":"*","service":"http_status:404"}),
+            ])
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn hostless_rules_rejects_ambiguous_conditions() {
+        for rule in [
+            json!({"path":"","service":"http_status:404"}),
+            json!({"path":false,"service":"http_status:404"}),
+            json!({"condition":"private","service":"http_status:404"}),
+        ] {
+            assert_eq!(hostless_rules(&[rule]), ["기타 규칙 1개"]);
+        }
+    }
+
+    #[test]
+    fn hostless_rules_never_echoes_private_rule_fields() {
+        for service in ["https://hidden.test/private", "http_status:404?secret"] {
+            let rows = [
+                json!({"path":"/private","service":service}),
+                json!({"service":service,"originRequest":{"httpHostHeader":"hidden.test"}}),
+            ];
+            assert_eq!(
+                hostless_rules(&rows),
+                ["기본 규칙  ·  서비스 정보 숨김", "기타 규칙 1개"]
+            );
+        }
+    }
+
+    #[test]
     fn multiple_terms_can_match_different_visible_fields() {
         let tunnel = ["Studio-Stage", "일부 장애", "원격 관리"];
         assert!(matches("studio   원격 장애", &tunnel));
