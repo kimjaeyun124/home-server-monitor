@@ -291,3 +291,38 @@ impl Dashboard {
         this.schedule_cloud_read(1, None, cx);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn access_account_error_stays_with_the_requested_policy_host() {
+        let target = || Target {
+            zone: Zone {
+                id: "a".repeat(32),
+                name: "example.test".into(),
+                status: "active".into(),
+                account: None,
+            },
+            detail: None,
+            profile: None,
+            pve: None,
+        };
+        for writable in [false, true] {
+            let client = Client::new("fixture", writable).unwrap();
+            let Err(account_error) = target().execute(&client, Job::Access) else {
+                panic!("계정이 없는 도메인은 Access 목록을 조회할 수 없습니다.");
+            };
+            for host in ["shop.example.test", "files.example.test"] {
+                let Ok(Output::Policy(PolicyRead::Failed(requested, error))) =
+                    target().execute(&client, Job::Policy(host.into()))
+                else {
+                    panic!("허용 목록 오류는 해당 호스트에만 표시해야 합니다.");
+                };
+                assert_eq!(requested, host);
+                assert_eq!(error, account_error);
+            }
+        }
+    }
+}
