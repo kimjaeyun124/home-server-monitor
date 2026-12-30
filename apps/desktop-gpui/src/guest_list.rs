@@ -98,7 +98,7 @@ pub(super) enum Resource {
     Root,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct UsageFilter {
     pub resource: Resource,
     pub percent: u8,
@@ -138,6 +138,42 @@ pub(super) struct GuestList {
     pub cursor: Option<Guest>,
 }
 
+pub(super) struct Neighbors<'a> {
+    pub number: usize,
+    pub total: usize,
+    pub previous: Option<&'a Guest>,
+    pub next: Option<&'a Guest>,
+}
+
+// 페이지와 키보드 커서는 개요에서 이동할 순서에 영향을 주지 않는다.
+#[derive(Clone)]
+pub(super) struct Browse {
+    pub query: String,
+    kind: &'static str,
+    state: StatusFilter,
+    order: Order,
+    usage: Option<UsageFilter>,
+    previous: bool,
+}
+
+impl Browse {
+    pub fn matches(
+        &self,
+        list: &GuestList,
+        items: &[Item],
+        source: &Guest,
+        target: &Guest,
+    ) -> bool {
+        self.kind == list.kind
+            && self.state == list.state
+            && self.order == list.order
+            && self.usage == list.usage
+            && list
+                .neighbors(items, &self.query, source)
+                .is_some_and(|n| (if self.previous { n.previous } else { n.next }) == Some(target))
+    }
+}
+
 fn matches(item: &Item, terms: &[&str]) -> bool {
     if terms.is_empty() {
         return true;
@@ -161,6 +197,33 @@ fn matches(item: &Item, terms: &[&str]) -> bool {
 }
 
 impl GuestList {
+    pub fn browse(&self, query: &str, previous: bool) -> Browse {
+        Browse {
+            query: query.to_owned(),
+            kind: self.kind,
+            state: self.state,
+            order: self.order,
+            usage: self.usage,
+            previous,
+        }
+    }
+
+    pub fn neighbors<'a>(
+        &self,
+        items: &'a [Item],
+        query: &str,
+        guest: &Guest,
+    ) -> Option<Neighbors<'a>> {
+        let rows = self.select_inventory(items, query, false);
+        let index = rows.iter().position(|row| &row.guest == guest)?;
+        Some(Neighbors {
+            number: index + 1,
+            total: rows.len(),
+            previous: index.checked_sub(1).map(|i| &rows[i].guest),
+            next: rows.get(index + 1).map(|row| &row.guest),
+        })
+    }
+
     pub fn search_changed(&mut self, items: &[Item], query: &str) {
         self.page = 0;
         self.cursor = None;
