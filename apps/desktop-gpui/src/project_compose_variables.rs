@@ -1,6 +1,7 @@
 //! 붙여넣은 Compose에서 참조 이름만 꺼낸다. 실제 치환과 파일 검증은 서버가 담당한다.
 use super::*;
 use crate::dashboard::console::ToolLabel;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 const PAGE: usize = 4;
@@ -35,7 +36,16 @@ struct Candidate {
 
 pub(super) struct Inspector {
     rows: Vec<Candidate>,
+    missing_only: bool,
+    page: Cell<usize>,
+}
+
+struct CandidatePage {
     page: usize,
+    pages: usize,
+    missing: usize,
+    // 필터를 적용해도 원본 후보 번호와 양식의 첫 일치 행을 유지한다.
+    rows: Vec<(usize, Option<usize>)>,
 }
 
 fn reference(body: &str) -> Option<(&str, Expression)> {
@@ -107,8 +117,58 @@ impl Inspector {
     pub(super) fn open(yaml: &str) -> Self {
         Self {
             rows: candidates(yaml),
-            page: 0,
+            missing_only: false,
+            page: Cell::new(0),
         }
+    }
+
+    fn select_filter(&mut self, missing_only: bool) {
+        if self.missing_only != missing_only {
+            self.missing_only = missing_only;
+            self.page.set(0);
+        }
+    }
+
+    fn page_for<'a>(&self, keys: impl Iterator<Item = &'a str>) -> CandidatePage {
+        let mut fields = BTreeMap::new();
+        for (index, key) in keys.enumerate() {
+            fields.entry(key.trim()).or_insert(index);
+        }
+        let matches = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (index, fields.get(item.name.as_str()).copied()));
+        let missing = matches.clone().filter(|(_, field)| field.is_none()).count();
+        let total = if self.missing_only {
+            missing
+        } else {
+            self.rows.len()
+        };
+        let pages = total.div_ceil(PAGE);
+        let page = self.page.get().min(pages.saturating_sub(1));
+        // 마지막 항목을 채운 뒤 다시 이름을 지워도 이전 페이지로 튀지 않게 한다.
+        self.page.set(page);
+        let rows = matches
+            .filter(|(_, field)| !self.missing_only || field.is_none())
+            .skip(page * PAGE)
+            .take(PAGE)
+            .collect();
+        CandidatePage {
+            page,
+            pages,
+            missing,
+            rows,
+        }
+    }
+
+    fn current_page(&self, editor: &Editor, cx: &App) -> CandidatePage {
+        self.page_for(
+            editor
+                .variables
+                .iter()
+                .map(|v| v.key.read(cx).text.as_str()),
+        )
     }
 
     fn page_button(
@@ -117,16 +177,15 @@ impl Inspector {
         label: &'static str,
         cx: &Context<Dashboard>,
     ) -> Stateful<Div> {
+        let missing_only = self.missing_only;
         control(("compose-ref-page", index), label, false).on_click(cx.listener(
             move |this, _, _, cx| {
-                if let Some(view) = this
-                    .projects
-                    .edit
-                    .as_mut()
-                    .and_then(|e| e.references.as_mut())
-                    && index < view.rows.len().div_ceil(PAGE)
+                if let Some(edit) = &this.projects.edit
+                    && let Some(view) = &edit.references
+                    && view.missing_only == missing_only
+                    && index < view.current_page(edit, cx).pages
                 {
-                    view.page = index;
+                    view.page.set(index);
                     cx.notify();
                 }
             },
@@ -146,17 +205,12 @@ impl Inspector {
                 MUTED,
             ));
         }
-        let mut fields = BTreeMap::new();
-        for v in &editor.variables {
-            // 중복된 이름의 수정 대상은 양식에서 가장 위의 행으로 통일한다.
-            fields.entry(v.key.read(cx).text.trim()).or_insert(v);
-        }
-        let missing = self
-            .rows
-            .iter()
-            .filter(|r| !fields.contains_key(r.name.as_str()))
-            .count();
-        let pages = self.rows.len().div_ceil(PAGE);
+        let CandidatePage {
+            page,
+            pages,
+            missing,
+            rows,
+        } = self.current_page(editor, cx);
         let mut nav = row()
             .gap(px(8.))
             .flex_wrap()
@@ -166,14 +220,35 @@ impl Inspector {
                 12.,
                 if missing > 0 { ORANGE } else { GREEN },
             ));
+        for (missing_only, title) in [(false, "전체"), (true, "미작성")] {
+            nav = nav.child(
+                control(
+                    ("compose-ref-filter", usize::from(missing_only)),
+                    title,
+                    self.missing_only == missing_only,
+                )
+                .on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(view) = this
+                        .projects
+                        .edit
+                        .as_mut()
+                        .and_then(|e| e.references.as_mut())
+                    {
+                        view.select_filter(missing_only);
+                        cx.notify();
+                    }
+                })),
+            );
+        }
         if pages > 1 {
             nav = nav
-                .child(label(format!("{} / {pages}", self.page + 1), 12., MUTED).ml_auto())
-                .when(self.page > 0, |r| {
-                    r.child(self.page_button(self.page - 1, "이전", cx))
+                .child(label(format!("{} / {pages}", page + 1), 12., MUTED).ml_auto())
+                .when(page > 0, |r| {
+                    r.child(self.page_button(page - 1, "이전", cx))
                 })
-                .when(self.page + 1 < pages, |r| {
-                    r.child(self.page_button(self.page + 1, "다음", cx))
+                .when(page + 1 < pages, |r| {
+                    r.child(self.page_button(page + 1, "다음", cx))
                 });
         }
         panel = panel.child(nav).child(label(
@@ -181,14 +256,16 @@ impl Inspector {
             12.,
             MUTED,
         ));
-        for (index, item) in self
-            .rows
-            .iter()
-            .enumerate()
-            .skip(self.page * PAGE)
-            .take(PAGE)
-        {
-            let field = fields.get(item.name.as_str());
+        if rows.is_empty() {
+            return panel.child(label(
+                "미작성 이름이 없습니다. 전체를 누르면 각 변수의 입력 상태를 확인할 수 있습니다.",
+                12.,
+                MUTED,
+            ));
+        }
+        for (index, field_index) in rows {
+            let item = &self.rows[index];
+            let field = field_index.map(|i| &editor.variables[i]);
             let exists = field.is_some();
             let (status, color) = match field {
                 None => ("미작성", ORANGE),
@@ -278,15 +355,18 @@ impl Dashboard {
             || edit.paste.is_some()
             || edit.finder.is_some()
             || edit.yaml.is_none()
-            || view.page != index / PAGE
             || view.rows.get(index).is_none_or(|item| item.name != name)
         {
             return;
         }
-        let current = edit
-            .variables
-            .iter()
-            .position(|v| v.key.read(cx).text.trim() == name);
+        let Some((_, current)) = view
+            .current_page(edit, cx)
+            .rows
+            .into_iter()
+            .find(|(i, _)| *i == index)
+        else {
+            return;
+        };
         if current.is_some() != exists {
             return;
         }
@@ -312,6 +392,45 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_names_keep_original_indices_and_first_matching_form_row() {
+        let mut view = Inspector::open("${A}\n${B}\n${C}\n${D}\n${DOCKER_HOST}\n${E}\n${F}");
+        let keys = [" B ", "D", "B", " C", "a"];
+        let all = view.page_for(keys.into_iter());
+        assert_eq!(
+            all.rows,
+            [(0, None), (1, Some(0)), (2, Some(3)), (3, Some(1))]
+        );
+        assert_eq!((all.missing, all.page, all.pages), (4, 0, 2));
+        view.page.set(1);
+        view.select_filter(true);
+        let missing = view.page_for(keys.into_iter());
+        assert_eq!((missing.missing, missing.page, missing.pages), (4, 0, 1));
+        assert_eq!(missing.rows, [(0, None), (4, None), (5, None), (6, None)]);
+        assert_eq!(view.rows[missing.rows[1].0].name, "DOCKER_HOST");
+        view.select_filter(false);
+        assert_eq!(view.page_for(keys.into_iter()).rows, all.rows);
+    }
+
+    #[test]
+    fn filling_the_last_missing_name_clamps_the_page_even_if_names_return() {
+        let mut view = Inspector::open("${A}\n${B}\n${C}\n${D}\n${E}\n${F}");
+        view.select_filter(true);
+        view.page.set(1);
+        view.select_filter(true);
+        let tail = view.page_for(["A"].into_iter());
+        assert_eq!((tail.page, tail.pages, tail.missing), (1, 2, 5));
+        assert_eq!(tail.rows, [(5, None)]);
+        let first = view.page_for(["A", "F"].into_iter());
+        assert_eq!((first.page, first.pages, first.missing), (0, 1, 4));
+        assert_eq!(view.page_for(["A"].into_iter()).page, 0);
+        let done = view.page_for(["A", "B", "C", "D", "E", "F"].into_iter());
+        assert_eq!((done.page, done.pages, done.missing), (0, 0, 0));
+        assert!(done.rows.is_empty());
+        view.select_filter(false);
+        assert_eq!(view.page_for(std::iter::empty()).rows.len(), PAGE);
+    }
 
     #[test]
     fn keeps_only_the_name_and_combines_uses_including_nested_expressions() {
