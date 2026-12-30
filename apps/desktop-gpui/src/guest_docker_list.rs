@@ -10,16 +10,18 @@ pub(super) enum Scope {
     Restarting,
     Other,
     MemoryPressure,
+    Unhealthy,
 }
 
 impl Scope {
-    pub const OPTIONS: [(Self, &'static str); 6] = [
+    pub const OPTIONS: [(Self, &'static str); 7] = [
         (Self::All, "전체"),
         (Self::Running, "실행 중"),
         (Self::Stopped, "정지"),
         (Self::Restarting, "재시작 중"),
         (Self::Other, "기타"),
         (Self::MemoryPressure, "메모리 85% 이상"),
+        (Self::Unhealthy, "상태 검사 실패"),
     ];
 
     fn of(c: &Container) -> Self {
@@ -157,11 +159,15 @@ impl List {
             .collect();
         let mut rows = Vec::new();
         let state = match self.scope {
-            Scope::MemoryPressure => Scope::Running,
+            Scope::MemoryPressure | Scope::Unhealthy => Scope::Running,
             scope => scope,
         };
         for item in &docker.items {
             if state != Scope::All && state != Scope::of(item) {
+                continue;
+            }
+            if self.scope == Scope::Unhealthy && item.health != Some(crate::ssh::Health::Unhealthy)
+            {
                 continue;
             }
             if !words.is_empty() {
@@ -255,6 +261,32 @@ mod tests {
 
     fn ids(rows: Vec<Row<'_>>) -> String {
         rows.iter().map(|r| &r.item.identifier()[..1]).collect()
+    }
+
+    #[test]
+    fn failed_health_stays_in_running_and_filters_by_project_without_stats() {
+        use crate::ssh::Health;
+        let mut docker = inventory();
+        docker.items[0].health = Some(Health::Unhealthy);
+        docker.items[1].health = Some(Health::Starting);
+        docker.items[2].health = Some(Health::Healthy);
+        docker.items[3].health = Some(Health::Unhealthy);
+        // 실행을 멈춘 컨테이너의 오래된 결과는 사용하지 않는다.
+        docker.items[4].health = Some(Health::Unhealthy);
+        let mut list = List {
+            scope: Scope::Running,
+            order: Order::Default,
+        };
+        assert_eq!(ids(list.select(&docker, "")), "Abcd");
+        list.scope = Scope::Unhealthy;
+        list.order = Order::Cpu;
+        assert_eq!(ids(list.select(&docker, "")), "Ad");
+        assert_eq!(ids(list.select(&docker, "STAGING web")), "d");
+        assert_eq!(ids(list.select(&docker, "shop")), "A");
+        docker.items[0].health = Some(Health::Healthy);
+        assert!(list.select(&docker, "shop").is_empty());
+        docker.items[3].health = None;
+        assert!(list.select(&docker, "").is_empty());
     }
 
     #[test]
