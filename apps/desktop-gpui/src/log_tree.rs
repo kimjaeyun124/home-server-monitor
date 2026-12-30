@@ -1486,4 +1486,73 @@ mod tests {
         assert_eq!(filter.folds().len(), 1);
         assert!(filter.folds().contains(&Group::Running));
     }
+
+    #[test]
+    fn expanding_search_results_preserves_missing_groups_and_the_unfiltered_layout() {
+        let items = [
+            row_with_id(1, "api", Some("shop"), "running"),
+            row_with_id(2, "api-dev", Some("dev"), "running"),
+            row_with_id(3, "api-local", None, "running"),
+            row_with_id(4, "api-old", None, "exited"),
+            row_with_id(5, "worker", Some("batch"), "running"),
+        ];
+        let mut filter = Filter::default();
+        filter.folds().insert(Group::of(&items[0]));
+        filter.change_search("api", Scope::Running, &items);
+        assert!(filter.toggle_groups(&items, None));
+        assert_eq!(filter.closed().len(), 3);
+        assert!(filter.step(&items, None, false).is_none());
+
+        assert!(filter.toggle_groups(&items[..2], None));
+        assert_eq!(filter.closed().len(), 1);
+        assert!(filter.closed().contains(&Group::Running));
+        assert!(filter.chosen(&items, Some(items[2].identifier())).is_none());
+        filter.change("", Scope::All);
+        assert_eq!(filter.closed().len(), 1);
+        assert!(filter.closed().contains(&Group::of(&items[0])));
+    }
+
+    #[test]
+    fn group_action_requires_the_same_filter_and_at_least_two_matching_groups() {
+        let items = [
+            row_with_id(1, "api", Some("shop"), "running"),
+            row_with_id(2, "api-web", Some("shop"), "running"),
+            row_with_id(3, "api-dev", Some("dev"), "running"),
+            row_with_id(4, "api-test", Some("test"), "running"),
+        ];
+        let mut filter = Filter::default();
+        assert!(!filter.toggle_groups(&[], None));
+        assert!(!filter.toggle_groups(&items[..2], None));
+        let shown = filter.group_toggle(&filter.groups(&items[..3])).unwrap();
+        assert!(!filter.toggle_groups(&items[2..], Some(&shown)));
+        filter.change("api", Scope::All);
+        assert!(!filter.toggle_groups(&items[..3], Some(&shown)));
+        filter.change("", Scope::Running);
+        assert!(!filter.toggle_groups(&items[..3], Some(&shown)));
+        assert!(filter.closed().is_empty());
+
+        filter.change("", Scope::All);
+        filter.folds().insert(Group::of(&items[0]));
+        assert!(filter.toggle_groups(&items[..3], Some(&shown)));
+        assert!(!filter.toggle_groups(&items[..3], Some(&shown)));
+        assert!(filter.step(&items[..3], None, true).is_none());
+    }
+
+    #[test]
+    fn folding_a_refreshed_search_retires_the_original_enter_target() {
+        let items = [
+            row_with_id(1, "api", Some("shop"), "running"),
+            row_with_id(2, "api-dev", Some("dev"), "running"),
+        ];
+        let mut filter = Filter::default();
+        let original = &items[..1];
+        filter.change_search("api", Scope::All, original);
+        assert!(filter.enter_target(original, None).is_some());
+        assert!(filter.toggle_groups(&items, None));
+        let id = items[0].identifier();
+        assert!(filter.enter_target(&items, Some(id)).is_none());
+        assert!(filter.toggle_groups(&items, None));
+        assert!(filter.enter_target(original, None).is_none());
+        assert!(filter.enter_target(original, Some(id)).is_some());
+    }
 }
