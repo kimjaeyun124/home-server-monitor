@@ -1,4 +1,4 @@
-//! 양식을 떠나기 전에 사라지는 입력의 종류만 기록한다. 값과 YAML은 편집기에 둔다.
+//! 확인 화면에는 사라지는 입력의 종류만 기록한다. 값과 YAML은 편집기에 둔다.
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -6,6 +6,7 @@ pub(super) enum Leave {
     Cancel,
     Switch(Kind),
     Remove { index: usize, key: gpui::EntityId },
+    PasteYaml,
 }
 
 pub(super) struct Review {
@@ -13,6 +14,17 @@ pub(super) struct Review {
     fields: Vec<&'static str>,
     focus: Option<FocusHandle>,
     previous: Option<(gpui::ScrollHandle, gpui::Point<gpui::Pixels>)>,
+}
+
+fn yaml_losses(has_draft: bool, inspecting: bool) -> Vec<&'static str> {
+    if !has_draft {
+        return vec![];
+    }
+    let mut fields = vec!["내용이 다르면 작성 중인 Compose YAML이 교체됩니다."];
+    if inspecting {
+        fields.push("교체하면 변수 점검 결과가 초기화됩니다. 입력한 환경 변수는 유지됩니다.");
+    }
+    fields
 }
 
 fn variable_losses(saved: bool, has_name: bool, has_value: bool) -> Vec<&'static str> {
@@ -61,6 +73,9 @@ fn type_losses(
 
 impl Editor {
     fn losses(&self, action: Leave, current: Option<&Spec>, cx: &App) -> Vec<&'static str> {
+        if let Leave::PasteYaml = action {
+            return yaml_losses(self.yaml.is_some(), self.references.is_some());
+        }
         if let Leave::Remove { index, .. } = action {
             return self.variables.get(index).map_or_else(Vec::new, |v| {
                 variable_losses(
@@ -159,7 +174,7 @@ impl Dashboard {
             action,
             fields,
             focus: w.focused(cx),
-            previous: matches!(action, Leave::Remove { .. })
+            previous: matches!(action, Leave::Remove { .. } | Leave::PasteYaml)
                 .then(|| (p.scroll.clone(), p.scroll.offset())),
         });
         p.scroll.set_offset(Default::default());
@@ -185,6 +200,10 @@ impl Review {
                 format!("환경 변수 {}번을 양식에서 제외할까요?", index + 1),
                 "변수 제외",
             ),
+            Leave::PasteYaml => (
+                "작성 중인 Compose YAML을 교체할까요?".to_owned(),
+                "YAML 교체",
+            ),
             Leave::Switch(next) => (
                 format!("{}에서 {}로 변경할까요?", from.title(), next.title()),
                 "방식 변경",
@@ -195,10 +214,10 @@ impl Review {
             .gap(px(12.))
             .child(bold(title, 16.))
             .child(label(
-                if matches!(self.action, Leave::Remove { .. }) {
-                    "현재 양식에서만 제외합니다. 서버 설정은 배포를 확정할 때 변경됩니다."
-                } else {
-                    "다음 입력이 초기화됩니다. 서버에 저장된 설정은 그대로 유지됩니다."
+                match self.action {
+                    Leave::PasteYaml => "‘YAML 교체’를 누른 시점의 클립보드 내용을 사용합니다. 서버 설정은 그대로 유지됩니다.",
+                    Leave::Remove { .. } => "현재 양식에서만 제외합니다. 서버 설정은 배포를 확정할 때 변경됩니다.",
+                    Leave::Cancel | Leave::Switch(_) => "다음 입력이 초기화됩니다. 서버에 저장된 설정은 그대로 유지됩니다.",
                 },
                 13.,
                 MUTED,
@@ -245,6 +264,16 @@ impl Review {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_local_yaml_draft_needs_replacement_review() {
+        assert!(yaml_losses(false, false).is_empty());
+        assert!(yaml_losses(false, true).is_empty());
+        assert_eq!(yaml_losses(true, false).len(), 1);
+        let fields = yaml_losses(true, true);
+        assert_eq!(fields.len(), 2);
+        assert!(fields.iter().any(|field| field.contains("변수 점검")));
+    }
 
     #[test]
     fn only_an_empty_unsaved_row_can_be_removed_immediately() {

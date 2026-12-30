@@ -78,6 +78,28 @@ fn text(field: &Entity<Input>, cx: &App) -> String {
     field.read(cx).text.trim().to_string()
 }
 
+fn replace_yaml(
+    yaml: &mut Option<String>,
+    references: &mut Option<compose_variables::Inspector>,
+    clipboard: Option<String>,
+) -> Result<(), &'static str> {
+    let next = clipboard.unwrap_or_default();
+    if next.len() > 128 * 1024 {
+        return Err("Compose YAML은 최대 128 KiB까지 붙여넣을 수 있습니다.");
+    }
+    if next.trim().is_empty() {
+        return Err("클립보드에서 Compose YAML을 찾지 못했습니다.");
+    }
+    if next.contains('\0') {
+        return Err("Compose YAML에서 NUL 문자를 제거한 뒤 다시 붙여넣으세요.");
+    }
+    if yaml.as_ref() != Some(&next) {
+        *yaml = Some(next);
+        *references = None;
+    }
+    Ok(())
+}
+
 struct RoutePreview {
     url: Option<String>,
     destination: String,
@@ -533,6 +555,23 @@ impl Dashboard {
                 self.projects.reset_info();
                 cx.notify();
             }
+            Leave::PasteYaml => {
+                let p = &mut self.projects;
+                let Some(edit) = &mut p.edit else { return };
+                if edit.kind != Kind::Yaml || p.busy || p.pending.is_some() {
+                    return;
+                }
+                // 확인 대기 중에는 클립보드를 읽거나 YAML 사본을 보관하지 않는다.
+                let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+                match replace_yaml(&mut edit.yaml, &mut edit.references, clipboard) {
+                    Ok(()) => p.error.clear(),
+                    Err(message) => p.error = message.into(),
+                }
+                edit.reveal_focus.set(true);
+                w.focus(&edit.yaml_focus, cx);
+                cx.notify();
+                return;
+            }
             Leave::Remove { index, key } => self.edit_project(cx, |edit, _| {
                 // 같은 위치에 다른 행이 들어왔으면 이전 확인을 적용하지 않는다.
                 if edit
@@ -832,24 +871,10 @@ impl Dashboard {
                         .child(
                             control("paste-yaml", "Compose 붙여넣기", e.yaml_focus.is_focused(w))
                                 .track_focus(&e.yaml_focus)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(yaml) = cx
-                                        .read_from_clipboard()
-                                        .and_then(|c| c.text())
-                                        .filter(|text| {
-                                            !text.trim().is_empty()
-                                                && text.len() <= 131072
-                                                && !text.contains('\0')
-                                        })
-                                    {
-                                        this.edit_project(cx, |edit, _| {
-                                            edit.references = None;
-                                            edit.yaml = Some(yaml);
-                                        });
-                                    } else {
-                                        this.projects.error =
-                                            "클립보드에서 Compose YAML을 찾지 못했습니다.".into();
-                                        cx.notify();
+                                .on_mouse_down(gpui::MouseButton::Left, keep_focus)
+                                .on_click(cx.listener(|this, event: &ClickEvent, w, cx| {
+                                    if event.click_count() == 1 {
+                                        this.leave_form(Leave::PasteYaml, w, cx);
                                     }
                                 })),
                         )
@@ -1072,7 +1097,45 @@ impl Dashboard {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, issue_position, next_field, route_preview};
+    use super::{
+        Kind, compose_variables::Inspector, issue_position, next_field, replace_yaml, route_preview,
+    };
+
+    #[test]
+    fn rejected_or_identical_yaml_keeps_draft_and_inspection() {
+        let source = "services:\n  web:\n    image: ${IMAGE}\n";
+        let mut draft = Some(source.to_string());
+        let mut inspection = Some(Inspector::open(source));
+        for value in [
+            None,
+            Some(String::new()),
+            Some(" \r\n\t".into()),
+            Some("services:\0\n".into()),
+            Some("가".repeat(128 * 1024 / 3 + 1)),
+        ] {
+            assert!(replace_yaml(&mut draft, &mut inspection, value).is_err());
+            assert_eq!(draft.as_deref(), Some(source));
+            assert!(inspection.is_some());
+        }
+        replace_yaml(&mut draft, &mut inspection, Some(source.into())).unwrap();
+        assert_eq!(draft.as_deref(), Some(source));
+        assert!(inspection.is_some());
+    }
+
+    #[test]
+    fn replacing_yaml_accepts_the_byte_limit_and_clears_old_references() {
+        let mut draft = None;
+        let mut inspection = None;
+        let source = "image: ${OLD}\n";
+        replace_yaml(&mut draft, &mut inspection, Some(source.into())).unwrap();
+        assert_eq!(draft.as_deref(), Some(source));
+        inspection = Some(Inspector::open(source));
+        let next = format!("#{}\n", "한".repeat((128 * 1024 - 2) / 3));
+        assert_eq!(next.len(), 128 * 1024);
+        replace_yaml(&mut draft, &mut inspection, Some(next.clone())).unwrap();
+        assert_eq!(draft, Some(next));
+        assert!(inspection.is_none());
+    }
 
     #[test]
     fn draft_paths_distinguish_local_only_and_public_protocols() {
