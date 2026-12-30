@@ -1,10 +1,12 @@
 //! 실행 현황에 이미 조회된 값만 펼친다. 로그와 Swarm 작업 조회는 별도 버튼에서만 시작한다.
 use super::*;
+use runtime_filter::Origin;
 use std::cell::Cell;
 
 #[derive(Default)]
 pub(super) struct Selection {
     id: Option<String>,
+    pending: Option<Origin>,
     copied: Option<&'static str>,
     reveal: Cell<bool>,
 }
@@ -23,6 +25,7 @@ impl Selection {
     fn set(&mut self, id: Option<String>) {
         self.reveal.set(id.is_some());
         self.id = id;
+        self.pending = None;
         self.copied = None;
     }
 
@@ -31,11 +34,29 @@ impl Selection {
     }
 
     pub(super) fn close(&mut self) -> bool {
-        if self.id.is_none() {
-            return false;
-        }
+        let opened = self.id.is_some();
         self.set(None);
-        true
+        opened
+    }
+
+    pub(super) fn begin_refresh(&mut self, catalog: &Catalog) {
+        // 다른 화면에서 조회가 끝났다면 다음 진입 때까지 기존 복귀 대상을 유지한다.
+        let Some(id) = self.id.take() else {
+            return;
+        };
+        self.set(None);
+        self.pending = if catalog.services.iter().any(|s| s.id == id) {
+            Some(Origin::Service(id))
+        } else if catalog.local.iter().any(|c| c.id == id) {
+            Some(Origin::Container { project: None, id })
+        } else {
+            catalog.compose.iter().find_map(|(name, items)| {
+                items.iter().any(|c| c.id == id).then(|| Origin::Container {
+                    project: Some(name.clone()),
+                    id: id.clone(),
+                })
+            })
+        };
     }
 
     pub(super) fn restore_log(
@@ -45,11 +66,26 @@ impl Selection {
         query: &str,
         origin: LogOrigin,
     ) {
-        let rows = filter.select_with_origin(catalog, query, Some(&origin));
+        filter.page = origin.page;
+        self.pending = Some(Origin::Container {
+            project: origin.project,
+            id: origin.id,
+        });
+        self.restore(filter, catalog, query);
+    }
+
+    pub(super) fn restore(&mut self, filter: &mut Filter, catalog: &Catalog, query: &str) {
+        let origin = self.pending.take();
+        if origin.is_none() && filter.page == 0 {
+            return;
+        }
+        let rows = filter.select_with_origin(catalog, query, origin.as_ref());
         filter.page = rows
             .origin_page
-            .unwrap_or_else(|| origin.page.min(rows.count.saturating_sub(1) / PAGE));
-        self.set(rows.origin_page.map(|_| origin.id));
+            .unwrap_or_else(|| filter.page.min(rows.count.saturating_sub(1) / PAGE));
+        self.set(rows.origin_page.and(origin).map(|target| match target {
+            Origin::Container { id, .. } | Origin::Service(id) => id,
+        }));
     }
 
     pub(super) fn step(&mut self, filter: &mut Filter, catalog: &Catalog, query: &str, up: bool) {
@@ -377,5 +413,104 @@ mod tests {
         selected.restore_log(&mut filter, &catalog, "", from_site(3));
         assert!(selected.id.is_none() && selected.copied.is_none());
         assert!(!selected.reveal.get());
+    }
+
+    #[test]
+    fn refresh_follows_each_kind_across_pages_after_a_retry() {
+        let before = mixed();
+        let mut after = mixed();
+        after
+            .compose
+            .insert("first".into(), (17..17 + PAGE).map(container).collect());
+        for (id, page) in [
+            (container(4).id, 0),
+            ("123456789abd".into(), 1),
+            (container(16).id, 1),
+        ] {
+            let mut filter = Filter {
+                page,
+                ..Default::default()
+            };
+            let mut selected = Selection::default();
+            selected.set(Some(id.clone()));
+            selected.copied = Some("runtime-copy-id");
+            selected.begin_refresh(&before);
+            assert!(selected.id.is_none() && selected.copied.is_none() && !selected.reveal.get());
+            // 화면 밖에서 받은 목록은 복귀 위치를 소비하지 않는다.
+            selected.begin_refresh(&Catalog::default());
+            selected.restore(&mut filter, &after, "");
+            assert_eq!(filter.page, page + 1);
+            assert!(selected.opened(&id) && selected.reveal.get());
+        }
+    }
+
+    #[test]
+    fn refresh_rejects_replacements_and_moves_between_groups_or_kinds() {
+        let before = mixed();
+        let mut after = mixed();
+        let site = after.compose.get_mut("site").unwrap();
+        site[0].id = container(42).id;
+        let moved = site.remove(1);
+        after.local.push(site.remove(1));
+        after.compose.insert("site-dev".into(), vec![moved]);
+        after.services[1].id.push_str("abcdefghijklm");
+        for id in [
+            container(1).id,
+            container(2).id,
+            container(3).id,
+            "123456789abd".into(),
+        ] {
+            let mut selected = Selection::default();
+            selected.set(Some(id));
+            selected.begin_refresh(&before);
+            selected.restore(&mut Filter::default(), &after, "");
+            assert!(selected.id.is_none() && !selected.reveal.get());
+        }
+    }
+
+    #[test]
+    fn log_return_and_explicit_close_override_a_pending_refresh() {
+        let catalog = mixed();
+        let mut filter = Filter::default();
+        let mut selected = Selection::default();
+        selected.step(&mut filter, &catalog, "", false);
+        selected.begin_refresh(&catalog);
+        let log = LogOrigin {
+            project: None,
+            id: container(16).id,
+            page: 1,
+        };
+        selected.restore_log(&mut filter, &catalog, "", log);
+        assert_eq!(filter.page, 1);
+        assert!(selected.opened(&container(16).id));
+        selected.begin_refresh(&catalog);
+        selected.close();
+        selected.restore(&mut filter, &catalog, "");
+        assert!(selected.id.is_none() && !selected.reveal.get());
+        assert_eq!(filter.page, 1);
+    }
+
+    #[test]
+    fn refresh_keeps_an_unselected_page_and_clamps_it_when_a_search_result_disappears() {
+        let mut catalog = mixed();
+        let mut filter = Filter {
+            page: 1,
+            ..Default::default()
+        };
+        let mut selected = Selection::default();
+        selected.begin_refresh(&catalog);
+        selected.restore(&mut filter, &catalog, "worker");
+        assert_eq!(filter.page, 1);
+        assert!(selected.id.is_none());
+        selected.step(&mut filter, &catalog, "worker", false);
+        assert!(selected.opened(&container(16).id));
+        selected.begin_refresh(&catalog);
+        catalog.local[0].name = "archiver".into();
+        selected.restore(&mut filter, &catalog, "worker");
+        assert_eq!(filter.page, 0);
+        assert!(selected.id.is_none() && !selected.reveal.get());
+        filter.page = 1;
+        selected.restore(&mut filter, &Catalog::default(), "");
+        assert_eq!(filter.page, 0);
     }
 }

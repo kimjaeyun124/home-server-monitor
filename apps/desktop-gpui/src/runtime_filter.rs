@@ -1,5 +1,5 @@
 //! 실행 현황은 Compose 컨테이너와 Swarm 서비스, 개별 컨테이너를 한 항목씩 센다.
-use super::{Catalog, Container, LogOrigin};
+use super::{Catalog, Container};
 use crate::ssh::inventory::Service;
 use std::collections::BTreeMap;
 
@@ -12,6 +12,11 @@ pub(super) enum Scope {
     Compose,
     Swarm,
     Local,
+}
+
+pub(super) enum Origin {
+    Container { project: Option<String>, id: String },
+    Service(String),
 }
 
 #[derive(Default)]
@@ -74,7 +79,7 @@ impl Filter {
         &self,
         c: &'a Catalog,
         query: &str,
-        origin: Option<&LogOrigin>,
+        origin: Option<&Origin>,
     ) -> Results<'a> {
         let mut result = Results::default();
         let query = query.trim().to_lowercase();
@@ -91,17 +96,18 @@ impl Filter {
                             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(word)))
             })
         };
-        let is_origin = |project: Option<&str>, id: &str| {
-            origin.is_some_and(|o| o.project.as_deref() == project && o.id == id)
+        let is_container = |group: Option<&str>, target: &str| {
+            matches!(origin, Some(Origin::Container { project, id })
+                if project.as_deref() == group && id == target)
         };
-        let mut show = |attention: bool, from_log: bool| {
+        let mut show = |attention: bool, is_origin: bool| {
             result.attention += usize::from(attention);
             if self.attention && !attention {
                 return false;
             }
             let page = result.count / PAGE;
             result.count += 1;
-            if from_log {
+            if is_origin {
                 result.origin_page = Some(page);
             }
             page == self.page
@@ -113,7 +119,7 @@ impl Filter {
                 }
                 for item in items {
                     if matches(name, &item.name, &item.image, &item.id)
-                        && show(inactive(item), is_origin(Some(name), &item.id))
+                        && show(inactive(item), is_container(Some(name), &item.id))
                     {
                         result.compose.entry(name.as_str()).or_default().push(item);
                     }
@@ -123,7 +129,10 @@ impl Filter {
         if matches!(self.scope, Scope::All | Scope::Swarm) {
             for (index, item) in c.services.iter().enumerate() {
                 if matches(&item.id, &item.name, &item.image, &item.id)
-                    && show(shortfall(&item.replicas), false)
+                    && show(
+                        shortfall(&item.replicas),
+                        matches!(origin, Some(Origin::Service(id)) if id == &item.id),
+                    )
                 {
                     result.services.push((index, item));
                 }
@@ -132,7 +141,7 @@ impl Filter {
         if matches!(self.scope, Scope::All | Scope::Local) {
             for item in &c.local {
                 if matches("", &item.name, &item.image, &item.id)
-                    && show(inactive(item), is_origin(None, &item.id))
+                    && show(inactive(item), is_container(None, &item.id))
                 {
                     result.local.push(item);
                 }
