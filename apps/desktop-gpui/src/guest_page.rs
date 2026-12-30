@@ -231,12 +231,33 @@ fn network_card(item: &Item, previous: bool) -> Stateful<Div> {
         .tooltip(move |_, cx| cx.new(|_| ToolLabel(tip.clone().into())).into())
 }
 
-fn resource_cards(item: &Item, narrow: bool, previous: bool) -> Div {
+fn host_available(m: &Monitor, guest: &Guest) -> Option<u64> {
+    let p = &m.pve;
+    if !p.active
+        || p.updated.is_none()
+        || p.previous_inventory(m.paused)
+        || p.node.error.is_some()
+        || p.node.expired()
+    {
+        return None;
+    }
+    let sample = p.node.latest.as_deref()?;
+    (sample.node == guest.node).then_some(sample.available)
+}
+
+fn resource_cards(item: &Item, narrow: bool, previous: bool, available: Option<u64>) -> Div {
     let cpu = guest_list::cpu(item);
     let cores = item
         .maxcpu
         .filter(|n| *n > 0)
         .map_or("할당량 미확인".into(), |n| format!("가상 CPU {n}개"));
+    let memory = capacity(
+        MEMORY_ICON,
+        "게스트 메모리",
+        guest_list::ram(item),
+        item.maxmem,
+    )
+    .child(label(format!("본체 가용 {}", amount(available)), 12., MUTED).truncate());
     let pair = || {
         row()
             .items_stretch()
@@ -256,12 +277,7 @@ fn resource_cards(item: &Item, narrow: bool, previous: bool) -> Div {
                     cpu,
                     None,
                 ))
-                .child(capacity(
-                    MEMORY_ICON,
-                    "메모리",
-                    guest_list::ram(item),
-                    item.maxmem,
-                )),
+                .child(memory),
         )
         .child(
             pair()
@@ -567,7 +583,7 @@ impl Dashboard {
                     )
                     .child(self.guest_neighbors(m, g, narrow, cx)),
             )
-            .child(resource_cards(item, narrow, previous))
+            .child(resource_cards(item, narrow, previous, host_available(m, g)))
             .child(self.pve_detail(m, item, cx))
             .child(self.recovery_card(m, item, cx))
     }
@@ -973,6 +989,54 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn guest_with_node_memory(available: u64) -> (Monitor, Guest) {
+        let mut m = Monitor::demo();
+        m.pve.active = true;
+        m.pve.updated = Some("12:00:00".into());
+        m.pve.node.accept(
+            serde_json::from_value(serde_json::json!({
+                "node":"lab","uptime":60,"cores":4,"load":[0.1,0.2,0.3],
+                "ram":8192,"available":available,"swap":0,"swap_free":0,
+                "disks":[],"stores":[],"filesystems":[],
+                "counters":{"at":1.0,"ticks":1200,"idle":700,"network":{}}
+            }))
+            .unwrap(),
+        );
+        let guest = serde_json::from_value(serde_json::json!({
+            "vmid":105,"node":"lab","type":"qemu","status":"running"
+        }))
+        .unwrap();
+        (m, guest)
+    }
+
+    #[test]
+    fn host_memory_distinguishes_zero_from_missing_or_another_node() {
+        let (mut m, mut guest) = guest_with_node_memory(0);
+        assert_eq!(amount(host_available(&m, &guest)), "0 B");
+        guest.node = "lab-2".into();
+        assert_eq!(host_available(&m, &guest), None);
+        guest.node = "lab".into();
+        m.pve.stop_node();
+        assert_eq!(amount(host_available(&m, &guest)), "미확인");
+    }
+
+    #[test]
+    fn host_memory_requires_current_inventory_and_node_readings() {
+        let (mut m, guest) = guest_with_node_memory(4096);
+        assert_eq!(host_available(&m, &guest), Some(4096));
+        m.paused = true;
+        assert_eq!(host_available(&m, &guest), None);
+        m.paused = false;
+        m.pve.error = Some("목록 조회 실패");
+        assert_eq!(host_available(&m, &guest), None);
+        m.pve.error = None;
+        m.pve.node.error = Some("본체 측정 실패");
+        assert_eq!(host_available(&m, &guest), None);
+        m.pve.node.error = None;
+        m.pve.updated = None;
+        assert_eq!(host_available(&m, &guest), None);
+    }
 
     #[test]
     fn network_card_keeps_measured_zero_and_independent_counters() {
