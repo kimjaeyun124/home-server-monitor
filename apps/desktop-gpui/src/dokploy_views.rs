@@ -8,6 +8,14 @@ fn control(id: impl Into<gpui::ElementId>, title: &'static str, active: bool) ->
         .border_color(rgb(if active { 0xc7d9ff } else { LINE }))
 }
 
+fn matches_path(terms: &[&str], names: &[&str]) -> bool {
+    if terms.is_empty() {
+        return true;
+    }
+    let path = names.join(" ").to_lowercase();
+    terms.iter().all(|term| path.contains(*term))
+}
+
 fn status(value: &str, history: bool) -> Div {
     let (name, color) = match value {
         "done" if history => ("성공", GREEN),
@@ -129,25 +137,26 @@ impl Dashboard {
 
     fn dokploy_catalog(&self, cx: &Context<Self>) -> Div {
         let data = &self.dokploy.data;
-        let query = self.dokploy.search.read(cx).text.trim().to_lowercase();
+        let query = self.dokploy.search.read(cx).text.to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
         let mut count = 0usize;
         let mut results = col().gap(px(12.)).flex_shrink_0();
         let mut shown = 0;
         for p in &data.projects {
-            let project_match = p.name.to_lowercase().contains(&query);
+            let project_match = matches_path(&terms, &[&p.name]);
             let mut project = card()
                 .p(px(16.))
                 .gap(px(8.))
                 .child(bold(p.name.clone(), 15.).truncate());
             let mut matched = false;
             for e in &p.environments {
-                let env_match = project_match || e.name.to_lowercase().contains(&query);
+                let env_match = project_match || matches_path(&terms, &[&p.name, &e.name]);
                 let services: Vec<_> = e
                     .services
                     .iter()
                     .filter(|s| {
                         data.filter.is_none_or(|f| s.kind == f)
-                            && (env_match || s.name.to_lowercase().contains(&query))
+                            && (env_match || matches_path(&terms, &[&p.name, &e.name, &s.name]))
                     })
                     .collect();
                 if services.is_empty()
@@ -228,6 +237,7 @@ impl Dashboard {
             });
         let filters = row()
             .gap(px(6.))
+            .flex_wrap()
             .children(kinds.into_iter().map(|(kind, title)| {
                 button(title, title, data.filter == kind).on_click(cx.listener(
                     move |this, _, _, cx| {
@@ -242,9 +252,39 @@ impl Dashboard {
                     .w(px(255.))
                     .child(self.dokploy.search.clone()),
             );
+        let filtering = data.filter.is_some() || !terms.is_empty();
+        let hint = row()
+            .min_h(px(30.))
+            .gap(px(8.))
+            .flex_wrap()
+            .child(label(
+                "프로젝트·환경·서비스 이름을 띄어 쓰면 함께 찾습니다.",
+                12.,
+                MUTED,
+            ))
+            .when(filtering, |r| {
+                r.child(
+                    control("dk-reset", "검색·필터 초기화", false)
+                        .ml_auto()
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.dokploy.data.filter = None;
+                            let search = &this.dokploy.search;
+                            search.update(cx, |f, cx| f.set(String::new(), cx));
+                            w.focus(&search.read(cx).focus.clone(), cx);
+                            cx.notify();
+                        })),
+                )
+            });
         col()
             .gap(px(12.))
-            .child(card().p(px(16.)).gap(px(10.)).child(title).child(filters))
+            .child(
+                card()
+                    .p(px(16.))
+                    .gap(px(10.))
+                    .child(title)
+                    .child(filters)
+                    .when(filtering || !data.projects.is_empty(), |v| v.child(hint)),
+            )
             .child(results)
             .when(shown == 0, |v| {
                 v.child(card().p(px(16.)).child(label(
@@ -429,6 +469,43 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_matches_all_words_in_any_order_across_names() {
+        let path = ["Team Portal", "Production", "Billing API"];
+        let terms: Vec<_> = "  api\tteam   prod  ".split_whitespace().collect();
+        assert!(matches_path(&terms, &path));
+        assert!(matches_path(&["prod", "portal", "billing", "api"], &path));
+        assert!(!matches_path(&["team", "prod", "worker"], &path));
+        assert!(!matches_path(&["portalprod"], &path));
+    }
+
+    #[test]
+    fn path_keeps_sibling_services_and_environments_separate() {
+        let api = ["Portal", "Production", "API"];
+        let worker = ["Portal", "Production", "Worker"];
+        let staging_api = ["Portal", "Staging", "API"];
+        assert!(matches_path(&["prod", "api"], &api));
+        assert!(!matches_path(&["prod", "api"], &worker));
+        assert!(!matches_path(&["prod", "api"], &staging_api));
+        for path in [api, worker, staging_api] {
+            assert!(!matches_path(&["api", "worker"], &path));
+            assert!(!matches_path(&["prod", "staging"], &path));
+        }
+    }
+
+    #[test]
+    fn empty_projects_and_environments_match_only_their_own_names() {
+        let project = ["Team Portal"];
+        let environment = ["Team Portal", "QA"];
+        assert!(matches_path(&[], &project));
+        assert!(matches_path(&[], &environment));
+        assert!(matches_path(&["portal", "team"], &project));
+        assert!(!matches_path(&["qa", "team"], &project));
+        assert!(matches_path(&["qa", "team"], &environment));
+        assert!(!matches_path(&["qa", "api"], &environment));
+    }
+
     #[test]
     fn history_display_handles_day_boundaries_and_incomplete_durations() {
         let mut item = Deployment {
