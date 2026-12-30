@@ -129,6 +129,17 @@ impl Panel {
             forget: false,
         }
     }
+
+    pub(super) fn has_overlay(&self) -> bool {
+        self.jump.is_some()
+            || self.pause.is_some()
+            || self.vm_change.is_some()
+            || self
+                .switch
+                .as_ref()
+                .is_some_and(|review| review.is_overlay())
+    }
+
     // 같은 번호가 다른 서버나 노드에서 다시 사용돼도 선택을 넘기지 않는다.
     pub(super) fn current<'a>(&self, m: &'a Monitor) -> Option<&'a Item> {
         let selected = self.selected.as_ref()?;
@@ -1443,6 +1454,7 @@ impl Dashboard {
         };
         let mut body = col()
             .id((scroll_area, self.page as usize))
+            .when(self.dashboard_covered(), Self::hide_background)
             .overflow_y_scroll()
             .when(dns, |v| v.track_scroll(&self.cloud.scroll))
             .when(node, |v| v.track_scroll(&self.node_scroll))
