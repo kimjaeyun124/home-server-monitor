@@ -18,6 +18,7 @@ enum Filter {
     All,
     High,
     NoFree,
+    UnknownFree,
 }
 
 impl Filter {
@@ -26,7 +27,12 @@ impl Filter {
             Self::All => true,
             Self::High => high(v),
             Self::NoFree => v.available == Some(0),
+            Self::UnknownFree => v.available.is_none(),
         }
+    }
+
+    fn count(self, volumes: &[Volume]) -> usize {
+        volumes.iter().filter(|v| self.matches(v)).count()
     }
 }
 
@@ -82,11 +88,11 @@ fn volume_notice(volumes: &[Volume]) -> Option<String> {
     let mut notes = Vec::new();
     if volumes.len() == ops::VOLUME_LIMIT {
         notes.push(format!(
-            "표시된 {}개 기준, 추가 경로가 있을 수 있음",
+            "조회한 {}개 기준, 추가 경로가 있을 수 있음",
             ops::VOLUME_LIMIT
         ));
     }
-    let unknown = volumes.iter().filter(|v| v.available.is_none()).count();
+    let unknown = Filter::UnknownFree.count(volumes);
     if unknown > 0 {
         notes.push(format!("필터 전 여유 미확인 {unknown}개"));
     }
@@ -169,17 +175,24 @@ impl Dashboard {
         let rows = view.rows(volumes);
         let count = rows.len();
         let page = view.page(count);
-        let count_matching = |filter: Filter| volumes.iter().filter(|v| filter.matches(v)).count();
-        let no_free_count = count_matching(Filter::NoFree);
-        if volumes.len() > 1 || view.filter != Filter::All || no_free_count > 0 {
+        let no_free_count = Filter::NoFree.count(volumes);
+        let unknown_count = Filter::UnknownFree.count(volumes);
+        if volumes.len() > 1 || view.filter != Filter::All || no_free_count > 0 || unknown_count > 0
+        {
             let mut line = row().gap(px(7.)).flex_wrap();
             for (value, title, n) in [
                 (Filter::All, "전체", volumes.len()),
-                (Filter::High, "85% 이상", count_matching(Filter::High)),
+                (Filter::High, "85% 이상", Filter::High.count(volumes)),
                 (Filter::NoFree, "여유 없음", no_free_count),
+                (Filter::UnknownFree, "여유 미확인", unknown_count),
             ] {
+                let selected = view.filter == value;
+                let state = if selected { " · 선택됨" } else { "" };
                 line = line.child(
-                    button(title, title, view.filter == value)
+                    button(title, title, selected)
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("파일시스템 {title} {n}개{state}"))
+                        .aria_selected(selected)
                         .flex_shrink_0()
                         .child(label(
                             n.to_string(),
@@ -196,16 +209,28 @@ impl Dashboard {
                         })),
                 );
             }
+            if view.filter != Filter::All {
+                line = line.child(
+                    label(
+                        format!("필터 결과 {count} / {}개", volumes.len()),
+                        12.,
+                        MUTED,
+                    )
+                    .flex_shrink_0(),
+                );
+            }
             if count > PAGE {
                 let last = count.div_ceil(PAGE);
                 let turn = |title: &'static str, dest: usize| {
                     button(title, title, false)
                         .when(dest == page, |b| b.opacity(0.4).cursor_default())
                         .when(dest != page, |b| {
-                            b.on_click(cx.listener(move |this, _, _, cx| {
-                                this.guest_tools.mounts.page = dest;
-                                cx.notify()
-                            }))
+                            b.role(gpui::Role::Button)
+                                .aria_label(format!("파일시스템 {title} 쪽"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.guest_tools.mounts.page = dest;
+                                    cx.notify()
+                                }))
                         })
                 };
                 line = line.child(
@@ -223,6 +248,7 @@ impl Dashboard {
         if count == 0 {
             let message = match view.filter {
                 Filter::NoFree => "여유 공간이 0으로 확인된 파일시스템이 없습니다.",
+                Filter::UnknownFree => "조회한 모든 경로에서 여유 공간을 확인했습니다.",
                 Filter::High => "사용률이 85% 이상인 파일시스템이 없습니다.",
                 Filter::All => return panel,
             };
@@ -325,6 +351,71 @@ mod tests {
         assert_eq!(high, ["/full", "/still-free", "/unknown"]);
         view.set_filter(Filter::All);
         assert_eq!(view.rows(&volumes).len(), volumes.len());
+    }
+
+    #[test]
+    fn unknown_free_space_excludes_zero_and_keeps_the_selected_order() {
+        let volumes = [
+            vol("/reserved", 100, 80, Some(0)),
+            vol("/full", 100, 100, None),
+            vol("/data", 100, 10, None),
+            vol("/free", 100, 99, Some(1)),
+            vol("/backup", 200, 20, None),
+        ];
+        let paths = |view: &View| {
+            view.rows(&volumes)
+                .into_iter()
+                .map(|v| v.mount.as_str())
+                .collect::<Vec<_>>()
+        };
+        let mut view = View {
+            page: 1,
+            ..Default::default()
+        };
+        view.set_filter(Filter::UnknownFree);
+        assert_eq!(view.page, 0);
+        assert_eq!(Filter::UnknownFree.count(&volumes), 3);
+        assert_eq!(paths(&view), ["/full", "/backup", "/data"]);
+        view.order = Sort::Free;
+        assert_eq!(paths(&view), ["/backup", "/data", "/full"]);
+        view.set_filter(Filter::NoFree);
+        assert_eq!(paths(&view), ["/reserved"]);
+        view.set_filter(Filter::All);
+        assert_eq!(
+            paths(&view),
+            ["/reserved", "/free", "/backup", "/data", "/full"]
+        );
+    }
+
+    #[test]
+    fn refreshed_space_readings_shrink_the_filtered_page_and_allow_return_to_all() {
+        let mut volumes = (0..ops::VOLUME_LIMIT)
+            .map(|i| vol(&format!("/data-{i:02}"), 100, 50, (i > PAGE).then_some(1)))
+            .collect::<Vec<_>>();
+        let mut view = View {
+            filter: Filter::UnknownFree,
+            order: Sort::Path,
+            page: 1,
+        };
+        let rows = view.rows(&volumes);
+        assert_eq!(rows.len(), PAGE + 1);
+        assert_eq!(view.page(rows.len()), 1);
+        assert!(
+            volume_notice(&volumes)
+                .unwrap()
+                .contains("조회한 64개 기준")
+        );
+
+        volumes[0].available = Some(0);
+        assert_eq!(view.page(view.rows(&volumes).len()), 0);
+        assert_eq!(Filter::NoFree.count(&volumes), 1);
+        volumes.truncate(1);
+        assert!(view.rows(&volumes).is_empty());
+        assert!(volume_notice(&volumes).is_none());
+        view.set_filter(Filter::All);
+        assert_eq!(view.page, 0);
+        assert!(view.order == Sort::Path);
+        assert_eq!(view.rows(&volumes)[0].mount, "/data-00");
     }
 
     #[test]
