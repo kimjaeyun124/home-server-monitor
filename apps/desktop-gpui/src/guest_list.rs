@@ -576,6 +576,80 @@ mod tests {
     }
 
     #[test]
+    fn ranks_each_network_direction_before_rounding_and_breaks_ties_by_number() {
+        let mut items = inventory();
+        for item in &mut items {
+            (item.receive_rate, item.send_rate) = match item.guest.vmid {
+                4 => (Some(2000.25), Some(10.)),
+                2 => (Some(2000.), Some(10.)),
+                3 => (Some(0.), None),
+                5 => (None, Some(0.)),
+                _ => (Some(9000.), Some(9000.)), // 정지한 게스트
+            };
+        }
+        for (order, expected) in [
+            (Order::Receive, [4, 2, 3, 1, 5]),
+            (Order::Send, [2, 4, 5, 1, 3]),
+        ] {
+            let list = GuestList {
+                order,
+                ..Default::default()
+            };
+            assert_eq!(ids(&list, &items, ""), expected);
+            let previous: Vec<_> = list
+                .select_inventory(&items, "", true)
+                .iter()
+                .map(|i| i.guest.vmid)
+                .collect();
+            assert_eq!(previous, [1, 2, 3, 4, 5]);
+        }
+    }
+
+    #[test]
+    fn invalid_rates_do_not_use_counters_or_the_other_direction() {
+        let mut items = inventory();
+        items[1].netin = Some(90_000);
+        items[1].netout = Some(80_000);
+        items[2].receive_rate = Some(0.);
+        items[2].send_rate = Some(0.);
+        for order in [Order::Receive, Order::Send] {
+            let list = GuestList {
+                order,
+                ..Default::default()
+            };
+            for invalid in [None, Some(-1.), Some(f64::NAN), Some(f64::INFINITY)] {
+                (items[1].receive_rate, items[1].send_rate) = if order == Order::Receive {
+                    (invalid, Some(100.))
+                } else {
+                    (Some(100.), invalid)
+                };
+                assert_eq!(ids(&list, &items, ""), [3, 1, 2, 4, 5]);
+            }
+        }
+    }
+
+    #[test]
+    fn network_refresh_tracks_the_pointed_guest_in_filtered_results() {
+        let mut items = inventory();
+        let mut list = GuestList {
+            order: Order::Receive,
+            state: StatusFilter::Running,
+            ..Default::default()
+        };
+        let query = "tag:prod node:first";
+        items[0].receive_rate = Some(20.);
+        items[1].receive_rate = Some(5.);
+        items[2].receive_rate = Some(90.);
+        assert_eq!(ids(&list, &items, query), [4, 2]);
+        list.step(&list.select(&items, query), false);
+        items[1].receive_rate = Some(25.);
+        let shown = list.select(&items, query);
+        assert_eq!(list.pointed(&shown), Some(1));
+        items[0].guest.status = "stopped".into();
+        assert!(list.pointed(&list.select(&items, query)).is_none());
+    }
+
+    #[test]
     fn ranks_only_running_lxc_roots_and_keeps_actual_zero_above_unknown() {
         let mut items = inventory();
         for item in &mut items {

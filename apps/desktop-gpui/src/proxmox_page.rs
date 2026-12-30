@@ -1939,6 +1939,27 @@ mod target_tests {
     }
 
     #[test]
+    fn network_caption_shows_only_the_selected_direction_and_current_rate() {
+        let mut item: Item = serde_json::from_value(serde_json::json!({
+            "type":"qemu","node":"lab","vmid":117,"status":"running","netin":9000,"netout":2000
+        }))
+        .unwrap();
+        let caption =
+            |order, item: &Item, previous| network_caption(order, item, previous).unwrap();
+        assert_eq!(caption(Order::Receive, &item, false), "수신 평균 —");
+        item.receive_rate = Some(0.);
+        item.send_rate = Some(0.3);
+        assert_eq!(caption(Order::Receive, &item, false), "수신 평균 0 B/s");
+        assert_eq!(caption(Order::Send, &item, false), "송신 평균 1 B/s 미만");
+        assert!(network_caption(Order::Id, &item, false).is_none());
+        item.send_rate = Some(1_500_000.);
+        assert_eq!(caption(Order::Send, &item, false), "송신 평균 1.5 MB/s");
+        assert_eq!(caption(Order::Send, &item, true), "송신 평균 —");
+        item.guest.status = "stopped".into();
+        assert_eq!(caption(Order::Send, &item, false), "송신 평균 —");
+    }
+
+    #[test]
     fn target_preserves_type_id_node_and_host_even_if_no_guest_name_is_set() {
         let vm = sample("qemu", "  ");
         let host = "192.0.2.105";
