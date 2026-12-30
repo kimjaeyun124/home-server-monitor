@@ -44,6 +44,7 @@ pub(super) struct Panel {
     id: Entity<Input>,
     secret: Entity<Input>,
     search: Entity<Input>,
+    tray_query: Option<String>,
     vm_input: Entity<Input>,
     recalled_vm: Option<String>,
     list: GuestList,
@@ -88,6 +89,9 @@ impl Panel {
         cx.observe(&search, |this, field, cx| {
             this.pve.pending = None;
             let input = field.read(cx);
+            this.pve
+                .tray_query
+                .take_if(|q| input.composing() || input.text != *q);
             let query = if this.pve.compare.is_some() || input.composing() {
                 ""
             } else {
@@ -105,6 +109,7 @@ impl Panel {
             id: Input::new(cx, "user@realm!token", "", false),
             secret: Input::secret(cx, "API 토큰 비밀 값"),
             search,
+            tray_query: None,
             vm_input,
             recalled_vm: None,
             list: GuestList::default(),
@@ -586,6 +591,49 @@ impl Dashboard {
             }
         }
         view
+    }
+
+    pub(crate) fn find_tray_guest(
+        &mut self,
+        target: &crate::tray_panel::GuestTarget,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let m = self.monitor.read(cx);
+        let guest = target.validate(m)?;
+        let p = &self.pve;
+        let vm = p.vm_input.read(cx);
+        let editing_vm = p.selected.as_ref().is_some_and(|s| s.vm.is_none())
+            && (vm.composing() || !vm.text.is_empty());
+        if !self.can_find_guest(m)
+            || !matches!(self.page, Page::Hosts | Page::Proxmox | Page::Overview)
+            || self.node_capacity.is_some()
+            || self.codex_open
+            || p.pause.is_some()
+            || p.jump.is_some()
+            || p.forget
+            || (p.selected.is_some() && p.current(m).is_none())
+            || editing_vm
+            || !self.switch_warnings(cx).is_empty()
+        {
+            return Err("대시보드의 작업을 먼저 확인하세요.");
+        }
+        // 메뉴 막대가 넣은 번호만 연속으로 바꿀 수 있다. 사용자가 만든 검색 조건은 유지한다.
+        let search = p.search.read(cx);
+        if search.composing() || search.focus.is_focused(w) || p.facets.is_some() {
+            return Err("서버 검색을 먼저 마쳐 주세요.");
+        }
+        if (!search.text.is_empty() && p.tray_query.as_ref() != Some(&search.text))
+            || !p.list.kind.is_empty()
+            || p.list.state != StatusFilter::All
+            || p.list.usage.is_some()
+            || p.list.order != Order::Id
+        {
+            return Err("서버 검색과 필터를 먼저 해제하세요.");
+        }
+        self.find_node_guest(Some(guest), w, cx);
+        self.pve.tray_query = Some(self.pve.search.read(cx).text.clone());
+        Ok(())
     }
 
     pub(super) fn find_node_guest(

@@ -47,23 +47,52 @@ fn dashboard_window(cx: &App) -> Option<gpui::WindowHandle<Dashboard>> {
         .find_map(|w| w.downcast::<Dashboard>())
 }
 
-fn open_dashboard(cx: &mut App) {
-    show_dashboard(false, cx);
+enum DashboardTarget {
+    Open,
+    Settings,
+    FindGuest(tray_panel::GuestTarget),
 }
-fn show_dashboard(settings: bool, cx: &mut App) {
-    cx.activate(true);
-    if let Some(handle) = dashboard_window(cx) {
-        let _ = handle.update(cx, |this, window, cx| {
-            window.activate_window();
-            if settings {
-                this.settings(cx);
-            }
-        });
-        return;
+
+impl DashboardTarget {
+    fn apply(
+        self,
+        view: &mut Dashboard,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Dashboard>,
+    ) -> Result<(), &'static str> {
+        match self {
+            Self::Open => (),
+            Self::Settings => view.settings(cx),
+            Self::FindGuest(target) => view.find_tray_guest(&target, window, cx)?,
+        }
+        Ok(())
     }
+}
+
+fn open_dashboard(cx: &mut App) {
+    let _ = show_dashboard(DashboardTarget::Open, cx);
+}
+fn open_settings(cx: &mut App) {
+    let _ = show_dashboard(DashboardTarget::Settings, cx);
+}
+fn show_dashboard(target: DashboardTarget, cx: &mut App) -> Result<(), &'static str> {
+    if let Some(handle) = dashboard_window(cx) {
+        return handle
+            .update(cx, |this, window, cx| {
+                target.apply(this, window, cx)?;
+                cx.activate(true);
+                window.activate_window();
+                Ok(())
+            })
+            .unwrap_or(Err("창을 다시 열어 주세요."));
+    }
+    if let DashboardTarget::FindGuest(guest) = &target {
+        guest.validate(cx.global::<Session>().monitor.read(cx))?;
+    }
+    cx.activate(true);
     let session = cx.global_mut::<Session>();
     if session.opening {
-        return;
+        return Err("대시보드를 여는 중입니다.");
     }
     session.opening = true;
     let monitor = session.monitor.clone();
@@ -83,9 +112,8 @@ fn show_dashboard(settings: bool, cx: &mut App) {
     let opening = cx.open_window(options, move |window, cx| {
         cx.new(|cx| {
             let mut view = Dashboard::new(monitor, window, cx);
-            if settings {
-                view.settings(cx);
-            }
+            // 창이 열리는 동안 연결이나 게스트가 바뀌었으면 기본 화면을 유지한다.
+            let _ = target.apply(&mut view, window, cx);
             view
         })
     });
@@ -100,13 +128,14 @@ fn show_dashboard(settings: bool, cx: &mut App) {
         });
     })
     .detach();
+    Ok(())
 }
 
 fn run_command(command: Command, cx: &mut App) {
     match command {
         Command::TogglePanel(rect) => tray_panel::toggle(rect, cx),
         Command::Open => open_dashboard(cx),
-        Command::Settings => show_dashboard(true, cx),
+        Command::Settings => open_settings(cx),
         Command::Close => {
             if let Some(handle) = dashboard_window(cx) {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -405,7 +434,7 @@ fn main() {
         ]);
         // 단축키 전달 중에는 GPUI가 현재 창을 빌리고 있어 같은 창을 다시 갱신할 수 없다.
         cx.on_action(|_: &Show, cx| cx.defer(open_dashboard));
-        cx.on_action(|_: &Settings, cx| cx.defer(|cx| show_dashboard(true, cx)));
+        cx.on_action(|_: &Settings, cx| cx.defer(open_settings));
         cx.on_action(|_: &Close, cx| cx.defer(|cx| run_command(Command::Close, cx)));
         cx.on_action(|_: &Quit, cx| run_command(Command::Quit, cx));
         cx.set_menus([Menu::new("Home Server").items([

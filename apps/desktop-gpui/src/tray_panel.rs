@@ -1,8 +1,11 @@
 use crate::{
-    Close, Command, Session, dashboard_window,
+    Close, Command, DashboardTarget, Session, dashboard_window,
     monitor::{Monitor, Sample, Status},
-    proxmox_targets::{Guest, management::Item},
-    run_command,
+    proxmox_targets::{
+        Guest,
+        management::{Client, Item},
+    },
+    run_command, show_dashboard,
     ssh::node::Space,
     ubuntu::{Failure, INTERVAL, Live, clock, value},
 };
@@ -12,6 +15,7 @@ use gpui::{
     WindowOptions, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px,
     relative, rgb, rgba, size, svg,
 };
+use std::sync::{Arc, Weak};
 use tray_icon::Rect;
 
 const WIDTH: f32 = 344.;
@@ -39,6 +43,50 @@ struct TrayPanel {
     monitor: Entity<Monitor>,
     focus: FocusHandle,
     dashboard_open: bool,
+    find_error: Option<&'static str>,
+}
+
+#[derive(Clone)]
+pub(crate) struct GuestTarget {
+    client: Weak<Client>,
+    guest: Guest,
+}
+
+impl GuestTarget {
+    pub(crate) fn validate(&self, m: &Monitor) -> Result<&Guest, &'static str> {
+        let p = &m.pve;
+        if !p.active
+            || !p
+                .client
+                .as_ref()
+                .is_some_and(|c| self.client.ptr_eq(&Arc::downgrade(c)))
+        {
+            return Err("Proxmox 연결이 바뀌었습니다.");
+        }
+        if m.paused {
+            return Err("갱신을 재개해 주세요.");
+        }
+        if p.error.is_some() || p.updated.is_none() {
+            return Err("서버 목록을 확인할 수 없습니다.");
+        }
+        if p.node.error.is_some()
+            || p.node.expired()
+            || p.node
+                .latest
+                .as_ref()
+                .is_none_or(|s| s.node != self.guest.node)
+        {
+            return Err("본체 측정을 다시 확인해 주세요.");
+        }
+        if p.snapshot_job.is_some() || p.busy.is_some_and(|job| job != "목록 갱신 중") {
+            return Err("서버 작업이 끝나면 다시 시도하세요.");
+        }
+        // 순위는 갱신마다 바뀐다. 행에 표시했던 게스트가 그대로인지 확인한다.
+        if !p.items.iter().any(|item| item.guest == self.guest) {
+            return Err("게스트가 사라졌거나 바뀌었습니다.");
+        }
+        Ok(&self.guest)
+    }
 }
 
 // GPUI의 Mac 디스플레이 좌표는 각 화면의 왼쪽 위에서 시작한다.
@@ -199,6 +247,7 @@ pub fn toggle(rect: Rect, cx: &mut App) {
                 monitor,
                 focus,
                 dashboard_open,
+                find_error: None,
             }
         })
     });
@@ -531,7 +580,7 @@ impl Render for Hint {
     }
 }
 
-fn footer(colors: Palette, dashboard_open: bool) -> Div {
+fn footer(colors: Palette, dashboard_open: bool, find_error: Option<&'static str>) -> Div {
     let open = if dashboard_open {
         "대시보드 보기"
     } else {
@@ -552,9 +601,17 @@ fn footer(colors: Palette, dashboard_open: bool) -> Div {
         .flex_shrink_0()
         .child(div().mx(px(10.)).h(px(1.)).bg(rgba(DIVIDER)).mb(px(5.)))
         .child(
-            item(open, Command::Open)
-                .child(open)
-                .child(caption("⌘1", colors.muted).ml_auto()),
+            item(open, Command::Open).child(open).child(
+                caption(
+                    find_error.unwrap_or("⌘1"),
+                    if find_error.is_some() {
+                        colors.orange
+                    } else {
+                        colors.muted
+                    },
+                )
+                .ml_auto(),
+            ),
         )
         .child(
             item("Home Server 미리보기 종료", Command::Quit)
@@ -825,7 +882,12 @@ pub(crate) fn guest_usage_percent(ratio: f64) -> String {
     }
 }
 
-fn node_leaders(best: &Leaders<'_>, colors: Palette) -> Div {
+fn node_leaders(
+    best: &Leaders<'_>,
+    colors: Palette,
+    client: Option<&Arc<Client>>,
+    cx: &Context<TrayPanel>,
+) -> Div {
     let rows = div()
         .flex()
         .flex_col()
@@ -851,9 +913,7 @@ fn node_leaders(best: &Leaders<'_>, colors: Palette) -> Div {
                 .into_any_element();
         };
         let kind = if guest.kind == "qemu" { "VM" } else { "LXC" };
-        let hint = format!("이 노드의 실행 게스트 중 {title}   ·   {}", guest.label());
-        line.id(id)
-            .tooltip(move |_, cx| cx.new(|_| Hint(hint.clone().into())).into())
+        let line = line
             .child(caption(format!("{kind} {}", guest.vmid), colors.blue).flex_shrink_0())
             .child(
                 caption(guest.name.clone(), colors.text)
@@ -862,10 +922,35 @@ fn node_leaders(best: &Leaders<'_>, colors: Palette) -> Div {
                     .flex_1(),
             )
             .child(
-                caption(amount, colors.text)
+                caption(amount.clone(), colors.text)
                     .font_weight(FontWeight::MEDIUM)
                     .flex_shrink_0(),
-            )
+            );
+        let Some(client) = client else {
+            return line.into_any_element();
+        };
+        let target = GuestTarget {
+            client: Arc::downgrade(client),
+            guest: guest.clone(),
+        };
+        let hint = format!("{}\n서버 목록에서 #{} 찾기", guest.label(), guest.vmid);
+        line.id((gpui::ElementId::from(id), guest.label()))
+            .role(gpui::Role::Button)
+            .aria_label(format!("{title} · {amount} · {hint}"))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgba(0x88888e2b)))
+            .tooltip(move |_, cx| cx.new(|_| Hint(hint.clone().into())).into())
+            .child(icon("M9 6l6 6-6 6", colors.blue).size(px(12.)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                match show_dashboard(DashboardTarget::FindGuest(target.clone()), cx) {
+                    Ok(()) => window.remove_window(),
+                    Err(reason) => {
+                        this.find_error = Some(reason);
+                        cx.notify();
+                    }
+                }
+            }))
             .into_any_element()
     };
     let cpu = best.cpu.map(|(g, c)| (g, guest_usage_percent(c)));
@@ -884,7 +969,7 @@ fn node_leaders(best: &Leaders<'_>, colors: Palette) -> Div {
         .child(metric("node-top-memory", "메모리 1위", memory))
 }
 
-fn node_panel(m: &Monitor, colors: Palette) -> Div {
+fn node_panel(m: &Monitor, colors: Palette, cx: &Context<TrayPanel>) -> Div {
     let p = &m.pve;
     let (Some(metrics), Some(sample)) = (p.node.metrics(), p.node.latest.as_deref()) else {
         let (title, hint) = if let Some(message) = p.inventory_notice(m.paused) {
@@ -966,7 +1051,7 @@ fn node_panel(m: &Monitor, colors: Palette) -> Div {
                     r.child(caption(format!("{time} 측정"), colors.muted).flex_shrink_0())
                 }),
         )
-        .child(node_leaders(&best, colors))
+        .child(node_leaders(&best, colors, p.client.as_ref(), cx))
 }
 
 fn live_panel(live: &Live, m: &Monitor, colors: Palette) -> Div {
@@ -1236,7 +1321,7 @@ impl Render for TrayPanel {
                     .font_features(gpui::FontFeatures(vec![("tnum".into(), 1)].into()))
                     .map(|v| {
                         if pve.is_some() {
-                            v.child(node_panel(monitor, colors))
+                            v.child(node_panel(monitor, colors, cx))
                         } else if let Some(live) = live {
                             v.child(live_panel(live, monitor, colors))
                         } else {
@@ -1246,7 +1331,7 @@ impl Render for TrayPanel {
                         }
                     }),
             )
-            .child(footer(colors, self.dashboard_open))
+            .child(footer(colors, self.dashboard_open, self.find_error))
     }
 }
 
@@ -1259,6 +1344,102 @@ mod tests {
             "type":"qemu","node":"lab","vmid":id,"status":"running"
         }))
         .unwrap()
+    }
+
+    mod guest_target {
+        use super::*;
+        use crate::proxmox_keychain::Profile;
+
+        fn client() -> Arc<Client> {
+            let profile = Profile::new(
+                "https://lab.invalid:8006",
+                "viewer@pve!sample",
+                "00000000-0000-0000-0000-000000000000",
+            );
+            Arc::new(Client::new(&profile).unwrap())
+        }
+
+        fn fixture() -> (Monitor, GuestTarget) {
+            let mut m = Monitor::demo();
+            let p = &mut m.pve;
+            p.active = true;
+            p.updated = Some("12:00:00".into());
+            p.client = Some(client());
+            p.node.accept(
+                serde_json::from_value(serde_json::json!({
+                    "node":"lab","uptime":60,"cores":4,"load":[0.1,0.2,0.3],
+                    "ram":8192,"available":4096,"swap":0,"swap_free":0,
+                    "disks":[],"stores":[],"filesystems":[],
+                    "counters":{"at":1.0,"ticks":1200,"idle":700,"network":{}}
+                }))
+                .unwrap(),
+            );
+            p.items = vec![guest(101), guest(1010)];
+            p.items[0].cpu = Some(0.5);
+            p.items[1].cpu = Some(0.25);
+            let target = GuestTarget {
+                client: Arc::downgrade(p.client.as_ref().unwrap()),
+                guest: leaders(&p.items, "lab").cpu.unwrap().0.clone(),
+            };
+            (m, target)
+        }
+
+        #[test]
+        fn tray_target_keeps_the_displayed_guest_after_a_rank_change() {
+            let (mut m, target) = fixture();
+            m.pve.items[1].cpu = Some(0.9);
+            m.pve.busy = Some("목록 갱신 중");
+            assert_eq!(leaders(&m.pve.items, "lab").cpu.unwrap().0.vmid, 1010);
+            assert_eq!(target.validate(&m).unwrap().vmid, 101);
+            m.pve.items.remove(0);
+            assert!(target.validate(&m).is_err());
+        }
+
+        #[test]
+        fn tray_target_rejects_reused_ids_and_replaced_connections() {
+            let (mut m, target) = fixture();
+            let original = target.guest.clone();
+            let changes: [fn(&mut Guest); 4] = [
+                |g: &mut Guest| g.node = "other".into(),
+                |g: &mut Guest| g.name = "replacement".into(),
+                |g: &mut Guest| g.kind = "lxc".into(),
+                |g: &mut Guest| g.status = "stopped".into(),
+            ];
+            for change in changes {
+                let guest = &mut m.pve.items[0].guest;
+                guest.clone_from(&original);
+                change(guest);
+                assert!(target.validate(&m).is_err());
+            }
+            m.pve.items[0].guest = original;
+            assert!(target.validate(&m).is_ok());
+            m.pve.client = Some(client());
+            assert!(target.validate(&m).is_err());
+        }
+
+        #[test]
+        fn tray_target_distinguishes_stale_readings_and_blocks_server_jobs() {
+            let (mut m, target) = fixture();
+            m.paused = true;
+            let paused = target.validate(&m).err().unwrap();
+            m.paused = false;
+            m.pve.error = Some("조회 실패");
+            let failed = target.validate(&m).err().unwrap();
+            assert_ne!(paused, failed);
+            m.pve.error = None;
+            m.pve.node.error = Some("본체 측정 실패");
+            assert!(target.validate(&m).is_err());
+            m.pve.node.error = None;
+            m.pve.busy = Some("전원 작업 확인 중");
+            assert!(target.validate(&m).is_err());
+            m.pve.busy = None;
+            m.pve.snapshot_job = Some(target.guest.clone());
+            assert!(target.validate(&m).is_err());
+            m.pve.snapshot_job = None;
+            assert!(target.validate(&m).is_ok());
+            m.pve.stop_node();
+            assert!(target.validate(&m).is_err());
+        }
     }
 
     #[test]
