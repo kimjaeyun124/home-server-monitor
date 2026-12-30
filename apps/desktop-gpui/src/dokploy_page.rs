@@ -20,6 +20,7 @@ pub(super) struct Panel {
 struct Data {
     projects: Vec<Project>,
     filter: Option<Kind>,
+    service_status: Option<HistoryStatus>,
     selected: Option<Target>,
     details: Option<Details>,
     history_filter: Option<HistoryStatus>,
@@ -31,7 +32,7 @@ struct Data {
     error: Option<&'static str>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum HistoryStatus {
     Success,
     Failed,
@@ -96,6 +97,10 @@ impl Panel {
 }
 
 impl Data {
+    fn filtering_services(&self) -> bool {
+        self.filter.is_some() || self.service_status.is_some()
+    }
+
     fn can_review(&self, op: Operation) -> bool {
         self.busy.is_none()
             && self.watch.is_none()
@@ -392,6 +397,43 @@ mod tests {
             pending: Some(Operation::Redeploy),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn catalog_filters_survive_returning_to_a_project_with_no_environments() {
+        let mut d = Data {
+            filter: Some(Kind::Compose),
+            service_status: Some(HistoryStatus::Failed),
+            ..Default::default()
+        };
+        let read = Request::Read { target: current() };
+        assert!(d.begin(&read));
+        assert_eq!(d.history_filter, None);
+        d.finish(
+            read,
+            Ok(Reply::Detail {
+                projects: vec![],
+                detail: details("new", "error"),
+            }),
+            Instant::now(),
+        );
+        d.history_filter = Some(HistoryStatus::InProgress);
+        assert!(d.begin(&Request::List));
+        assert_eq!(d.history_filter, None);
+        d.finish(
+            Request::List,
+            Ok(Reply::Catalog {
+                projects: vec![Project {
+                    id: "p".into(),
+                    name: "project".into(),
+                    environments: vec![],
+                }],
+            }),
+            Instant::now(),
+        );
+        assert!(d.projects[0].environments.is_empty());
+        assert_eq!(d.service_status, Some(HistoryStatus::Failed));
+        assert!(d.filter == Some(Kind::Compose));
     }
 
     #[test]
