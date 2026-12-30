@@ -48,6 +48,7 @@ pub(super) struct Filter {
     words: Vec<String>,
     folded: BTreeSet<Group>,
     result_folds: BTreeSet<Group>,
+    single_id: Option<String>,
 }
 
 impl Filter {
@@ -63,6 +64,18 @@ impl Filter {
         self.words = words;
         self.scope = scope;
         self.result_folds.clear();
+        self.single_id = None;
+        true
+    }
+
+    fn change_search(&mut self, query: &str, scope: Scope, items: &[Container]) -> bool {
+        if !self.change(query, scope) {
+            return false;
+        }
+        // 목록 갱신으로 한 건만 남거나 같은 이름의 컨테이너가 생겨도 자동 선택하지 않는다.
+        self.single_id = self
+            .single_visible(items)
+            .map(|c| c.identifier().to_owned());
         true
     }
 
@@ -146,6 +159,18 @@ impl Filter {
         }
     }
 
+    fn enter_target<'a>(
+        &self,
+        items: &'a [Container],
+        cursor: Option<&str>,
+    ) -> Option<&'a Container> {
+        if cursor.is_some() {
+            return self.chosen(items, cursor);
+        }
+        let id = self.single_id.as_deref()?;
+        self.chosen(items, None).filter(|c| c.identifier() == id)
+    }
+
     fn single_visible<'a>(&self, items: &'a [Container]) -> Option<&'a Container> {
         if self.words.is_empty() {
             return None;
@@ -174,7 +199,10 @@ impl Tree {
         let search = Input::new(cx, "이름·프로젝트·이미지·ID", "", true);
         cx.observe(&search, |this, field, cx| {
             let tree = &mut this.tree;
-            if tree.filter.change(&field.read(cx).text, tree.filter.scope) {
+            if tree
+                .filter
+                .change_search(&field.read(cx).text, tree.filter.scope, &this.items)
+            {
                 tree.clear_cursor();
                 tree.scroll.set_offset(Default::default());
                 cx.notify();
@@ -446,7 +474,7 @@ impl Workspace {
                     && let Some(target) = self
                         .tree
                         .filter
-                        .chosen(&self.items, self.tree.cursor.as_deref())
+                        .enter_target(&self.items, self.tree.cursor.as_deref())
                 {
                     self.choose_log(target.clone(), w, cx);
                 }
@@ -511,9 +539,9 @@ impl Workspace {
         let groups = filter.groups(&self.items);
         let count: usize = groups.values().map(Vec::len).sum();
         let folds = filter.closed();
-        let focused = self.tree.search.read(cx).focus.is_focused(w);
+        let field = self.tree.search.read(cx);
+        let focused = field.focus.is_focused(w);
         let reveal = self.tree.reveal.take();
-        let mut has_cursor = false;
         let mut list = col()
             .id("compose-log-tree")
             .track_scroll(&self.tree.scroll)
@@ -586,7 +614,6 @@ impl Workspace {
                 let selected = self.log_slot(c, cx);
                 let active = selected == Some(picker.unwrap_or(self.tree.slot));
                 let cursor = focused && self.tree.cursor.as_deref() == Some(c.identifier());
-                has_cursor |= cursor;
                 let color = if c.running() {
                     colors.success
                 } else if c.state == "restarting" {
@@ -655,20 +682,22 @@ impl Workspace {
             }
             list = list.child(branch);
         }
-        let hint = if !focused && picker.is_none() {
-            if self.focus.is_focused(w) {
+        let hint = if !focused {
+            if picker.is_none() && self.focus.is_focused(w) {
                 "목록 검색  ⌘F".to_owned()
             } else {
                 "검색창에서 ↑↓ 이동".to_owned()
             }
-        } else if let Some(id) = self.tree.cursor.as_deref().filter(|_| focused) {
-            if has_cursor {
-                format!("↑↓  Enter 열기   ·   {:.12}", id)
+        } else if field.composing() {
+            "검색어 입력 중".to_owned()
+        } else if let Some(target) = filter.enter_target(&self.items, self.tree.cursor.as_deref()) {
+            if self.tree.cursor.is_some() {
+                format!("↑↓  Enter 열기   ·   {:.12}", target.identifier())
             } else {
-                "↑↓ 다시 선택".to_owned()
+                "Enter로 열기".to_owned()
             }
-        } else if count == 1 && filter.single_visible(&self.items).is_some() {
-            "Enter로 열기".to_owned()
+        } else if self.tree.cursor.is_some() {
+            "↑↓ 다시 선택".to_owned()
         } else if count == 0 {
             "검색 조건 변경".to_owned()
         } else {
@@ -777,7 +806,11 @@ impl Workspace {
                             action(colors, ("log-scope", i), title, filter.scope == scope).on_click(
                                 cx.listener(move |this, _, _, cx| {
                                     let tree = &mut this.tree;
-                                    if tree.filter.change(&tree.search.read(cx).text, scope) {
+                                    if tree.filter.change_search(
+                                        &tree.search.read(cx).text,
+                                        scope,
+                                        &this.items,
+                                    ) {
                                         tree.clear_cursor();
                                         tree.scroll.set_offset(Default::default());
                                         cx.notify();
@@ -987,6 +1020,54 @@ mod tests {
         filter.change("not-found", Scope::All);
         assert_eq!(step(&filter, None, false), None);
         assert_eq!(step(&filter, None, true), None);
+    }
+
+    #[test]
+    fn enter_keeps_the_only_result_bound_to_the_full_id_seen_at_input() {
+        let mut filter = Filter::default();
+        let original = [row_with_id(1, "web", Some("shop"), "running")];
+        let replacement = [row_with_id(2, "web", Some("shop"), "running")];
+        let id = replacement[0].identifier();
+        let both = [original[0].clone(), replacement[0].clone()];
+
+        assert!(filter.change_search("web", Scope::All, &original));
+        assert!(filter.enter_target(&original, None).is_some());
+        assert!(filter.enter_target(&both, None).is_none());
+        assert!(!filter.change_search(" WEB ", Scope::All, &replacement));
+        assert!(filter.enter_target(&replacement, None).is_none());
+        assert!(filter.enter_target(&replacement, Some(id)).is_some());
+
+        assert!(filter.change_search("web", Scope::Running, &replacement));
+        assert!(filter.enter_target(&replacement, None).is_some());
+        filter.folds().insert(Group::of(&replacement[0]));
+        assert!(filter.enter_target(&replacement, None).is_none());
+        assert!(filter.enter_target(&replacement, Some(id)).is_none());
+        assert!(filter.change("", Scope::All));
+        assert!(filter.enter_target(&replacement, None).is_none());
+    }
+
+    #[test]
+    fn refresh_cannot_auto_select_a_log_that_was_not_the_only_match() {
+        let items = [
+            row_with_id(1, "web", Some("shop"), "running"),
+            row_with_id(2, "web2", Some("shop"), "running"),
+        ];
+        for before in [&items[..0], &items[..]] {
+            let mut filter = Filter::default();
+            filter.change_search("web", Scope::All, before);
+            let current = &items[1..];
+            assert!(filter.enter_target(current, None).is_none());
+            let chosen = filter.step(current, None, false).unwrap();
+            assert_eq!(
+                filter
+                    .enter_target(current, Some(chosen.identifier()))
+                    .unwrap()
+                    .identifier(),
+                items[1].identifier()
+            );
+            filter.change_search("web2", Scope::All, current);
+            assert!(filter.enter_target(current, None).is_some());
+        }
     }
 
     #[test]
