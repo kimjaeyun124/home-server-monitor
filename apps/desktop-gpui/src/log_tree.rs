@@ -331,11 +331,25 @@ impl Workspace {
             })
         });
         if let Some(slot) = external_slot(ids, target.identifier()) {
-            self.watch(target, slot, w, cx);
-            self.show_tree(slot, w, cx);
+            self.open_external_log_at(target, slot, w, cx);
         } else {
             self.show_tree(self.tree.slot, w, cx);
             self.tree.incoming = Some(target);
+        }
+    }
+
+    fn open_external_log_at(
+        &mut self,
+        target: Container,
+        slot: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.watch(target, slot, w, cx);
+        self.show_tree(slot, w, cx);
+        // 목록을 직접 열 때와 달리 외부에서 지정한 로그가 첫 ⌘F를 받는다.
+        if let Some(pane) = &self.logs[slot] {
+            w.focus(&pane.read(cx).input_focus(cx), cx);
         }
     }
 
@@ -446,8 +460,7 @@ impl Workspace {
                                 .is_some_and(|c| c.identifier() == next)
                             && let Some(c) = this.tree.incoming.take()
                         {
-                            this.watch(c, slot, w, cx);
-                            this.show_tree(slot, w, cx);
+                            this.open_external_log_at(c, slot, w, cx);
                         }
                     })),
             );
