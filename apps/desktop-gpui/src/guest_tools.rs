@@ -55,6 +55,7 @@ pub(super) fn docker_read_error(title: &'static str, message: &'static str) -> D
 
 pub(super) struct Tools {
     docker: Docker,
+    docker_loaded: bool,
     list: List,
     view: View,
     cursor: guest_docker_keys::Cursor,
@@ -81,6 +82,7 @@ impl Tools {
         .detach();
         Self {
             docker: Docker::default(),
+            docker_loaded: false,
             list: List::default(),
             view: View::default(),
             cursor: Default::default(),
@@ -136,7 +138,7 @@ impl Tools {
         w: &mut Window,
         cx: &mut Context<Dashboard>,
     ) -> bool {
-        if !self.docker_available() {
+        if !self.docker_loaded {
             return false;
         }
         let search = self.search.read(cx);
@@ -199,20 +201,14 @@ impl Tools {
         self.pending = None;
     }
 
-    // 첫 조회 전이나 실패 시 비워 둔 목록은 컨테이너가 0개라는 측정값이 아니다.
-    fn docker_available(&self) -> bool {
-        !self.docker.items.is_empty()
-            || (self.busy.is_none()
-                && matches!(self.last, Some((Page::Docker, _)))
-                && !matches!(self.error, Some((Page::Docker, _))))
+    // 저장 공간과 공유하는 last로는 정상 조회한 0개와 임시 빈 목록을 구분할 수 없다.
+    fn set_docker(&mut self, docker: Option<Docker>) {
+        self.docker_loaded = docker.is_some();
+        self.docker = docker.unwrap_or_default();
     }
 
     pub fn count(&self) -> Option<usize> {
-        if self.docker.items.is_empty() {
-            None
-        } else {
-            Some(self.docker.items.len())
-        }
+        self.docker_loaded.then_some(self.docker.items.len())
     }
 
     pub(super) fn filter_by_container_id(&mut self, id: &str, cx: &mut Context<Dashboard>) {
@@ -263,11 +259,11 @@ impl Dashboard {
                 tools.last = Some((page, Instant::now()));
                 tools.error = None;
                 match result {
-                    Ok(Reading::Containers(docker)) => tools.docker = docker,
+                    Ok(Reading::Containers(docker)) => tools.set_docker(Some(docker)),
                     Ok(Reading::Storage(volumes)) => tools.volumes = volumes,
                     Err(e) => {
                         if page == Page::Docker {
-                            tools.docker = Docker::default()
+                            tools.set_docker(None)
                         } else {
                             tools.volumes.clear()
                         }
@@ -313,7 +309,7 @@ impl Dashboard {
                 }
                 let tools = &mut this.guest_tools;
                 tools.busy = None;
-                tools.docker = Docker::default();
+                tools.set_docker(None);
                 tools.notice = Some(result.err().unwrap_or("작업을 완료했습니다.").into());
                 this.refresh_guest_tools(true, cx);
                 cx.notify();
@@ -596,7 +592,7 @@ impl Dashboard {
         if let Some(note) = &t.notice {
             panel = panel.child(label(note.clone(), 12., INK));
         }
-        if !t.docker_available() {
+        if !t.docker_loaded {
             return panel;
         }
         let mut rows = t.list.select(&t.docker, &t.search.read(cx).text);
@@ -609,7 +605,7 @@ impl Dashboard {
         }
         let pressure = t.list.scope == Scope::MemoryPressure;
         if rows.is_empty() {
-            if t.busy.is_some() {
+            if t.busy.is_some() && !t.docker.items.is_empty() {
                 return panel;
             }
             let hint = if pressure && !t.docker.items.is_empty() {
