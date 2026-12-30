@@ -2,6 +2,7 @@
 use super::proxmox_page::{guest_root, guest_root_line, memory};
 use super::*;
 use crate::proxmox_targets::management::Item;
+use crate::tray_panel::guest_usage_percent;
 use crate::{
     ssh::node::{Overview, Snapshot, Space},
     ubuntu::value,
@@ -483,12 +484,7 @@ impl Dashboard {
             };
             let cpu = Metric::Cpu.read(item);
             let ratio = Metric::Ratio.read(item);
-            let cpu_text = match cpu {
-                Some(c) if vcpu && c > 0. && c < 0.001 => "<0.1%".into(),
-                Some(c) if vcpu && c >= 1e6 => format!("{c:.2e}배"),
-                Some(c) => format!("{:.1}%", c.abs() * 100.),
-                None => "—".into(),
-            };
+            let cpu_text = cpu.map_or_else(|| "—".into(), guest_usage_percent);
             let detail = if root {
                 Some(guest_root_line(item))
             } else if vcpu
@@ -511,7 +507,11 @@ impl Dashboard {
             let mem_text = item.mem.map(memory).unwrap_or_else(|| "—".into());
             let ram = match (item.maxmem, ratio) {
                 (Some(max), Some(r)) => {
-                    format!("{mem_text} / {}  ·  {:.1}%", memory(max), r * 100.)
+                    format!(
+                        "{mem_text} / {}  ·  {}",
+                        memory(max),
+                        guest_usage_percent(r)
+                    )
                 }
                 _ => format!("{mem_text}  ·  —"),
             };
