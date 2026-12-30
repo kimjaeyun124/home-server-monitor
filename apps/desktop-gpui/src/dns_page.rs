@@ -499,9 +499,15 @@ impl Dashboard {
                                 ))
                             },
                         )
-                        .child(button("cf-connect", title, !saved_session).on_click(
-                            cx.listener(|this, _, w, cx| this.prompt(Action::CloudConnect, w, cx)),
-                        ))
+                        .child(
+                            button("cf-connect", title, !saved_session)
+                                .when(!self.dashboard_covered(), |el| {
+                                    el.role(gpui::Role::Button).aria_label(title)
+                                })
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.prompt(Action::CloudConnect, w, cx)
+                                })),
+                        )
                         .when(saved_session, |r| {
                             r.child(self.act(
                                 "cf-disconnect",

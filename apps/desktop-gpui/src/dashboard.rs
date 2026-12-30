@@ -486,7 +486,45 @@ impl Dashboard {
         self.navigate(Page::Overview, cx);
     }
 
+    // GPUI는 기본 접근성 클릭을 버튼 중앙의 마우스 클릭으로 변환한다.
+    // 가려진 버튼의 요청이 위에 열린 창의 확인이나 취소로 이어지지 않게 한다.
+    fn dashboard_covered(&self) -> bool {
+        self.form.is_some()
+            || self.selected.is_some()
+            || self.live_selected.is_some()
+            || self.pve.has_overlay()
+    }
+
+    fn hide_background(group: Stateful<Div>) -> Stateful<Div> {
+        group
+            .role(gpui::Role::Group)
+            .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
+    }
+
+    fn open_menu(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
+        if self.dashboard_covered() {
+            return;
+        }
+        if self.monitor.read(cx).pve.active {
+            self.guest_navigate(page, w, cx);
+        } else if self.monitor.read(cx).live.is_some() {
+            self.live_navigate(page, w, cx);
+        } else if page == Page::Terminal && self.shells.is_empty() {
+            self.prompt(Action::Console(None), w, cx);
+        } else {
+            self.navigate(page, cx);
+            if page == Page::Chat {
+                self.focus_chat(w, cx);
+            } else if page == Page::Terminal {
+                w.focus(&self.command.read(cx).focus.clone(), cx);
+            } else {
+                w.focus(&self.focus, cx);
+            }
+        }
+    }
+
     fn project_status_button(
+        &self,
         state: WorkStatus,
         narrow: bool,
         palette: &Palette,
@@ -503,8 +541,9 @@ impl Dashboard {
         let description = format!("프로젝트 탭 열기  ·  {}", state.label());
         button
             .id("guest-project-status")
-            .role(gpui::Role::Button)
-            .aria_label(description.clone())
+            .when(!self.dashboard_covered(), |el| {
+                el.role(gpui::Role::Button).aria_label(description.clone())
+            })
             .tooltip(move |_, cx| {
                 cx.new(|_| console::ToolLabel(description.clone().into()))
                     .into()
@@ -618,6 +657,27 @@ impl Dashboard {
                     (false, true) => CPU,
                     (false, false) => 0x4b586c,
                 };
+                let description = match status {
+                    Some(_) if project_shortcut => "배포 관리 마지막 탭 열기".to_owned(),
+                    Some(state) => format!("{title}  ·  {}", state.label()),
+                    // macOS는 일반 버튼의 선택 상태를 AXSelected로 전달하지 않는다.
+                    None if active => format!("{title}  ·  선택됨"),
+                    None => title.to_owned(),
+                };
+                // 행 전체는 마우스 입력을 받고, 이름과 보조 버튼은 접근성 트리에서 형제로 둔다.
+                let target = label(title, if narrow { 12. } else { 13. }, color)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .id("menu-label")
+                    .when(!self.dashboard_covered(), |el| {
+                        let open =
+                            cx.listener(move |this, _: &(), w, cx| this.open_menu(page, w, cx));
+                        el.role(gpui::Role::Button)
+                            .aria_label(description.clone())
+                            .aria_selected(active)
+                            .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+                                open(&(), w, cx)
+                            })
+                    });
                 row()
                     .id(title)
                     .gap(px(if narrow { 3. } else { 10. }))
@@ -627,28 +687,11 @@ impl Dashboard {
                     .cursor_pointer()
                     .when(active, |el| el.bg(rgb(highlight)))
                     .when(!active, |el| el.hover(|s| s.bg(rgb(hover))))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if this.monitor.read(cx).pve.active {
-                            this.guest_navigate(page, w, cx);
-                        } else if this.monitor.read(cx).live.is_some() {
-                            this.live_navigate(page, w, cx);
-                        } else if page == Page::Terminal && this.shells.is_empty() {
-                            this.prompt(Action::Console(None), w, cx);
-                        } else {
-                            this.navigate(page, cx);
-                            if page == Page::Chat {
-                                this.focus_chat(w, cx);
-                            } else if page == Page::Terminal {
-                                w.focus(&this.command.read(cx).focus.clone(), cx);
-                            } else {
-                                w.focus(&this.focus, cx);
-                            }
-                        }
-                    }))
+                    .on_click(cx.listener(move |this, _, w, cx| this.open_menu(page, w, cx)))
                     .child(match status.filter(|_| narrow) {
-                        Some(state) if project_shortcut => {
-                            Self::project_status_button(state, true, palette, cx).into_any_element()
-                        }
+                        Some(state) if project_shortcut => self
+                            .project_status_button(state, true, palette, cx)
+                            .into_any_element(),
                         Some(state) => {
                             icon(state.symbol(), state.color(palette), 15.).into_any_element()
                         }
@@ -656,31 +699,22 @@ impl Dashboard {
                             icon(path, color, if narrow { 15. } else { 17. }).into_any_element()
                         }
                     })
-                    .child(
-                        label(title, if narrow { 12. } else { 13. }, color)
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
+                    .child(target)
                     .when(
                         page == Page::Hosts && !narrow && is_pve && self.can_find_guest(model),
                         |el| el.child(self.guest_jump_button(cx).ml_auto()),
                     )
                     .when_some(status, |el, state| {
                         if project_shortcut {
-                            return el
-                                .role(gpui::Role::Button)
-                                .aria_label("배포 관리 마지막 탭 열기")
-                                .when(!narrow, |el| {
-                                    el.child(Self::project_status_button(state, false, palette, cx))
-                                });
+                            return el.when(!narrow, |el| {
+                                el.child(self.project_status_button(state, false, palette, cx))
+                            });
                         }
-                        let description = format!("{title}  ·  {}", state.label());
-                        el.role(gpui::Role::Button)
-                            .aria_label(description.clone())
-                            .tooltip(move |_, cx| {
-                                cx.new(|_| console::ToolLabel(description.clone().into()))
-                                    .into()
-                            })
-                            .when(!narrow, |el| el.child(state.badge(palette).ml_auto()))
+                        el.tooltip(move |_, cx| {
+                            cx.new(|_| console::ToolLabel(description.clone().into()))
+                                .into()
+                        })
+                        .when(!narrow, |el| el.child(state.badge(palette).ml_auto()))
                     })
                     .when_some(
                         count.filter(|_| !narrow && page == Page::Docker),
@@ -754,6 +788,7 @@ impl Dashboard {
         };
         col()
             .id("sidebar")
+            .when(self.dashboard_covered(), Self::hide_background)
             .overflow_y_scroll()
             .w(px(197.))
             .flex_shrink_0()
@@ -778,6 +813,19 @@ impl Dashboard {
                     .child(
                         card()
                             .id((gpui::ElementId::from("server-picker"), name.to_owned()))
+                            .when(!self.dashboard_covered(), |r| {
+                                let selected = !model.pve.active && self.page == Page::Hosts;
+                                let action = if model.pve.active {
+                                    "Proxmox 연결 설정"
+                                } else if selected {
+                                    "서버 관리  ·  선택됨"
+                                } else {
+                                    "서버 관리"
+                                };
+                                r.role(gpui::Role::Button)
+                                    .aria_label(format!("{display_name}  ·  {status}  ·  {action}"))
+                                    .when(!model.pve.active, |r| r.aria_selected(selected))
+                            })
                             .when(model.pve.active, |r| {
                                 let tip = proxmox_page::target_hint(name, None);
                                 r.tooltip(move |_, cx| {
