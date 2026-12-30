@@ -599,6 +599,84 @@ class GuestDeploy(unittest.TestCase):
         with patch.dict(self.g, guest_source_images=start_deploy), self.assertRaises(self.failure):
             self.call(req)
 
+    def fail_second_compose_pull(self, build_first=False):
+        def run(args, *rest, **kw):
+            result = self.run_cmd(args, *rest, **kw)
+            if args[:2] == ["docker", "compose"] and "config" in args:
+                services = {}
+                if build_first:
+                    context = Path(args[args.index("-f") + 1]).parent
+                    services["worker"] = dict(build=dict(context=str(context)))
+                services.update(app=dict(image=self.source_image_tag), db=dict(image="example/db:edge"))
+                return json.dumps(dict(services=services))
+            if args == ["docker", "pull", "example/db:edge"]:
+                raise self.failure("두 번째 이미지 가져오기 실패")
+            return result
+
+        with patch.dict(self.g, run=run):
+            project = self.change("publish", spec=spec("compose"))
+        self.assertIsNone(project["config"])
+        event, = project["history"]
+        self.assertEqual(event["status"], "실패")
+        tagged = f"hsp-web-s{1 if build_first else 0}:{event['id']}"
+        folder = self.base / event["id"]
+        for secret in ("vars.env", "frozen.json", "spec.json", "src"):
+            self.assertFalse((folder / secret).exists())
+        self.assertNotIn("example-sensitive", (folder / "ids.json").read_text())
+        self.assertEqual([c for c in self.docker_calls if c[1] in ("pull", "tag")], [
+            ("docker", "pull", self.source_image_tag),
+            ("docker", "tag", self.image, tagged),
+            ("docker", "pull", "example/db:edge"),
+        ])
+        req = dict(op="deletepreview", name="web", generation="", last_event=event["id"])
+        return project, req, tagged
+
+    def test_guest_delete_after_failed_pull_removes_only_the_prepared_tag(self):
+        project, req, tagged = self.fail_second_compose_pull()
+        keep = f"{self.source_image_tag} {self.image}\nother/web:stable {self.image}"
+        self.delete_image_tags = f"{tagged} {self.image}\n{keep}"
+
+        preview = self.call(req)["delete_preview"]
+        self.assertEqual(preview["tags"], 1)
+        self.assertEqual(preview["images"], dict(total=0, names=[]))
+        self.assertEqual(self.destructive_docker_calls(), [])
+
+        self.assertEqual(self.delete_project(project)["projects"], [])
+        self.assertEqual(self.destructive_docker_calls(), [("docker", "image", "rm", "--no-prune", tagged)])
+        self.assertEqual(self.delete_image_tags, keep)
+
+    def test_guest_delete_after_failed_pull_preserves_the_unbuilt_service_slot(self):
+        project, req, tagged = self.fail_second_compose_pull(build_first=True)
+        unbuilt = f"hsp-web-s0:{req['last_event']} {self.image}"
+        self.delete_image_tags = f"{unbuilt}\n{tagged} {self.image}"
+
+        self.assertEqual(self.call(req)["delete_preview"]["tags"], 1)
+        self.delete_project(project)
+        self.assertEqual(self.delete_image_tags, unbuilt)
+
+    def test_guest_delete_after_failed_pull_rejects_a_reassigned_tag(self):
+        project, req, tagged = self.fail_second_compose_pull()
+        self.delete_image_tags = f"{tagged} sha256:" + "f" * 64
+
+        with self.assertRaisesRegex(self.failure, "태그가 변경"):
+            self.call(req)
+        with self.assertRaisesRegex(self.failure, "태그가 변경"):
+            self.delete_project(project)
+        self.assertEqual(self.destructive_docker_calls(), [])
+        self.assertTrue(self.base.exists())
+
+    def test_guest_delete_never_uses_an_unverified_record_as_an_image_id(self):
+        project, req, tagged = self.fail_second_compose_pull()
+        folder = self.base / req["last_event"]
+        self.g["write"](folder / "ids.json", {"s0": "short"})
+        self.delete_image_tags = f"{tagged} short"
+        with self.assertRaises(self.failure):
+            self.call(req)
+        with self.assertRaises(self.failure):
+            self.delete_project(project)
+        self.assertEqual(self.destructive_docker_calls(), [])
+        self.assertTrue(self.base.exists())
+
     def test_guest_delete_preview_limits_sorted_unique_names_but_counts_all_candidates(self):
         req = self.publish_for_preview()
         folder = self.base / self.current()["release"]
