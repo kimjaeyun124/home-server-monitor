@@ -17,20 +17,34 @@ fn matches_path(terms: &[&str], names: &[&str]) -> bool {
 }
 
 fn status(value: &str, history: bool) -> Div {
-    let (name, color) = match value {
-        "done" if history => ("성공", GREEN),
-        "done" => ("배포 완료", GREEN),
-        "running" => ("배포 중", CPU),
-        "pending" | "queued" => ("대기열", CPU),
-        "error" => ("실패", ORANGE),
-        "cancelled" | "canceled" => ("취소", MUTED),
-        "idle" => ("대기", MUTED),
-        _ => ("확인 필요", MUTED),
-    };
+    let (_, name, color) = status_info(value, history);
     row()
         .gap(px(6.))
         .child(dot(color))
         .child(label(name, 12., color))
+}
+
+fn status_info(value: &str, history: bool) -> (HistoryStatus, &'static str, u32) {
+    use HistoryStatus::*;
+    match value {
+        "done" if history => (Success, "성공", GREEN),
+        "done" => (Success, "배포 완료", GREEN),
+        "running" => (InProgress, "배포 중", CPU),
+        "pending" | "queued" => (InProgress, "대기열", CPU),
+        "error" => (Failed, "실패", ORANGE),
+        "cancelled" | "canceled" => (Canceled, "취소", MUTED),
+        "idle" => (Other, "대기", MUTED),
+        _ => (Other, "확인 필요", MUTED),
+    }
+}
+
+fn history_rows(
+    history: &[Deployment],
+    filter: Option<HistoryStatus>,
+) -> impl Iterator<Item = &Deployment> {
+    history
+        .iter()
+        .filter(move |job| filter.is_none_or(|kind| status_info(&job.status, true).0 == kind))
 }
 
 fn timestamp(raw: &str) -> Option<OffsetDateTime> {
@@ -417,17 +431,18 @@ impl Dashboard {
         }
         content = content.child(
             row()
+                .flex_wrap()
                 .gap(px(9.))
                 .border_t_1()
                 .border_color(rgb(LINE))
                 .pt(px(12.))
                 .child(bold("배포 이력", 15.))
                 .child(label(
-                    format!(
-                        "최근 {}개  /  전체 {}개",
-                        detail.history.len(),
-                        detail.total
-                    ),
+                    if detail.total > detail.history.len() {
+                        format!("전체 {}건 중 최근 {}건", detail.total, detail.history.len())
+                    } else {
+                        format!("전체 {}건", detail.history.len())
+                    },
                     12.,
                     MUTED,
                 ))
@@ -438,7 +453,41 @@ impl Dashboard {
         if detail.history.is_empty() {
             return content.child(label("아직 배포 이력이 없습니다.", 13., MUTED));
         }
-        for job in &detail.history {
+        let mut filters = row().flex_wrap().gap(px(5.));
+        for (i, (filter, title)) in [
+            (None, "전체"),
+            (Some(HistoryStatus::Success), "성공"),
+            (Some(HistoryStatus::Failed), "실패"),
+            (Some(HistoryStatus::InProgress), "진행 중"),
+            (Some(HistoryStatus::Canceled), "취소"),
+            (Some(HistoryStatus::Other), "기타"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let active = data.history_filter == filter;
+            let count = history_rows(&detail.history, filter).count();
+            filters = filters.child(
+                button(("dk-history", i), title, active)
+                    .flex_shrink_0()
+                    .child(label(
+                        count.to_string(),
+                        12.,
+                        if active { CPU } else { MUTED },
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dokploy.data.history_filter = filter;
+                        cx.notify();
+                    })),
+            );
+        }
+        content = content.child(filters);
+        let mut jobs = history_rows(&detail.history, data.history_filter).peekable();
+        if jobs.peek().is_none() {
+            let message = "최근 조회한 이력에 해당 상태의 배포가 없습니다.";
+            return content.child(label(message, 13., MUTED));
+        }
+        for job in jobs {
             let title = if job.title.is_empty() {
                 "제목 없음".to_owned()
             } else {
@@ -525,5 +574,47 @@ mod tests {
         assert!(!timing(&item).contains("초"));
         item.created.clear();
         assert_eq!(timing(&item), "시각 정보 없음");
+    }
+
+    #[test]
+    fn recent_history_groups_keep_server_order_and_unfamiliar_states() {
+        use HistoryStatus::*;
+        let rows = [
+            "queued",
+            "error",
+            "idle",
+            "done",
+            "pending",
+            "cancelled",
+            "running",
+            "canceled",
+            "unknown",
+            "error",
+        ]
+        .into_iter()
+        .map(|status| Deployment {
+            id: String::new(),
+            title: String::new(),
+            status: status.into(),
+            created: String::new(),
+            started: None,
+            finished: None,
+        })
+        .collect::<Vec<_>>();
+        let selected = |filter| {
+            history_rows(&rows, filter)
+                .map(|item| item.status.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(selected(None).len(), rows.len());
+        assert_eq!(selected(Some(Success)), ["done"]);
+        assert_eq!(selected(Some(Failed)), ["error", "error"]);
+        assert_eq!(selected(Some(InProgress)), ["queued", "pending", "running"]);
+        assert_eq!(selected(Some(Canceled)), ["cancelled", "canceled"]);
+        assert_eq!(selected(Some(Other)), ["idle", "unknown"]);
+        assert_eq!(history_rows(&rows[..1], Some(Failed)).count(), 0);
+        assert_eq!(history_rows(&[], None).count(), 0);
+        assert_eq!(status_info("done", true).1, "성공");
+        assert_eq!(status_info("done", false).1, "배포 완료");
     }
 }

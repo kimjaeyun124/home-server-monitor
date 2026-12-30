@@ -22,12 +22,22 @@ struct Data {
     filter: Option<Kind>,
     selected: Option<Target>,
     details: Option<Details>,
+    history_filter: Option<HistoryStatus>,
     pending: Option<Operation>,
     busy: Option<&'static str>,
     watch: Option<Watch>,
     updated: Option<String>,
     notice: Option<String>,
     error: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryStatus {
+    Success,
+    Failed,
+    InProgress,
+    Canceled,
+    Other,
 }
 
 struct Watch {
@@ -117,6 +127,7 @@ impl Data {
             Request::List => {
                 self.selected = None;
                 self.details = None;
+                self.history_filter = None;
                 self.watch = None;
                 self.notice = None;
                 "프로젝트 조회 중"
@@ -125,6 +136,7 @@ impl Data {
                 if self.selected.as_ref() != Some(target) {
                     self.selected = Some(target.clone());
                     self.details = None;
+                    self.history_filter = None;
                     self.notice = None;
                     self.watch = None;
                 }
@@ -380,6 +392,38 @@ mod tests {
             pending: Some(Operation::Redeploy),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn recent_history_filter_follows_only_the_selected_service() {
+        let mut d = review();
+        d.history_filter = Some(HistoryStatus::Failed);
+        // 확인 중이거나 조회 중인 요청은 화면을 실제로 떠나지 않는다.
+        assert!(!d.begin(&Request::List));
+        assert_eq!(d.history_filter, Some(HistoryStatus::Failed));
+        d.pending = None;
+        let read = Request::Read { target: current() };
+        assert!(d.begin(&read));
+        assert!(!d.begin(&Request::List));
+        assert_eq!(d.history_filter, Some(HistoryStatus::Failed));
+        d.finish(
+            read,
+            Ok(Reply::Detail {
+                projects: vec![],
+                detail: details("new", "done"),
+            }),
+            Instant::now(),
+        );
+        assert_eq!(d.history_filter, Some(HistoryStatus::Failed));
+        let mut other = current();
+        other.environment_id = "another".into();
+        assert!(d.begin(&Request::Read { target: other }));
+        assert_eq!(d.history_filter, None);
+        let mut d = review();
+        d.pending = None;
+        d.history_filter = Some(HistoryStatus::InProgress);
+        assert!(d.begin(&Request::List));
+        assert_eq!(d.history_filter, None);
     }
 
     #[test]
