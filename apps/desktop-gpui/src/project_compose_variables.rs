@@ -70,13 +70,69 @@ fn reference(body: &str) -> Option<(&str, Expression)> {
     Some((name, expression))
 }
 
+// 표시용 탐색에서만 주석을 제외한다. 인용문이나 블록 안의 #은 값일 수 있다.
+#[derive(Default)]
+struct CommentContext {
+    quote: Option<u8>,
+    block_indent: Option<usize>,
+}
+
+impl CommentContext {
+    fn content<'a>(&mut self, source: &'a str) -> &'a str {
+        let trimmed = source.trim_start();
+        let indent = source.len() - trimmed.len();
+        if trimmed.is_empty() || self.block_indent.is_some_and(|base| indent > base) {
+            return source;
+        }
+        self.block_indent = None;
+
+        let mut content = source;
+        let mut bytes = source.bytes().enumerate().peekable();
+        while let Some((i, byte)) = bytes.next() {
+            let prev = if i == 0 {
+                b' '
+            } else {
+                source.as_bytes()[i - 1]
+            };
+            match (self.quote, byte) {
+                (Some(b'"'), b'\\') => {
+                    bytes.next();
+                }
+                (Some(b'\''), b'\'') if bytes.next_if(|(_, b)| *b == b'\'').is_some() => {}
+                (Some(q), b) if q == b => self.quote = None,
+                (None, b'\'' | b'"')
+                    if matches!(prev, b' ' | b'\t' | b'[' | b'{' | b',' | b':' | b'=') =>
+                {
+                    self.quote = Some(byte);
+                }
+                (None, b'#') if i == indent || matches!(prev, b' ' | b'\t') => {
+                    content = &source[..i];
+                    break;
+                }
+                _ => {}
+            }
+        }
+
+        // |-, >+2 같은 블록 머리 뒤의 들여쓴 줄은 그대로 탐색한다.
+        if self.quote.is_none()
+            && let Some(marker) = content.split_ascii_whitespace().next_back()
+            && let Some(flags) = marker.strip_prefix(['|', '>'])
+            && flags
+                .bytes()
+                .all(|b| matches!(b, b'+' | b'-' | b'1'..=b'9'))
+        {
+            self.block_indent = Some(indent);
+        }
+        content
+    }
+}
+
 fn candidates(yaml: &str) -> Vec<Candidate> {
     let mut names = BTreeMap::<&str, Candidate>::new();
     let mut stack = Vec::new();
+    let mut comments = CommentContext::default();
     for (line, source) in yaml.lines().enumerate() {
-        if source.trim_start().starts_with('#') {
-            continue;
-        }
+        let source = comments.content(source);
         // 한 줄 단위로 짝이 맞는 중괄호만 처리한다. 깊은 중첩에도 재귀 호출을 하지 않는다.
         stack.clear();
         let mut bytes = source.bytes().enumerate().peekable();
@@ -453,6 +509,83 @@ mod tests {
                 ("TAG", 1, 2, Expression::Direct),
                 ("PROFILE", 5, 1, Expression::Alternate),
                 ("FALLBACK", 4, 1, Expression::Nested),
+            ]
+        );
+    }
+
+    #[test]
+    fn trailing_yaml_comments_cannot_create_or_promote_missing_names() {
+        let yaml = "services:\r\n  app:\r\n    image: web:${TAG:-latest} # ${IGNORED:?demo}\r\n    restart: always\t# ${TAG:?example}\r\n    # ${OFF}\r\n    command: ${RUN} # ${RUN} ${TAG}\r\n";
+        let mut inspector = Inspector::open(yaml);
+        let fields = inspector
+            .rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.first, r.count, r.expression))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            fields,
+            [
+                ("RUN", 6, 1, Expression::Direct),
+                ("TAG", 3, 1, Expression::Default)
+            ]
+        );
+        inspector.select_filter(true);
+        let page = inspector.page_for(["RUN"].into_iter());
+        assert_eq!(
+            (page.missing, page.pages, page.rows),
+            (1, 1, vec![(1, None)])
+        );
+    }
+
+    #[test]
+    fn preserves_literal_hashes_and_quoted_values_before_the_comment() {
+        let yaml = r###"labels:
+  doc: https://example.invalid/guide#${ANCHOR} # ${OFF1}
+  text: "say \"hi\" # ${MESSAGE}" # ${OFF2}
+  title: 'it''s # ${LABEL}' # ${OFF3}
+  list: ["# ${IN_LIST}", "${MORE}"] # ${OFF4}
+  plain: don't # ${OFF5}
+  hash: abc#def-${TAG}
+  nested: "${VALUE:-#${BACKUP}}" # ${OFF6}
+  text2: "한글 # ${NAME} $${ESCAPED}" # ${OFF7}"###;
+        let names = candidates(yaml)
+            .into_iter()
+            .map(|r| r.name)
+            .collect::<BTreeSet<_>>();
+        let expected = [
+            "ANCHOR", "MESSAGE", "LABEL", "IN_LIST", "MORE", "TAG", "VALUE", "BACKUP", "NAME",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<BTreeSet<_>>();
+        assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn block_scalars_and_wrapped_quotes_keep_their_contents_and_end_at_the_right_line() {
+        let yaml = r###"command: |- # ${OFF1}
+  echo "here # ${IN_COMMAND}"
+  # ${IN_LITERAL}
+note: >-
+  words # ${IN_FOLDED}
+
+  more ${AGAIN}
+wrapped: "start
+  # ${WRAPPED}
+  end" # ${OFF2}
+image: example:${TAG} # ${OFF3}"###;
+        let rows = candidates(yaml);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.name.as_str(), r.first))
+                .collect::<Vec<_>>(),
+            [
+                ("IN_COMMAND", 2),
+                ("IN_LITERAL", 3),
+                ("IN_FOLDED", 5),
+                ("AGAIN", 7),
+                ("WRAPPED", 9),
+                ("TAG", 11)
             ]
         );
     }
