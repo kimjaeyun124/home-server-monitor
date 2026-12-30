@@ -314,10 +314,13 @@ assert request == dict(op="stop", name="web", generation="current")
             name: "web".into(),
             generation: "current".into(),
             last_event: "latest".into(),
+            delete_volumes: false,
+            delete_images: false,
         };
         let start = r#"import json
 print("HSM-DEPLOY/1", flush=True)
-assert json.loads(input()) == dict(op="delete", name="web", generation="current", last_event="latest")
+assert json.loads(input()) == dict(op="delete", name="web", generation="current", last_event="latest",
+                                   delete_volumes=False, delete_images=False)
 "#;
         let confirmed = format!("{start}print('CONFIRM', flush=True)\nassert input() == 'OK'\n");
         let run = |script: &str, remaining: &str| {
