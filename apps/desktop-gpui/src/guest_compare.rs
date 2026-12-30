@@ -1,7 +1,7 @@
 //! 관리 대상과 별도로 고른 게스트의 식별 정보만 보관한다. 수치는 매번 현재 인벤토리에서 구한다.
 use super::*;
 use crate::dashboard::console::ToolLabel;
-use crate::dashboard::node_page::{estimated_vcpu, vcpu_text};
+use crate::dashboard::node_page::{estimated_vcpu, guest_speed, vcpu_text};
 
 const LIMIT: usize = 3;
 pub(super) struct Comparison {
@@ -321,7 +321,7 @@ impl Comparison {
             ));
         }
         panel.child(label(
-            "네트워크는 누적 전송량입니다. 정지했거나 측정값이 없는 항목은 — 로 표시합니다.",
+            "속도는 연속 측정한 구간의 평균입니다. 정지했거나 측정값이 없는 항목은 — 로 표시합니다.",
             12.,
             MUTED,
         ))
@@ -339,6 +339,8 @@ enum Metric {
     Used,
     Allocated,
     Disk,
+    ReceiveRate,
+    SendRate,
     Rx,
     Tx,
     Uptime,
@@ -361,7 +363,7 @@ fn vcpu_difference(current: &Item, base: &Item) -> Option<String> {
 }
 
 impl Metric {
-    const ALL: [(Self, &'static str); 12] = [
+    const ALL: [(Self, &'static str); 14] = [
         (Self::Cpu, "CPU 사용률"),
         (Self::Vcpu, "추정 vCPU 사용량"),
         (Self::Ram, "메모리 사용률"),
@@ -371,6 +373,8 @@ impl Metric {
         (Self::Used, "메모리 사용"),
         (Self::Allocated, "메모리 할당"),
         (Self::Disk, "디스크 할당"),
+        (Self::ReceiveRate, "수신 속도"),
+        (Self::SendRate, "송신 속도"),
         (Self::Rx, "수신 누적"),
         (Self::Tx, "송신 누적"),
         (Self::Uptime, "가동 시간"),
@@ -383,6 +387,18 @@ impl Metric {
             Self::Root => guest_list::root(i).map(|(used, total)| used as f64 / total as f64),
             _ => None,
         }
+    }
+
+    fn rate(self, i: &Item) -> Option<f64> {
+        if i.guest.status != "running" {
+            return None;
+        }
+        match self {
+            Self::ReceiveRate => i.receive_rate,
+            Self::SendRate => i.send_rate,
+            _ => None,
+        }
+        .filter(|n| n.is_finite() && *n >= 0.)
     }
 
     fn difference(self, current: &Item, base: &Item) -> Option<String> {
@@ -434,6 +450,15 @@ impl Metric {
                 (at.checked_sub(au)?, bt.checked_sub(bu)?)
             }
             Self::Vcpu => return vcpu_difference(current, base),
+            Self::ReceiveRate | Self::SendRate => {
+                // 두 열은 같은 목록에서 얻는다. 화면 표시 단위로 반올림하기 전에 비교한다.
+                let delta = self.rate(current)? - self.rate(base)?;
+                if delta == 0. {
+                    return Some("동일".into());
+                }
+                let sign = if delta > 0. { "+" } else { "−" };
+                return Some(format!("{sign}{}", guest_speed(delta.abs())));
+            }
             Self::Rx | Self::Tx | Self::Uptime => return None,
         };
         if !matches!(self, Self::Used | Self::Free) && (a == 0 || b == 0) {
@@ -469,6 +494,7 @@ impl Metric {
             Self::Allocated => i.maxmem.filter(|n| *n > 0).map(guest_size),
             Self::Disk => i.maxdisk.filter(|n| *n > 0).map(memory),
             Self::Used => guest_list::ram(i).map(guest_size),
+            Self::ReceiveRate | Self::SendRate => self.rate(i).map(guest_speed),
             Self::Free => {
                 guest_list::root(i).map(|(used, total)| guest_page::headroom(used, total))
             }
