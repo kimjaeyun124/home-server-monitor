@@ -1,5 +1,24 @@
 use super::*;
 
+impl State {
+    fn docker_picker_open(&self) -> bool {
+        match self.picker {
+            Picker::Off => self.docker.is_some(),
+            Picker::Docker => true,
+            Picker::Proxmox => false,
+        }
+    }
+
+    fn toggle_docker_picker(&mut self) {
+        self.picker = if self.docker_picker_open() {
+            Picker::Off
+        } else {
+            Picker::Docker
+        };
+        self.docker = None;
+    }
+}
+
 impl Dashboard {
     pub(in crate::dashboard) fn docker_tunnel(
         &mut self,
@@ -58,21 +77,12 @@ impl Dashboard {
             ))
             .when(m.live.is_some(), |r| {
                 r.child(
-                    button(
-                        "target-docker",
-                        "Docker",
-                        *picker == Picker::Docker || t.docker.is_some(),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let t = &mut this.cloud.tunnels;
-                        t.docker = None;
-                        t.picker = if t.picker == Picker::Docker {
-                            Picker::Off
-                        } else {
-                            Picker::Docker
-                        };
-                        cx.notify();
-                    })),
+                    button("target-docker", "Docker", t.docker_picker_open()).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.cloud.tunnels.toggle_docker_picker();
+                            cx.notify();
+                        }),
+                    ),
                 )
             })
             .when(t.pve.is_none(), |r| {
@@ -155,7 +165,7 @@ impl Dashboard {
                     }
                 }
             }
-        } else if *picker == Picker::Docker || t.docker.is_some() {
+        } else if t.docker_picker_open() {
             v = v.child(label(
                 "G10 전용 커넥터에서 접근할 TCP 게시 포트를 선택하세요.",
                 12.,
@@ -197,5 +207,37 @@ impl Dashboard {
             }
         }
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_container_scoped_picker_closes_before_showing_all_ports() {
+        let mut state = State::default();
+        assert!(!state.docker_picker_open());
+        state.set_docker("container".into());
+        assert!(state.docker_picker_open());
+        state.toggle_docker_picker();
+        assert!(state.picker == Picker::Off && state.docker.is_none());
+        assert!(!state.docker_picker_open());
+        state.toggle_docker_picker();
+        assert!(state.docker_picker_open() && state.docker.is_none());
+        state.toggle_docker_picker();
+        assert!(!state.docker_picker_open());
+    }
+
+    #[test]
+    fn switching_from_proxmox_opens_the_unfiltered_docker_picker() {
+        let mut state = State {
+            picker: Picker::Proxmox,
+            docker: Some("old".into()),
+            ..Default::default()
+        };
+        assert!(!state.docker_picker_open());
+        state.toggle_docker_picker();
+        assert!(state.docker_picker_open() && state.docker.is_none());
     }
 }
