@@ -32,6 +32,19 @@ enum Picker {
     Docker,
     Proxmox,
 }
+enum PolicyRead {
+    Loading(String),
+    Failed(String, &'static str),
+    Ready(Protection),
+}
+impl PolicyRead {
+    fn host(&self) -> &str {
+        match self {
+            Self::Loading(host) | Self::Failed(host, _) => host,
+            Self::Ready(policy) => &policy.host,
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct State {
     pub zone: Option<Zone>,
@@ -43,7 +56,7 @@ pub(super) struct State {
     pub(super) failed: bool,
     access: bool,
     apps: Vec<Value>,
-    protection: Option<Protection>,
+    policy: Option<PolicyRead>,
     connector: Option<crate::ssh::ConnectorStatus>,
     picker: Picker,
     docker: Option<String>,
@@ -332,9 +345,11 @@ impl Dashboard {
             .child(label("서비스를 연결하기 전에 호스트별 허용 이메일을 등록하세요. 다른 앱이나 공유 정책은 콘솔에서 관리하세요.",12.,MUTED));
         for (i, app) in apps {
             let target = app.policy_target(z);
+            let policy = t.policy.as_ref().filter(|p| Some(p.host()) == target);
             v = v.child(
                 item()
                     .items_start()
+                    .flex_shrink_0()
                     .child(
                         col()
                             .flex_1()
@@ -348,20 +363,31 @@ impl Dashboard {
                             .child(label(app.name.to_owned(), 12., MUTED).truncate()),
                     )
                     .when_some(target, |r, host| {
+                        let title = match policy {
+                            Some(PolicyRead::Loading(_)) => {
+                                return r
+                                    .child(label("허용 목록 조회 중", 12., CPU).flex_shrink_0());
+                            }
+                            Some(PolicyRead::Failed(..)) => "다시 조회",
+                            _ => "허용 목록",
+                        };
                         let host = host.to_owned();
-                        r.child(
-                            button(("policy", i), "허용 목록", true).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.tunnel_job(Job::Policy(host.clone()), cx)
-                                },
-                            )),
-                        )
+                        r.child(button(("policy", i), title, true).flex_shrink_0().on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.tunnel_job(Job::Policy(host.clone()), cx)
+                            }),
+                        ))
                     })
                     .when(target.is_none(), |r| r.child(label("조회만", 12., MUTED))),
             );
-            if let Some(host) = target
-                && let Some(p) = t.protection.as_ref().filter(|p| p.host == host)
-            {
+            if let Some(PolicyRead::Failed(_, error)) = policy {
+                v = v.child(
+                    label(format!("허용 목록 조회 실패  ·  {error}"), 12., ORANGE)
+                        .line_height(px(18.))
+                        .flex_shrink_0(),
+                );
+            }
+            if let Some(PolicyRead::Ready(p)) = policy {
                 v = v.child(
                     row()
                         .gap(px(6.))
