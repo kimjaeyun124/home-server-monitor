@@ -24,6 +24,43 @@ pub(super) fn visible_origin(service: &str) -> &str {
     }
 }
 
+pub(super) fn hostless_rules(rows: &[Value]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut others = 0;
+    for (index, rule) in rows.iter().enumerate() {
+        if !rule["hostname"].is_null() {
+            continue;
+        }
+        let Some(service) = rule["service"].as_str().filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        // 검색 전 원본의 마지막 규칙만 기본값이 될 수 있다. 알 수 없는 조건은 따로 센다.
+        if index + 1 == rows.len()
+            && rule["path"].is_null()
+            && rule.as_object().is_some_and(|fields| {
+                fields.keys().all(|key| {
+                    matches!(
+                        key.as_str(),
+                        "hostname" | "path" | "service" | "originRequest"
+                    )
+                })
+            })
+        {
+            lines.push(if service == "http_status:404" {
+                "기본 응답  ·  HTTP 404".to_owned()
+            } else {
+                "기본 규칙  ·  서비스 정보 숨김".to_owned()
+            });
+        } else {
+            others += 1;
+        }
+    }
+    if others > 0 {
+        lines.push(format!("기타 규칙 {others}개"));
+    }
+    lines
+}
+
 pub(super) struct AccessRow<'a> {
     pub(super) addresses: Vec<String>,
     pub(super) name: &'a str,
