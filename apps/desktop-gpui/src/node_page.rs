@@ -723,6 +723,102 @@ mod tests {
         ])).unwrap()
     }
 
+    fn displayed_ids(display: &RankingDisplay<'_>) -> Vec<u32> {
+        display.rows.iter().map(|item| item.guest.vmid).collect()
+    }
+
+    #[test]
+    fn three_guests_keep_zero_and_expand_missing_values_for_the_selected_metric() {
+        let mut items = fixtures();
+        items.remove(4);
+        items[0].mem = None;
+        items[1].cpu = None;
+        items[1].maxmem = None;
+        for (metric, measured, order) in [
+            (Metric::Cpu, 2, [13, 14, 12]),
+            (Metric::Memory, 2, [12, 14, 13]),
+            (Metric::Ratio, 1, [14, 12, 13]),
+        ] {
+            let mut ranking = Ranking {
+                metric,
+                ..Ranking::default()
+            };
+            let collapsed = ranking.display(&items, "lab");
+            assert_eq!(displayed_ids(&collapsed), &order[..measured]);
+            assert_eq!(collapsed.caption, format!("전체 3대  ·  측정 {measured}대"));
+            assert_eq!(collapsed.toggle, Some("모두 펼치기"));
+            ranking.expanded = true;
+            let expanded = ranking.display(&items, "lab");
+            assert_eq!(displayed_ids(&expanded), order);
+            assert_eq!(expanded.toggle, Some("접기"));
+        }
+    }
+
+    #[test]
+    fn missing_measurements_can_expand_but_an_empty_node_cannot() {
+        let items = fixtures();
+        let mut ranking = Ranking::default();
+        let empty = ranking.display(&items, "missing");
+        assert_eq!(
+            empty.empty_message,
+            Some("이 노드에서 실행 중인 게스트가 없습니다.")
+        );
+        assert_eq!(empty.toggle, None);
+
+        let unmeasured = &items[4..5];
+        let collapsed = ranking.display(unmeasured, "lab");
+        assert!(collapsed.rows.is_empty());
+        assert_eq!(collapsed.caption, "전체 1대  ·  측정 0대");
+        assert_eq!(
+            collapsed.empty_message,
+            Some("선택한 항목의 측정값이 없습니다.")
+        );
+        assert_eq!(collapsed.toggle, Some("모두 펼치기"));
+        ranking.expanded = true;
+        let expanded = ranking.display(unmeasured, "lab");
+        assert_eq!(displayed_ids(&expanded), [8]);
+        assert_eq!(expanded.empty_message, None);
+        assert_eq!(expanded.toggle, Some("접기"));
+    }
+
+    #[test]
+    fn top_three_label_requires_more_than_three_measured_guests() {
+        let mut items = fixtures();
+        let mut ranking = Ranking::default();
+        assert_eq!(
+            ranking.display(&items, "lab").caption,
+            "전체 4대  ·  측정 3대"
+        );
+        items[4].cpu = Some(0.5);
+        let collapsed = ranking.display(&items, "lab");
+        assert_eq!(collapsed.caption, "전체 4대  ·  측정 4대 중 상위 3대");
+        assert_eq!(displayed_ids(&collapsed), [8, 12, 13]);
+        ranking.expanded = true;
+        let expanded = ranking.display(&items, "lab");
+        assert_eq!(displayed_ids(&expanded), [8, 12, 13, 14]);
+        assert_eq!(expanded.toggle, Some("상위 3대만"));
+    }
+
+    #[test]
+    fn expanded_root_and_vcpu_rankings_keep_their_eligibility_filters() {
+        let mut items = fixtures();
+        items[0].disk = Some(0);
+        items[0].maxdisk = Some(100);
+        items[0].maxcpu = Some(2);
+        for (metric, scope) in [(Metric::Root, "루트 측정 LXC"), (Metric::Vcpu, "환산 가능")]
+        {
+            let ranking = Ranking {
+                metric,
+                expanded: true,
+                ..Ranking::default()
+            };
+            let display = ranking.display(&items, "lab");
+            assert_eq!(displayed_ids(&display), [13]);
+            assert_eq!(display.caption, format!("전체 4대  ·  {scope} 1대"));
+            assert_eq!(display.toggle, None);
+        }
+    }
+
     #[test]
     fn vcpu_ranking_compares_unrounded_usage_on_the_running_node() {
         let mut items = fixtures();
