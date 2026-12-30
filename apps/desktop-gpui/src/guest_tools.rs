@@ -1092,3 +1092,24 @@ impl Dashboard {
         panel.child(table)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn docker_option_names_distinguish_groups_and_selection_without_ax_selected() {
+        let mut names = std::collections::HashSet::new();
+        let scopes = Scope::OPTIONS.map(|(_, title)| ("상태 필터", title));
+        let orders = Order::OPTIONS.map(|(_, title)| ("정렬", title));
+        for (group, title) in scopes.into_iter().chain(orders) {
+            let idle = docker_option_name(group, title, false);
+            let selected = docker_option_name(group, title, true);
+            assert!(idle.contains(group) && idle.contains(title));
+            assert!(!idle.contains("선택됨"));
+            assert_eq!(selected.strip_suffix(" · 선택됨"), Some(idle.as_str()));
+            assert!(names.insert(idle));
+            assert!(names.insert(selected));
+        }
+    }
+}
