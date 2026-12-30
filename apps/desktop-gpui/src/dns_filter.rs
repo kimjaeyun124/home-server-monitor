@@ -4,6 +4,7 @@ use crate::cloudflare::TYPES;
 
 #[derive(Default)]
 struct Filter {
+    exact: bool,
     kind: Option<&'static str>,
     proxy: Option<bool>,
 }
@@ -51,6 +52,30 @@ fn matches_zone(query: &str, zone: &Zone) -> bool {
         .all(|word| public.contains(&word.to_lowercase()))
 }
 
+fn matches_exact_name(query: &str, zone: &Zone, name: &str) -> bool {
+    let query = query.trim();
+    if query.is_empty() {
+        return true;
+    }
+    if query.contains(char::is_whitespace) {
+        return false;
+    }
+    let name = name.strip_suffix('.').unwrap_or(name);
+    if query == "@" {
+        return name.eq_ignore_ascii_case(&zone.name);
+    }
+
+    // 레코드 입력과 마찬가지로 끝에 점이 붙은 주소에는 현재 도메인을 덧붙이지 않는다.
+    let query = query.to_ascii_lowercase();
+    let host = query.strip_suffix('.').unwrap_or(&query);
+    let suffix = format!(".{}", zone.name.to_ascii_lowercase());
+    if host.eq_ignore_ascii_case(&zone.name) || host.ends_with(&suffix) {
+        name.eq_ignore_ascii_case(host)
+    } else {
+        !query.ends_with('.') && name.eq_ignore_ascii_case(&format!("{query}{suffix}"))
+    }
+}
+
 impl Filter {
     fn matches(&self, query: &str, zone: &Zone, record: &Record) -> bool {
         let f = &record.fields;
@@ -61,14 +86,18 @@ impl Filter {
         };
         self.kind.is_none_or(|k| k == kind)
             && self.proxy.is_none_or(|p| p == f.proxied.unwrap_or(false))
-            && query.split_whitespace().all(|word| {
-                if word == "@" {
-                    return f.name.eq_ignore_ascii_case(&zone.name);
-                }
-                f.name
-                    .to_ascii_lowercase()
-                    .contains(&word.to_ascii_lowercase())
-            })
+            && if self.exact {
+                matches_exact_name(query, zone, &f.name)
+            } else {
+                query.split_whitespace().all(|word| {
+                    if word == "@" {
+                        return f.name.eq_ignore_ascii_case(&zone.name);
+                    }
+                    f.name
+                        .to_ascii_lowercase()
+                        .contains(&word.to_ascii_lowercase())
+                })
+            }
     }
 }
 
@@ -287,8 +316,10 @@ impl Dashboard {
         {
             let input = s.input.read(cx);
             if !input.composing() && !e.is_held {
-                let empty =
-                    input.text.is_empty() && s.filter.kind.is_none() && s.filter.proxy.is_none();
+                let empty = input.text.is_empty()
+                    && !s.filter.exact
+                    && s.filter.kind.is_none()
+                    && s.filter.proxy.is_none();
                 self.reset_dns_search(empty, w, cx);
             }
         } else {
@@ -346,6 +377,15 @@ impl Dashboard {
             ))
         });
         if self.cloud.zone.is_some() {
+            let exact = button("cf-exact", "이름 일치", s.filter.exact).on_click(cx.listener(
+                |this, _, w, cx| {
+                    if let Some(search) = &mut this.cloud.search {
+                        search.filter.exact = !search.filter.exact;
+                        w.focus(&search.input.read(cx).focus.clone(), cx);
+                        this.dns_query_changed(cx);
+                    }
+                },
+            ));
             let types = row()
                 .gap(px(3.))
                 .child(
@@ -401,9 +441,17 @@ impl Dashboard {
                     .flex_wrap()
                     .gap_x(px(24.))
                     .gap_y(px(6.))
+                    .child(exact)
                     .child(types)
                     .child(routes),
             );
+            if s.filter.exact {
+                panel = panel.child(label(
+                    "짧은 이름 또는 전체 주소 한 개를 입력하세요. *는 와일드카드 레코드만 찾습니다.",
+                    12.,
+                    MUTED,
+                ));
+            }
         }
         panel.when(shown == 0 && total > 0, |v| {
             v.child(label(
@@ -480,6 +528,87 @@ mod tests {
     }
 
     #[test]
+    fn exact_search_normalizes_relative_names_and_zone_boundaries() {
+        let z = zone();
+        let f = Filter {
+            exact: true,
+            ..Filter::default()
+        };
+        let api = record("A", "api.lab.test", Some(false));
+        for query in ["api", "API", "api.lab.test", " Api.LAB.Test. ", ""] {
+            assert!(f.matches(query, &z, &api), "{query}");
+        }
+        for query in [
+            "api.",
+            "api.dev",
+            "api dev",
+            "api lab",
+            "*.lab.test",
+            "api.example.",
+            "lab.test",
+            "@",
+            "private",
+            "private-id",
+            "api.lab.test..",
+        ] {
+            assert!(!f.matches(query, &z, &api), "{query}");
+        }
+        for (host, term) in [
+            ("api-dev.lab.test", "api"),
+            ("v2.api.lab.test", "api"),
+            ("xlab.test", "x"),
+            ("notlab.test", "lab.test"),
+            ("api.lab.test.lab.test", "api.lab.test"),
+        ] {
+            assert!(
+                !f.matches(term, &z, &record("AAAA", host, Some(false))),
+                "{host}"
+            );
+        }
+        let root = record("TXT", "lab.test", None);
+        for query in ["@", "LAB.TEST", "lab.test."] {
+            assert!(f.matches(query, &z, &root));
+        }
+        for (host, q) in [
+            ("v2.api.lab.test", "v2.Api"),
+            ("_svc._tcp.lab.test", "_svc._tcp"),
+            ("*.lab.test", "*"),
+            ("*.dev.lab.test", "*.dev"),
+        ] {
+            assert!(f.matches(q, &z, &record("TXT", host, None)), "{q}");
+        }
+        assert!(!f.matches("*", &z, &record("A", "x.lab.test", Some(false))));
+    }
+
+    #[test]
+    fn exact_names_combined_with_type_and_proxy_preserve_original_ids() {
+        let z = zone();
+        let rows = [
+            ("api-dev.lab.test", "AAAA", true),
+            ("api.lab.test", "A", true),
+            ("api.lab.test", "AAAA", false),
+            ("api.lab.test", "AAAA", true),
+        ]
+        .map(|(name, kind, proxy)| record(kind, name, Some(proxy)));
+        let selected = |f: &Filter| {
+            rows.iter()
+                .enumerate()
+                .filter_map(|(i, r)| f.matches("api", &z, r).then_some(i))
+                .collect::<Vec<_>>()
+        };
+        let mut f = Filter::default();
+        assert_eq!(selected(&f), [0, 1, 2, 3]);
+        f.exact = true;
+        assert_eq!(selected(&f), [1, 2, 3]);
+        f.kind = Some("AAAA");
+        assert_eq!(selected(&f), [2, 3]);
+        f.proxy = Some(true);
+        assert_eq!(selected(&f), [3]);
+        f.exact = false;
+        assert_eq!(selected(&f), [0, 3]);
+    }
+
+    #[test]
     fn same_hostname_requires_both_type_and_proxy_and_keeps_the_source_row() {
         let z = zone();
         let entries = [
@@ -488,6 +617,7 @@ mod tests {
             record("AAAA", "www.lab.test", Some(true)),
         ];
         let f = Filter {
+            exact: false,
             kind: Some("AAAA"),
             proxy: Some(true),
         };
@@ -507,6 +637,7 @@ mod tests {
         let root = record("CAA", "lab.test", None);
         let child = record("CAA", "dev.lab.test", None);
         let f = Filter {
+            exact: false,
             kind: Some("기타"),
             proxy: Some(false),
         };
