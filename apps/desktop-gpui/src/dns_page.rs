@@ -559,10 +559,11 @@ impl Dashboard {
                 )
                 .child(self.tunnel_content(zone, m, cx));
         }
-        let selected = state
+        let selection = state
             .search
             .as_ref()
             .and_then(|s| s.selected_row(state, cx));
+        let selected = selection.as_ref().map(|row| row.index);
         if let Some(zone) = &state.zone {
             let list = state.records.as_ref();
             let current = state
@@ -612,7 +613,13 @@ impl Dashboard {
                 box_view = box_view
                     .child(self.dns_pager(&list.info, Some(zone), cx))
                     .when_some(state.search.as_ref(), |v, s| {
-                        v.child(self.dns_search_controls(s, list.items.len(), rows.len(), cx))
+                        v.child(self.dns_search_controls(
+                            s,
+                            list.items.len(),
+                            rows.len(),
+                            selection.as_ref(),
+                            cx,
+                        ))
                     })
                     .when(idle && list.items.is_empty(), |r| {
                         r.child(label("등록된 레코드가 없습니다.", 13., MUTED))
@@ -688,7 +695,7 @@ impl Dashboard {
                     button("cf-refresh-zones", "새로고침", false).ml_auto()
                         .on_click(cx.listener(move |this, _, _, cx| this.cloud_zones(current, cx))))))
                 .child(self.dns_pager(&zones.info, None, cx))
-                .when_some(state.search.as_ref(),|v,s|v.child(self.dns_search_controls(s,zones.items.len(),rows.len(),cx)))
+                .when_some(state.search.as_ref(),|v,s|v.child(self.dns_search_controls(s,zones.items.len(),rows.len(),selection.as_ref(),cx)))
                 .when(zones.items.is_empty(), |r| r.child(label(
                     "조회할 수 있는 도메인이 없습니다. 토큰의 영역 범위와 Zone 읽기 권한을 확인하세요.", 13., MUTED)))
                 .children(rows.into_iter().map(|(index, z)| {
