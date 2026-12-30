@@ -79,7 +79,40 @@ pub(super) fn with_failures(query: &str, enabled: bool) -> String {
         .join(" ")
 }
 
+fn has_health(query: &str) -> bool {
+    query
+        .split_whitespace()
+        .any(|word| health_term(word).is_some())
+}
+
 impl Filter {
+    pub(super) fn conflicts_with_health(&self, query: &str) -> bool {
+        (self.attention || self.scope == Scope::Swarm) && has_health(query)
+    }
+
+    pub(super) fn apply_query(&mut self, query: &str) {
+        if self.conflicts_with_health(query) {
+            self.attention = false;
+            if self.scope == Scope::Swarm {
+                self.scope = Scope::All;
+            }
+        }
+    }
+
+    pub(super) fn attention_count(
+        &self,
+        catalog: &Catalog,
+        query: &str,
+        results: &Results<'_>,
+    ) -> usize {
+        // 전환할 때 빠지는 검사 조건만 제외한다. 일반 검색과 로그 복귀의 페이지 계산은 그대로 둔다.
+        if has_health(query) {
+            self.select(catalog, &with_failures(query, false)).attention
+        } else {
+            results.attention
+        }
+    }
+
     pub(super) fn for_project(name: &str) -> Self {
         // 직접 배포에서 쓰는 Compose -p 값이다. 소유권 또는 버전 판정에는 사용하지 않는다.
         Self {
@@ -223,6 +256,12 @@ mod tests {
         let all = Filter::default();
         let failures = all.select(&catalog, "DB:16 검사:실패");
         assert_eq!((failures.count, failures.attention), (2, 0));
+        assert_eq!(
+            all.attention_count(&catalog, "DB:16 검사:실패", &failures),
+            1
+        );
+        let scoped = all.select(&catalog, "web 검사:실패");
+        assert_eq!(all.attention_count(&catalog, "web 검사:실패", &scoped), 0);
         assert!(failures.services.is_empty());
         assert_eq!(all.select(&catalog, "검사:정상").local[0].name, "web-d");
         assert_eq!(all.select(&catalog, "검사:정상").count, 1);
@@ -234,6 +273,31 @@ mod tests {
         assert_eq!(matches.compose["hsp-api"][0].id, "a".repeat(64));
         assert_eq!(project.select(&catalog, "BBBB 검사:진행").count, 1);
         assert_eq!(project.select(&catalog, "AAAA 검사:진행").count, 0);
+    }
+
+    #[test]
+    fn applying_health_terms_exits_impossible_filters_and_keeps_compose_scope() {
+        for term in ["검사:정상", "검사:진행", "검사:실패"] {
+            let query = format!("web {term} db:16 aaaa 검사:정상화");
+            let mut group = Filter::for_project("sample");
+            group.attention = true;
+            assert!(group.conflicts_with_health(&query));
+            assert_eq!(with_failures(&query, false), "web db:16 aaaa 검사:정상화");
+            group.apply_query(&query);
+            assert!(!group.attention && group.scope == Scope::Compose);
+            assert_eq!(group.group.as_deref(), Some("hsp-sample"));
+
+            let mut services = Filter {
+                scope: Scope::Swarm,
+                attention: true,
+                ..Default::default()
+            };
+            services.apply_query("검사:정상화 기타검사:실패");
+            assert!(services.attention && services.scope == Scope::Swarm);
+            services.apply_query(&query);
+            assert!(!services.attention && services.scope == Scope::All);
+            assert!(!services.conflicts_with_health(&query));
+        }
     }
 
     #[test]
