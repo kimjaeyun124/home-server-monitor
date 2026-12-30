@@ -71,6 +71,11 @@ fn short(name: &str) -> Result<&str> {
 }
 
 impl GuestRoute {
+    // IPv4 주소만으로는 경유할 노드의 이름을 비교할 수 없다.
+    pub(crate) fn node_mismatch(host: &str, node: &str) -> Result<bool> {
+        Ok(host.parse::<Ipv4Addr>().is_err() && short(host)? != short(node)?)
+    }
+
     fn check(&self, items: &[Item]) -> Result<()> {
         if self.session.upgrade().is_none()
             || self.guest.status != "running"
@@ -100,7 +105,7 @@ impl GuestRoute {
                 })
             })
             .ok_or("Proxmox의 SSH 주소를 찾지 못했습니다. 네트워크를 확인하세요.")?;
-        if host.parse::<Ipv4Addr>().is_err() && short(host)? != short(&self.guest.node)? {
+        if Self::node_mismatch(host, &self.guest.node)? {
             return Err("이 게스트는 연결된 Proxmox 노드에 있지 않습니다.");
         }
         self.check(&client.list()?)?;
