@@ -209,10 +209,9 @@ fn network_card(item: &Item, previous: bool) -> Stateful<Div> {
         format!("수신 {rx}  ·  {cumulative} {received}  /  송신 {tx}  ·  {cumulative} {sent}");
     let line = |arrow: &str, speed: String, total: String| {
         row()
-            .flex_wrap()
-            .gap(px(4.))
-            .child(bold(format!("{arrow} {speed}"), 15.).min_w_0().truncate())
-            .child(label(total, 12., MUTED).ml_auto().min_w_0().truncate())
+            .gap(px(5.))
+            .child(bold(format!("{arrow} {speed}"), 14.).min_w_0().truncate())
+            .child(label(total, 11.5, MUTED).ml_auto().min_w_0().truncate())
     };
     card()
         .id("guest-traffic")
