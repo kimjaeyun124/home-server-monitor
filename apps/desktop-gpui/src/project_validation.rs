@@ -281,6 +281,10 @@ impl Hints {
                 variable(key, &mut seen)
                     .and_then(|issue| mark(&var.key.read(cx).focus, issue, !key.is_empty())),
             );
+            let value = var.value.read(cx);
+            if let Some(issue) = value.rejection() {
+                mark(&value.focus, issue, true);
+            }
         }
         hints
     }
