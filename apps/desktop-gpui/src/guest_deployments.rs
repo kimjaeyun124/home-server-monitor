@@ -950,12 +950,7 @@ impl Dashboard {
                 .gap(px(9.))
                 .child(p.inspected(summary, &svc.id, &svc.name, &svc.image, cx));
             if selected == Some(svc.id.as_str()) {
-                service = service.child(p.service_containers(
-                    &svc.id,
-                    c.service_containers(&svc.id),
-                    session.as_ref(),
-                    cx,
-                ));
+                service = service.child(p.service_containers(&svc.id, c, session.as_ref(), cx));
             }
             if let Some(error) = error {
                 service = service.child(history_error(error));

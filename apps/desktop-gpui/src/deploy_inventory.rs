@@ -24,6 +24,12 @@ pub struct ServiceContainer {
     pub health: Option<super::Health>,
 }
 
+#[derive(Default)]
+struct ServiceMembership {
+    confirmed: Vec<ServiceContainer>,
+    unconfirmed: usize,
+}
+
 pub struct Service {
     pub id: String,
     pub name: String,
@@ -45,7 +51,7 @@ pub struct Catalog {
     pub local: Vec<Container>,
     pub partial: bool,
     health_by_id: BTreeMap<String, super::Health>,
-    service_containers: BTreeMap<String, Vec<ServiceContainer>>,
+    service_membership: BTreeMap<String, ServiceMembership>,
 }
 
 impl Catalog {
@@ -54,9 +60,15 @@ impl Catalog {
     }
 
     pub fn service_containers(&self, service: &str) -> &[ServiceContainer] {
-        self.service_containers
+        self.service_membership
             .get(service)
-            .map_or(&[], Vec::as_slice)
+            .map_or(&[], |members| members.confirmed.as_slice())
+    }
+
+    pub fn unconfirmed_service_container_count(&self, service: &str) -> usize {
+        self.service_membership
+            .get(service)
+            .map_or(0, |members| members.unconfirmed)
     }
 
     pub fn service_log_target(&self, service: &str, id: &str) -> Option<super::Target> {
@@ -222,18 +234,23 @@ fn parse(data: &[u8]) -> Result<Catalog> {
             .collect::<HashSet<_>>()
             .len()
             > 1;
-        let items = rows
-            .into_iter()
-            .filter_map(|(id, name, item)| {
-                let matches = if service.id.len() == 25 && id.len() == 25 {
-                    service.id == id
-                } else {
-                    !ambiguous
-                };
-                (matches && (name.is_empty() || name == service.name)).then_some(item)
-            })
-            .collect();
-        result.service_containers.insert(service.id.clone(), items);
+        let mut members = ServiceMembership::default();
+        for (id, name, item) in rows {
+            let both_full = service.id.len() == 25 && id.len() == 25;
+            if both_full && service.id != id {
+                // 전체 ID가 다르면 접두사가 겹쳐도 이 서비스의 후보가 아니다.
+                continue;
+            }
+            if (!both_full && ambiguous) || (!name.is_empty() && name != service.name) {
+                // 미확인 후보는 로그 대상에 들어가지 않도록 개수만 보관한다.
+                members.unconfirmed += 1;
+            } else {
+                members.confirmed.push(item);
+            }
+        }
+        result
+            .service_membership
+            .insert(service.id.clone(), members);
     }
     Ok(result)
 }
@@ -368,34 +385,44 @@ mod tests {
             container('c', "", short),
         ];
         let snapshot = |service: &str, rows: &[String]| {
+            let newline = if rows.is_empty() { "" } else { "\n" };
             let data = format!(
-                "{}\n\x1emanager\n[\"{service}\",\"web\",\"demo\",\"1/1\"]",
+                "{}{newline}\x1emanager\n[\"{service}\",\"web\",\"demo\",\"1/1\"]",
                 rows.join("\n")
             );
             Catalog::from_test_snapshot(data.as_bytes())
         };
+        let empty = snapshot(short, &[]);
+        assert!(empty.service_containers(short).is_empty());
+        assert_eq!(empty.unconfirmed_service_container_count(short), 0);
         for service in [short, full.as_str()] {
             // 8열 응답의 축약 라벨도 충돌이 없으면 같은 서비스의 컨테이너로 인정한다.
-            assert_eq!(
-                snapshot(service, &rows[2..])
-                    .service_containers(service)
-                    .len(),
-                1
-            );
+            let confirmed = snapshot(service, &rows[2..]);
+            assert_eq!(confirmed.service_containers(service).len(), 1);
+            assert_eq!(confirmed.unconfirmed_service_container_count(service), 0);
         }
         let ambiguous = snapshot(short, &rows);
         assert!(ambiguous.service_containers(short).is_empty());
-        assert!(
-            ambiguous
-                .service_log_target(short, &"a".repeat(64))
-                .is_none()
-        );
+        assert_eq!(ambiguous.unconfirmed_service_container_count(short), 3);
+        assert!(ambiguous.local.is_empty() && !ambiguous.partial);
+        for id in ["a", "b", "c"] {
+            let id = id.repeat(64);
+            assert!(ambiguous.service_log_target(short, &id).is_none());
+            assert!(ambiguous.log_target(None, &id).is_none());
+        }
+        let foreign = snapshot(&full, &rows[1..2]);
+        assert!(foreign.service_containers(&full).is_empty());
+        assert_eq!(foreign.unconfirmed_service_container_count(&full), 0);
         let exact = snapshot(&full, &rows);
         assert_eq!(exact.service_containers(&full).len(), 1);
+        assert_eq!(exact.unconfirmed_service_container_count(&full), 1);
         assert_eq!(
             exact.service_containers(&full)[0].container.id,
             "a".repeat(64)
         );
+        assert!(exact.service_log_target(&full, &"a".repeat(64)).is_some());
+        assert!(exact.service_log_target(&full, &"b".repeat(64)).is_none());
+        assert!(exact.service_log_target(&full, &"c".repeat(64)).is_none());
         assert!(exact.service_log_target(short, &"a".repeat(64)).is_none());
         let duplicate = format!(
             "\x1emanager\n[\"{full}\",\"web\",\"demo\",\"1/1\"]\n[\"{other}\",\"db\",\"demo\",\"1/1\"]"
@@ -422,14 +449,18 @@ mod tests {
             assert!(current.service_log_target(web, id).is_none());
         }
         assert!(current.service_log_target(db, &new).is_none());
-        for (service, name) in [
-            (db, "db"),
-            (web, "db"),
-            ("", "web"),
-            ("aaaaaaaaaaa!", "web"),
+        for (service, name, unconfirmed) in [
+            (db, "db", 0),
+            (web, "db", 1),
+            ("", "web", 0),
+            ("aaaaaaaaaaa!", "web", 0),
         ] {
             let catalog = snapshot(&old, service, name);
             assert!(catalog.service_containers(web).is_empty());
+            assert_eq!(
+                catalog.unconfirmed_service_container_count(web),
+                unconfirmed
+            );
             assert!(catalog.service_log_target(web, &old).is_none());
         }
     }
