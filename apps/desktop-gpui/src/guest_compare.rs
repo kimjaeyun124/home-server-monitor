@@ -582,6 +582,52 @@ mod tests {
     }
 
     #[test]
+    fn guest_rates_compare_each_direction_before_display_rounding() {
+        let mut base = item(100);
+        let mut other = item(101);
+        base.receive_rate = Some(2_000.);
+        base.send_rate = Some(0.);
+        other.receive_rate = Some(2_000.25);
+        other.send_rate = Some(1_500_000.);
+        let rx = Metric::ReceiveRate;
+        let tx = Metric::SendRate;
+        assert_eq!(rx.value(&base), rx.value(&other));
+        assert_eq!(rx.difference(&other, &base).as_deref(), Some("+1 B/s 미만"));
+        assert_eq!(rx.difference(&base, &other).as_deref(), Some("−1 B/s 미만"));
+        assert_eq!(tx.value(&base).as_deref(), Some("0 B/s"));
+        assert_eq!(tx.value(&other).as_deref(), Some("1.5 MB/s"));
+        assert_eq!(tx.difference(&other, &base).as_deref(), Some("+1.5 MB/s"));
+        other.send_rate = Some(0.);
+        assert_eq!(tx.difference(&other, &base).as_deref(), Some("동일"));
+        for cumulative in [Metric::Rx, Metric::Tx] {
+            assert!(cumulative.difference(&other, &base).is_none());
+        }
+    }
+
+    #[test]
+    fn missing_rates_do_not_hide_the_other_direction_or_reuse_counters() {
+        let mut base = item(100);
+        let mut other = item(101);
+        let rx = Metric::ReceiveRate;
+        let tx = Metric::SendRate;
+        base.send_rate = Some(0.2);
+        other.send_rate = Some(1200.2);
+        other.receive_rate = Some(0.);
+        for missing in [None, Some(f64::INFINITY), Some(f64::NAN), Some(-1.)] {
+            base.receive_rate = missing;
+            assert!(rx.value(&base).is_none());
+            assert!(rx.difference(&base, &other).is_none());
+            assert!(rx.difference(&other, &base).is_none());
+            assert_eq!(tx.value(&base).as_deref(), Some("1 B/s 미만"));
+            assert_eq!(tx.difference(&base, &other).as_deref(), Some("−1.2 KB/s"));
+        }
+        base.guest.status = "stopped".into();
+        assert!(tx.value(&base).is_none());
+        assert!(tx.difference(&other, &base).is_none());
+        assert!(tx.difference(&base, &other).is_none());
+    }
+
+    #[test]
     fn last_inventory_keeps_guest_values_but_loses_live_state_until_refresh() {
         let mut pve = crate::proxmox::State::default();
         pve.updated = Some("14:21:02".into());
