@@ -101,16 +101,25 @@ impl VmChange {
     }
 }
 
+enum Origin {
+    List(gpui::Point<gpui::Pixels>),
+    Jump(FocusHandle),
+}
+
 pub(super) struct Review {
     source: Guest,
     session: std::sync::Weak<()>,
     target: Guest,
-    offset: gpui::Point<gpui::Pixels>,
+    origin: Origin,
     warnings: Vec<SharedString>,
     invalid: bool,
 }
 
 impl Review {
+    pub(super) fn is_overlay(&self) -> bool {
+        matches!(self.origin, Origin::Jump(_))
+    }
+
     fn observe(&mut self, current: Option<(&Guest, &Arc<()>)>, items: &[Item]) {
         // 같은 번호가 다시 나타나도 이전 확인을 되살리지 않는다.
         self.invalid |= !current.is_some_and(|(guest, session)| {
@@ -125,20 +134,24 @@ impl Review {
                 .child(label(title, 12., MUTED).w(px(62.)).flex_shrink_0())
                 .child(bold(guest.label(), 14.).flex_1().min_w_0())
         };
-        let mut view = card()
-            .p(px(18.))
+        let mut body = col()
+            .flex_shrink_0()
             .gap(px(12.))
             .child(bold("관리할 게스트 전환", 16.))
             .child(identity("현재", &self.source))
             .child(identity("전환 대상", &self.target));
         if self.invalid {
-            view = view.child(label(
-                "게스트 또는 연결 상태가 바뀌어 전환할 수 없습니다. 목록에서 다시 선택하세요.",
+            body = body.child(label(
+                if self.is_overlay() {
+                    "게스트 또는 연결 상태가 바뀌어 전환할 수 없습니다. 빠른 찾기에서 다시 선택하세요."
+                } else {
+                    "게스트 또는 연결 상태가 바뀌어 전환할 수 없습니다. 목록에서 다시 선택하세요."
+                },
                 13.,
                 ORANGE,
             ));
         } else {
-            view = view
+            body = body
                 .child(
                     col()
                         .p(px(12.))
@@ -158,14 +171,33 @@ impl Review {
                     MUTED,
                 ));
         }
+        let pane = card().p(px(18.)).gap(px(12.));
+        let view = if self.is_overlay() {
+            pane.w(px(530.))
+                .max_w(relative(0.92))
+                .max_h(relative(0.92))
+                .overflow_hidden()
+                .child(
+                    col()
+                        .id("guest-switch-body")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(body),
+                )
+        } else {
+            pane.child(body)
+        };
         view.child(
             row()
+                .flex_shrink_0()
                 .justify_end()
                 .gap(px(8.))
                 .child(
                     button(
                         "keep-guest",
-                        if self.invalid {
+                        if self.invalid && self.is_overlay() {
+                            "닫기  Esc"
+                        } else if self.invalid {
                             "목록으로"
                         } else {
                             "취소  Esc"
@@ -174,9 +206,8 @@ impl Review {
                     )
                     .border_1()
                     .border_color(rgb(LINE))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.pve.dismiss_switch();
-                        cx.notify();
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.cancel_guest_switch(w, cx);
                     })),
                 )
                 .when(!self.invalid, |r| {
@@ -191,6 +222,25 @@ impl Review {
                     )
                 }),
         )
+    }
+
+    pub(super) fn overlay(&self, cx: &Context<Dashboard>) -> Div {
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgb(0x142133).alpha(0.35))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .id("dismiss-guest-switch")
+                    .absolute()
+                    .inset_0()
+                    .on_click(cx.listener(|this, _, w, cx| this.cancel_guest_switch(w, cx))),
+            )
+            .child(self.view(cx).occlude())
     }
 }
 
@@ -209,9 +259,13 @@ impl Panel {
         }
     }
 
-    pub(super) fn dismiss_switch(&mut self) {
-        if let Some(review) = self.switch.take() {
-            self.list_scroll.set_offset(review.offset);
+    pub(super) fn dismiss_switch(&mut self) -> Option<FocusHandle> {
+        match self.switch.take()?.origin {
+            Origin::List(offset) => {
+                self.list_scroll.set_offset(offset);
+                None
+            }
+            Origin::Jump(previous) => Some(previous),
         }
     }
 }
@@ -287,7 +341,7 @@ impl Dashboard {
 
     pub(super) fn choose_guest(&mut self, target: &Guest, w: &mut Window, cx: &mut Context<Self>) {
         let m = self.monitor.read(cx);
-        if self.page != Page::Hosts
+        if (self.page != Page::Hosts && self.pve.jump.is_none())
             || self.pve.switch.is_some()
             || self.pve.compare.is_some()
             || !m.pve.items.iter().any(|i| &i.guest == target)
@@ -300,15 +354,21 @@ impl Dashboard {
         {
             let warnings = self.switch_warnings(cx);
             if !warnings.is_empty() {
+                let origin = if let Some(jump) = self.pve.jump.take() {
+                    Origin::Jump(jump.previous.unwrap_or_else(|| self.focus.clone()))
+                } else {
+                    let offset = self.pve.list_scroll.offset();
+                    self.pve.list_scroll.set_offset(Default::default());
+                    Origin::List(offset)
+                };
                 self.pve.switch = Some(Review {
                     source: current.guest.clone(),
                     session: Arc::downgrade(&selected.session),
                     target: target.clone(),
-                    offset: self.pve.list_scroll.offset(),
+                    origin,
                     warnings,
                     invalid: m.pve.error.is_some(),
                 });
-                self.pve.list_scroll.set_offset(Default::default());
                 w.focus(&self.focus, cx);
                 cx.notify();
                 return;
@@ -317,11 +377,18 @@ impl Dashboard {
         self.open_guest_overview(target, w, cx);
     }
 
+    pub(super) fn cancel_guest_switch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(previous) = self.pve.dismiss_switch() {
+            w.focus(&previous, cx);
+        }
+        cx.notify();
+    }
+
     fn confirm_guest_switch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.pve.check_switch(self.monitor.read(cx));
         let warnings = self.switch_warnings(cx);
-        if self.page == Page::Hosts
-            && let Some(review) = &mut self.pve.switch
+        if let Some(review) = &mut self.pve.switch
+            && (review.is_overlay() || self.page == Page::Hosts)
             && !review.invalid
         {
             if has_new_warnings(&review.warnings, &warnings) {
@@ -384,7 +451,7 @@ mod tests {
             source: item(701).guest,
             session: Arc::downgrade(session),
             target: item(702).guest,
-            offset: Default::default(),
+            origin: Origin::List(Default::default()),
             warnings: vec![],
             invalid: false,
         }
@@ -463,6 +530,34 @@ mod tests {
         assert!(pending.invalid);
         observe(&mut pending, &item(702));
         assert!(pending.invalid);
+    }
+
+    #[test]
+    fn switch_confirmation_expires_if_source_or_target_changes_before_acceptance() {
+        let session = Arc::new(());
+        let source = item(701).guest;
+        let items = [item(702)];
+        for change_target in [false, true] {
+            for field in ["kind", "node", "status"] {
+                let mut pending = review(&session);
+                let mut candidate = item(702);
+                let mut current = source.clone();
+                let changed = if change_target {
+                    &mut candidate.guest
+                } else {
+                    &mut current
+                };
+                match field {
+                    "kind" => changed.kind = "lxc".into(),
+                    "node" => changed.node = "other".into(),
+                    _ => changed.status = "stopped".into(),
+                }
+                pending.observe(Some((&current, &session)), &[candidate]);
+                assert!(pending.invalid, "target={change_target}, {field}");
+                pending.observe(Some((&source, &session)), &items);
+                assert!(pending.invalid);
+            }
+        }
     }
 
     #[test]
