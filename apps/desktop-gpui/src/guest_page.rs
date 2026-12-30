@@ -385,6 +385,103 @@ impl Dashboard {
         disk
     }
 
+    fn guest_neighbors(&self, m: &Monitor, guest: &Guest, narrow: bool, cx: &Context<Self>) -> Div {
+        let p = &self.pve;
+        let input = p.search.read(cx);
+        let note = |text: &'static str| label(text, 12., MUTED);
+        if m.paused || m.pve.error.is_some() || m.pve.updated.is_none() {
+            return note("서버 목록을 다시 조회한 뒤 이전·다음 결과로 이동할 수 있습니다.");
+        }
+        if input.composing() || p.editing_snapshot() || p.pending.is_some() {
+            return note("진행 중인 입력이나 확인을 마친 뒤 이전·다음 결과로 이동하세요.");
+        }
+        let Some(selected) = &p.selected else {
+            return div();
+        };
+        let Some(results) = p.list.neighbors(&m.pve.items, &input.text, guest) else {
+            return note(
+                "현재 게스트가 결과에 없습니다. 서버 목록에서 검색어나 필터를 확인하세요.",
+            );
+        };
+        let link = |previous: bool, target: Option<&Guest>| {
+            let (id, title) = if previous {
+                ("guest-previous", "이전")
+            } else {
+                ("guest-next", "다음")
+            };
+            let slot = row().flex_1().min_w_0().justify_center();
+            let Some(target) = target else {
+                return slot.child(label(format!("{title} 결과 없음"), 12., MUTED));
+            };
+            let hint = target_hint(m.pve.name(), Some(target));
+            let session = Arc::downgrade(&selected.session);
+            let source = guest.clone();
+            let target = target.clone();
+            let browse = p.list.browse(&input.text, previous);
+            // 누르고 있는 동안 갱신된 행이 이전 버튼의 클릭 상태를 이어받지 않게 한다.
+            let pair = format!(
+                "{} {} {hint} {}",
+                source.label(),
+                source.status,
+                target.status
+            );
+            slot.child(
+                button((gpui::ElementId::from(id), pair), title, true)
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("{title} {}", target.label()))
+                    .w_full()
+                    .min_w_0()
+                    .child(bold(guest_badge(&target), 12.).flex_shrink_0())
+                    .child(
+                        label(guest_name(&target).to_owned(), 12., MUTED)
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .tooltip(move |_, cx| cx.new(|_| ToolLabel(hint.clone().into())).into())
+                    .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                        if event.click_count() == 1
+                            && this
+                                .pve
+                                .selected
+                                .as_ref()
+                                .is_some_and(|s| session.ptr_eq(&Arc::downgrade(&s.session)))
+                            && this
+                                .pve
+                                .current(this.monitor.read(cx))
+                                .is_some_and(|i| i.guest == source)
+                        {
+                            this.choose_guest_from(&target, Some(&browse), w, cx);
+                        }
+                    })),
+            )
+        };
+        let order = Order::OPTIONS
+            .into_iter()
+            .find(|(o, _)| *o == p.list.order)
+            .map_or("", |(_, label)| label);
+        let summary = label(
+            format!(
+                "서버 목록  ·  {} / {}  ·  {order}",
+                results.number, results.total
+            ),
+            12.,
+            MUTED,
+        )
+        .flex_shrink_0();
+        let links = row()
+            .gap(px(12.))
+            .child(link(true, results.previous))
+            .child(link(false, results.next));
+        if narrow {
+            col().gap(px(6.)).child(summary).child(links)
+        } else {
+            row()
+                .gap(px(12.))
+                .child(summary)
+                .child(links.flex_1().min_w_0())
+        }
+    }
+
     pub(super) fn guest_overview(
         &self,
         m: &Monitor,
@@ -467,7 +564,8 @@ impl Dashboard {
                                     .flex_shrink_0()
                                     .ml_auto(),
                             ),
-                    ),
+                    )
+                    .child(self.guest_neighbors(m, g, narrow, cx)),
             )
             .child(resource_cards(item, narrow, previous))
             .child(self.pve_detail(m, item, cx))

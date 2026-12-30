@@ -104,6 +104,7 @@ impl VmChange {
 enum Origin {
     List(gpui::Point<gpui::Pixels>),
     Jump(FocusHandle),
+    Overview(FocusHandle, guest_list::Browse),
 }
 
 pub(super) struct Review {
@@ -117,7 +118,14 @@ pub(super) struct Review {
 
 impl Review {
     pub(super) fn is_overlay(&self) -> bool {
-        matches!(self.origin, Origin::Jump(_))
+        !matches!(self.origin, Origin::List(_))
+    }
+
+    fn browse(&self) -> Option<&guest_list::Browse> {
+        match &self.origin {
+            Origin::Overview(_, browse) => Some(browse),
+            _ => None,
+        }
     }
 
     fn observe(&mut self, current: Option<(&Guest, &Arc<()>)>, items: &[Item]) {
@@ -142,7 +150,9 @@ impl Review {
             .child(identity("전환 대상", &self.target));
         if self.invalid {
             body = body.child(label(
-                if self.is_overlay() {
+                if self.browse().is_some() {
+                    "서버 목록이나 연결 상태가 바뀌어 전환할 수 없습니다. 개요에서 다시 선택하세요."
+                } else if self.is_overlay() {
                     "게스트 또는 연결 상태가 바뀌어 전환할 수 없습니다. 빠른 찾기에서 다시 선택하세요."
                 } else {
                     "게스트 또는 연결 상태가 바뀌어 전환할 수 없습니다. 목록에서 다시 선택하세요."
@@ -256,6 +266,13 @@ impl Panel {
             .map(|(item, selected)| (&item.guest, &selected.session));
         if let Some(review) = &mut self.switch {
             review.observe(current, &m.pve.items);
+            if !review.invalid
+                && let Some(browse) = review.browse()
+            {
+                review.invalid = m.paused
+                    || m.pve.updated.is_none()
+                    || !browse.matches(&self.list, &m.pve.items, &review.source, &review.target);
+            }
         }
     }
 
@@ -265,7 +282,7 @@ impl Panel {
                 self.list_scroll.set_offset(offset);
                 None
             }
-            Origin::Jump(previous) => Some(previous),
+            Origin::Jump(previous) | Origin::Overview(previous, _) => Some(previous),
         }
     }
 }
@@ -340,9 +357,64 @@ impl Dashboard {
     }
 
     pub(super) fn choose_guest(&mut self, target: &Guest, w: &mut Window, cx: &mut Context<Self>) {
+        self.choose_guest_from(target, None, w, cx);
+    }
+
+    fn can_browse(&self, browse: &guest_list::Browse, cx: &Context<Self>) -> bool {
+        let p = &self.pve;
+        let input = p.search.read(cx);
+        self.page == Page::Overview
+            && p.jump.is_none()
+            && p.pause.is_none()
+            && p.pending.is_none()
+            && p.vm_change.is_none()
+            && p.compare.is_none()
+            && self.form.is_none()
+            && !p.editing_snapshot()
+            && !input.composing()
+            && input.text == browse.query
+    }
+
+    fn guest_switch_warnings(&self, from_overview: bool, cx: &Context<Self>) -> Vec<SharedString> {
+        let mut warnings = self.switch_warnings(cx);
+        if from_overview
+            && self
+                .pve
+                .selected
+                .as_ref()
+                .is_some_and(|s| s.guest.kind == "qemu" && s.vm.is_none())
+        {
+            let input = self.pve.vm_input.read(cx);
+            if input.composing() || !input.text.is_empty() {
+                warnings.push("입력 중인 VM SSH 주소가 지워집니다.".into());
+            }
+        }
+        warnings
+    }
+
+    pub(super) fn choose_guest_from(
+        &mut self,
+        target: &Guest,
+        browse: Option<&guest_list::Browse>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let m = self.monitor.read(cx);
-        if (self.page != Page::Hosts && self.pve.jump.is_none())
-            || self.pve.switch.is_some()
+        if let Some(browse) = browse {
+            if !self.can_browse(browse, cx)
+                || m.paused
+                || m.pve.error.is_some()
+                || m.pve.updated.is_none()
+                || self.pve.current(m).is_none_or(|item| {
+                    !browse.matches(&self.pve.list, &m.pve.items, &item.guest, target)
+                })
+            {
+                return;
+            }
+        } else if self.page != Page::Hosts && self.pve.jump.is_none() {
+            return;
+        }
+        if self.pve.switch.is_some()
             || self.pve.compare.is_some()
             || !m.pve.items.iter().any(|i| &i.guest == target)
         {
@@ -352,9 +424,14 @@ impl Dashboard {
             && current.guest != *target
             && let Some(selected) = &self.pve.selected
         {
-            let warnings = self.switch_warnings(cx);
+            let warnings = self.guest_switch_warnings(browse.is_some(), cx);
             if !warnings.is_empty() {
-                let origin = if let Some(jump) = self.pve.jump.take() {
+                let origin = if let Some(browse) = browse {
+                    Origin::Overview(
+                        w.focused(cx).unwrap_or_else(|| self.focus.clone()),
+                        browse.clone(),
+                    )
+                } else if let Some(jump) = self.pve.jump.take() {
                     Origin::Jump(jump.previous.unwrap_or_else(|| self.focus.clone()))
                 } else {
                     let offset = self.pve.list_scroll.offset();
@@ -386,7 +463,12 @@ impl Dashboard {
 
     fn confirm_guest_switch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.pve.check_switch(self.monitor.read(cx));
-        let warnings = self.switch_warnings(cx);
+        let browse = self.pve.switch.as_ref().and_then(Review::browse);
+        if browse.is_some_and(|b| !self.can_browse(b, cx)) {
+            self.cancel_guest_switch(w, cx);
+            return;
+        }
+        let warnings = self.guest_switch_warnings(browse.is_some(), cx);
         if let Some(review) = &mut self.pve.switch
             && (review.is_overlay() || self.page == Page::Hosts)
             && !review.invalid
