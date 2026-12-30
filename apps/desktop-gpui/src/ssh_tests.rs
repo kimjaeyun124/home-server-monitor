@@ -32,6 +32,114 @@ fn scrollback_is_bounded_and_independent_across_panes() {
 }
 
 #[test]
+fn log_pause_preserves_partial_ansi_and_utf8_at_both_boundaries() {
+    let bytes = "\x1b[32m한글\x1b[0mOK".as_bytes();
+    // ANSI 명령 중간에 정지해 한글 중간에 재개하는 경우와 그 반대 순서를 확인한다.
+    for (start, end) in [(3, 6), (7, 14)] {
+        let mut log = new_engine(true);
+        let mut pause = LogPause::default();
+        log.process_output(&bytes[..start]);
+        pause.start();
+        for byte in &bytes[start..end] {
+            assert!(pause.hold(&[*byte]));
+        }
+        assert!(pause.resume(&mut log, None));
+        log.process_output(&bytes[end..]);
+
+        assert!(log.export_text(2048).contains("한글OK"));
+        let frame = log.render_snapshot(Default::default());
+        assert_eq!(frame.cursor.column, 6);
+        let runs = &frame.rows[0].runs;
+        let plain = kerminal_terminal::TerminalColor::DefaultForeground;
+        assert_ne!(runs[0].style.foreground, plain);
+        assert!(
+            runs.iter()
+                .any(|run| run.text.contains("OK") && run.style.foreground == plain)
+        );
+    }
+}
+
+#[test]
+fn log_panes_resume_their_own_bytes_once_in_arrival_order() {
+    let mut api = new_engine(true);
+    let mut worker = new_engine(true);
+    let mut first = LogPause::default();
+    let mut second = LogPause::default();
+    api.process_output(b"api:");
+    api.select_all();
+    first.start();
+    assert!(first.hold(b"request"));
+    assert!(!second.hold(b"worker:"));
+    worker.process_output(b"worker:");
+    second.start();
+    assert!(second.hold(b"done"));
+    assert!(first.hold(b"-42"));
+    assert_eq!(api.selected_text().unwrap().trim(), "api:");
+    assert!(!worker.export_text(2048).contains("done"));
+
+    assert!(first.resume(&mut api, None));
+    assert!(!first.resume(&mut api, Some("수신 종료")));
+    assert_eq!(first.auto_resume_reason, None);
+    assert_eq!(api.export_text(2048).trim(), "api:request-42");
+    assert_eq!(worker.export_text(2048).trim(), "worker:");
+    assert!(second.resume(&mut worker, Some("수신 종료")));
+    assert_eq!(second.auto_resume_reason, Some("수신 종료"));
+    assert_eq!(worker.export_text(2048).trim(), "worker:done");
+}
+
+#[test]
+fn log_pause_leaves_the_entire_limit_crossing_chunk_for_live_output() {
+    const LIMIT: usize = 256 * 1024;
+    // NUL은 셀을 차지하지 않아 보관 한도만큼 채워도 양 끝 표식을 함께 읽을 수 있다.
+    let mut oversized = vec![0; LIMIT + 1];
+    oversized[0] = b'C';
+    oversized[LIMIT] = b'D';
+    for (held, incoming, expected) in [
+        (LIMIT - 1, b"C".as_slice(), "ABC"),
+        (2, oversized.as_slice(), "ABCD"),
+    ] {
+        let mut log = new_engine(true);
+        let mut pause = LogPause::default();
+        let mut before = vec![0; held];
+        before[0] = b'A';
+        before[held - 1] = b'B';
+        pause.start();
+        assert!(pause.hold(&before));
+        assert!(!pause.hold(incoming));
+        assert_eq!(pause.pending.as_ref().unwrap().len(), held);
+        assert!(pause.resume(&mut log, Some("보관 한도")));
+        assert_eq!(pause.auto_resume_reason, Some("보관 한도"));
+        assert_eq!(log.export_text(2048).trim(), "AB");
+        log.process_output(incoming);
+        assert_eq!(log.export_text(2048).trim(), expected);
+        pause.start();
+        assert_eq!(pause.auto_resume_reason, None);
+        assert!(pause.pending.as_ref().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn log_resume_returns_to_latest_even_without_new_bytes_and_ignores_repeats() {
+    let mut log = new_engine(true);
+    let mut pause = LogPause::default();
+    log.process_output(&b"line\r\n".repeat(700));
+    for data in [b"new\r\n".as_slice(), b""] {
+        pause.start();
+        LogMove::Oldest.apply(&mut log);
+        assert!(pause.hold(data));
+        assert_eq!(
+            log.render_snapshot(Default::default()).scrollback_offset,
+            600
+        );
+        assert!(pause.resume(&mut log, None));
+        assert_eq!(log.render_snapshot(Default::default()).scrollback_offset, 0);
+        log.scroll(3);
+        assert!(!pause.resume(&mut log, None));
+        assert_eq!(log.render_snapshot(Default::default()).scrollback_offset, 3);
+    }
+}
+
+#[test]
 fn kerminal_encodes_special_keys_and_paste() {
     let mut term = new_engine(false);
     term.process_output(b"\x1b[?2004h");
