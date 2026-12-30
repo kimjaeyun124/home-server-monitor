@@ -234,7 +234,7 @@ fn resource_cards(item: &Item, narrow: bool) -> Div {
 }
 
 fn amount(bytes: Option<u64>) -> String {
-    bytes.map(memory).unwrap_or_else(|| "—".into())
+    bytes.map(quantity).unwrap_or_else(|| "미확인".into())
 }
 
 fn vm_address_preview(text: &str, composing: bool) -> Result<Option<String>, &'static str> {
@@ -278,7 +278,7 @@ fn vm_address_line(value: String, size: f32, color: u32) -> Stateful<Div> {
 impl Dashboard {
     pub(super) fn guest_storage(&self, item: &Item) -> Div {
         let g = &item.guest;
-        let used = disk_usage(item);
+        let limit = item.maxdisk.filter(|n| *n > 0);
         let mut disk = card()
             .p(px(16.))
             .gap(px(14.))
@@ -291,28 +291,31 @@ impl Dashboard {
             .child(
                 row()
                     .child(label("할당된 디스크", 13., MUTED))
-                    .child(bold(amount(item.maxdisk), 14.).ml_auto()),
+                    .child(bold(amount(limit), 14.).ml_auto()),
             );
-        if let Some((used, max)) = used.zip(item.maxdisk).filter(|(_, v)| *v > 0) {
-            let ratio = used as f32 / max as f32;
+        if let Some(used) = disk_usage(item) {
+            let ratio = limit.map(|max| used as f64 / max as f64);
+            let detail = match ratio {
+                Some(n) => format!("{}   ·   {} 사용", percentage(n), quantity(used)),
+                None => format!("{} 사용", quantity(used)),
+            };
             disk = disk.child(
                 row()
                     .gap(px(14.))
                     .child(bold("/", 14.))
-                    .child(
-                        div().flex_1().h(px(6.)).rounded_full().bg(rgb(LINE)).child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .w(relative(ratio.min(1.)))
-                                .bg(rgb(if ratio >= 0.85 { ORANGE } else { CPU })),
-                        ),
-                    )
-                    .child(label(
-                        format!("{:.1}%   ·   {} 사용", ratio * 100., memory(used)),
-                        13.,
-                        INK,
-                    )),
+                    .when_some(ratio, |r, n| {
+                        let high = guest_list::displayed_percent(n) >= 85.;
+                        r.child(
+                            div().flex_1().h(px(6.)).rounded_full().bg(rgb(LINE)).child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .w(relative(n.min(1.) as f32))
+                                    .bg(rgb(if high { ORANGE } else { CPU })),
+                            ),
+                        )
+                    })
+                    .child(label(detail, 13., INK).ml_auto()),
             );
         }
         disk
