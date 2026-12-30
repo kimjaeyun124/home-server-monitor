@@ -8,6 +8,11 @@ const FILE: &str = "M6 3h8l5 5v13H6z M14 3v6h5 M9 13h7 M9 17h5";
 const UPLOAD: &str = "M12 16V3 M6 9l6-6 6 6 M3 15v5h18v-5";
 const PAGE: usize = 30;
 
+fn file_page_range(page: usize, count: usize) -> std::ops::Range<usize> {
+    let start = page.min(count.saturating_sub(1) / PAGE) * PAGE;
+    start..count.min(start.saturating_add(PAGE))
+}
+
 fn control(id: impl Into<gpui::ElementId>, label: &'static str, active: bool) -> Stateful<Div> {
     button(id, label, active)
         .flex_shrink_0()
@@ -300,11 +305,13 @@ impl Dashboard {
             chart
         });
         let count = items.len();
-        let mut summary =
+        let summary_row = || {
             row()
                 .flex_wrap()
                 .gap(px(6.))
-                .child(label(format!("{count}개 항목"), 12., MUTED));
+                .child(label(format!("{count}개 항목"), 12., MUTED))
+        };
+        let mut summary = summary_row();
         if browsing && items.iter().any(|i| i.kind == Kind::File) {
             let size = usage::file_total(&items);
             summary = summary.child(label(format!("  ·  파일 합계 {size}"), 12., INK));
@@ -316,7 +323,7 @@ impl Dashboard {
                 MUTED,
             ));
         }
-        let (summary, start) = self.file_pages(summary, count, cx);
+        let (summary, start) = self.file_pages(summary, count, false, cx);
         col()
             .gap(px(4.))
             .when(browsing, |v| {
@@ -376,7 +383,7 @@ impl Dashboard {
                     div()
                         .id("file-footer")
                         .pt(px(4.))
-                        .child(self.file_pages(row().gap(px(6.)), count, cx).0),
+                        .child(self.file_pages(summary_row(), count, false, cx).0),
                 )
             })
     }
@@ -481,36 +488,51 @@ impl Dashboard {
             })
     }
 
-    fn file_pages(&self, mut summary: Div, count: usize, cx: &Context<Self>) -> (Div, usize) {
-        let page = self.files.page.min(count.saturating_sub(1) / PAGE);
-        if count > PAGE {
-            summary = summary
-                .child(div().flex_1())
-                .when(page > 0, |r| {
-                    r.child(control("files-prev", "이전", false).on_click(cx.listener(
-                        move |this, _, w, cx| {
-                            this.files.path_anchor.scroll_to(w, cx);
-                            this.files.page = page - 1;
-                            cx.notify();
-                        },
-                    )))
-                })
-                .child(label(
-                    format!("{} / {}", page + 1, count.div_ceil(PAGE)),
-                    12.,
-                    MUTED,
-                ))
-                .when((page + 1) * PAGE < count, |r| {
-                    r.child(control("files-next", "다음", false).on_click(cx.listener(
-                        move |this, _, w, cx| {
-                            this.files.path_anchor.scroll_to(w, cx);
-                            this.files.page = page + 1;
-                            cx.notify();
-                        },
-                    )))
-                });
+    fn file_pages(
+        &self,
+        summary: Div,
+        count: usize,
+        has_conflicts: bool,
+        cx: &Context<Self>,
+    ) -> (Div, usize) {
+        if count <= PAGE {
+            return (summary, 0);
         }
-        (summary, page * PAGE)
+        let range = file_page_range(self.files.page, count);
+        let page = range.start / PAGE;
+        let pages = count.div_ceil(PAGE);
+        let position = if range.len() == 1 {
+            format!("{}번째", range.end)
+        } else {
+            format!("{}–{}번째", range.start + 1, range.end)
+        };
+        let go = |id, title, to| {
+            control(id, title, false).on_click(cx.listener(move |this, _, w, cx| {
+                this.files.path_anchor.scroll_to(w, cx);
+                this.files.page = to;
+                cx.notify();
+            }))
+        };
+        let pager = row()
+            .ml_auto()
+            .flex_wrap()
+            .gap(px(6.))
+            .child(label(position, 12., MUTED))
+            .when(has_conflicts && page > 0, |r| {
+                r.child(go("first-upload-conflict", "첫 중복 보기", 0))
+            })
+            .when(!has_conflicts && page > 1, |r| {
+                r.child(go("files-first", "처음", 0))
+            })
+            .when(page > 0, |r| r.child(go("files-prev", "이전", page - 1)))
+            .child(label(format!("{} / {pages}쪽", page + 1), 12., MUTED))
+            .when(page + 1 < pages, |r| {
+                r.child(go("files-next", "다음", page + 1))
+            })
+            .when(page + 2 < pages, |r| {
+                r.child(go("files-last", "끝", pages - 1))
+            });
+        (summary.child(pager), range.start)
     }
 
     fn file_row(&self, i: usize, item: &Entry, active: bool, cx: &Context<Self>) -> Div {
@@ -612,20 +634,7 @@ impl Dashboard {
         } else {
             HashSet::new()
         };
-        let nav = row()
-            .gap(px(6.))
-            .when(!conflicts.is_empty() && f.page > 0, |r| {
-                r.child(
-                    control("first-upload-conflict", "첫 중복 보기", false).on_click(cx.listener(
-                        |this, _, w, cx| {
-                            this.files.page = 0;
-                            this.files.path_anchor.scroll_to(w, cx);
-                            cx.notify();
-                        },
-                    )),
-                )
-            });
-        let (pages, start) = self.file_pages(nav, files.len(), cx);
+        let (pages, start) = self.file_pages(row(), files.len(), !conflicts.is_empty(), cx);
         let (order, issues) =
             upload_order(files.iter().map(|f| f.name.as_str()), &conflicts, start);
         let total = files
@@ -759,6 +768,33 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_pages_clamp_after_filtering_or_removing_the_last_file() {
+        for (count, page, expected) in [
+            (0, 0, 0..0),
+            (1, 0, 0..1),
+            (30, 0, 0..30),
+            (31, 1, 30..31),
+            (60, 2, 30..60),
+            (61, usize::MAX, 60..61),
+            (121, 2, 60..90),
+            (121, 4, 120..121),
+            (120, 4, 90..120),
+            (3, 4, 0..3),
+            (0, 4, 0..0),
+        ] {
+            assert_eq!(file_page_range(page, count), expected, "{page} / {count}");
+        }
+    }
+
+    #[test]
+    fn consecutive_file_pages_cover_large_folders_without_gaps_or_repeats() {
+        for count in [31usize, 60, 121, 20_000] {
+            let displayed = (0..count.div_ceil(PAGE)).flat_map(|page| file_page_range(page, count));
+            assert!(displayed.eq(0..count));
+        }
+    }
 
     #[test]
     fn queue_review_keeps_original_indices_of_distant_conflicts() {
