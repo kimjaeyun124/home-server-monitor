@@ -7,8 +7,10 @@ const ROWS: usize = 5;
 enum Kind {
     #[default]
     All,
+    Preparing,
     Running,
     Failed,
+    Finished,
     Other,
 }
 
@@ -19,6 +21,22 @@ impl Kind {
             Self::Running
         } else if status.eq_ignore_ascii_case("failed") || status.eq_ignore_ascii_case("rejected") {
             Self::Failed
+        } else if status.eq_ignore_ascii_case("complete") || status.eq_ignore_ascii_case("shutdown")
+        {
+            Self::Finished
+        } else if [
+            "new",
+            "pending",
+            "assigned",
+            "accepted",
+            "ready",
+            "preparing",
+            "starting",
+        ]
+        .iter()
+        .any(|word| status.eq_ignore_ascii_case(word))
+        {
+            Self::Preparing
         } else {
             Self::Other
         }
@@ -30,6 +48,7 @@ impl Kind {
 
     fn color(self) -> u32 {
         match self {
+            Self::Preparing => CPU,
             Self::Running => GREEN,
             Self::Failed => ORANGE,
             _ => MUTED,
@@ -77,13 +96,16 @@ impl History {
         let mut bar = row().gap(px(5.)).flex_wrap();
         for (kind, title) in [
             (Kind::All, "전체"),
+            (Kind::Preparing, "준비 중"),
             (Kind::Running, "실행 중"),
             (Kind::Failed, "실패·거부"),
-            (Kind::Other, "그 외"),
+            (Kind::Finished, "완료·종료"),
+            (Kind::Other, "기타·미확인"),
         ] {
             let count = tasks.iter().filter(|task| kind.matches(task)).count();
             bar = bar.child(
                 button(("swarm-state", kind as usize), title, self.kind == kind)
+                    .flex_shrink_0()
                     .px(px(8.))
                     .child(label(
                         count.to_string(),
@@ -121,6 +143,7 @@ impl History {
             bar = bar.child(
                 row()
                     .ml_auto()
+                    .flex_shrink_0()
                     .gap(px(4.))
                     .child(turn("tasks-prev", "이전", page.checked_sub(1)))
                     .child(label(format!("{} / {pages}", page + 1), 12., MUTED))
@@ -276,19 +299,76 @@ mod tests {
         for status in ["Failed 5 hours ago", " REJECTED ", "rejected"] {
             assert!(Kind::Failed.matches(&task(status)));
         }
-        for status in [
-            "",
-            "Shutdown 8 days ago",
-            "Complete",
-            "Orphaned",
-            "FailedOver",
-            "Unknown Failed",
-            "Pending",
-            "Starting",
-        ] {
+        for status in ["Shutdown 8 days ago", "Complete"] {
+            assert!(Kind::Finished.matches(&task(status)));
+        }
+        for status in ["Pending", "Starting"] {
+            assert!(Kind::Preparing.matches(&task(status)));
+        }
+        for status in ["", "Orphaned", "FailedOver", "Unknown Failed"] {
             assert!(Kind::Other.matches(&task(status)));
         }
         assert!(Kind::Running.matches(&task("Running 1 day ago")));
+    }
+
+    #[test]
+    fn keeps_unrecognized_states_and_partial_matches_in_other() {
+        for status in [
+            "Remove",
+            "ReadySoon",
+            "Completed",
+            "Unknown Starting",
+            " \t ",
+        ] {
+            assert!(Kind::Other.matches(&task(status)), "{status:?}");
+        }
+    }
+
+    #[test]
+    fn counts_and_pages_preparing_tasks_before_switching_to_finished() {
+        let states = [
+            "  nEw 2 seconds ago",
+            "Running",
+            "Pending",
+            "COMPLETE 1 hour ago",
+            "Assigned",
+            "Orphaned",
+            "Accepted",
+            "Rejected",
+            "Ready",
+            "Shutdown\t2 hours ago",
+            "Preparing",
+            "Starting",
+        ];
+        let tasks = states.map(task);
+        let count = |kind: Kind| tasks.iter().filter(|item| kind.matches(item)).count();
+        assert_eq!(count(Kind::All), states.len());
+        assert_eq!(count(Kind::Preparing), 7);
+        assert_eq!(count(Kind::Running), 1);
+        assert_eq!(count(Kind::Failed), 1);
+        assert_eq!(count(Kind::Finished), 2);
+        assert_eq!(count(Kind::Other), 1);
+
+        let rows = |history: &History| {
+            history
+                .rows(&tasks)
+                .map(|(index, item)| {
+                    assert_eq!(item.status, states[index]);
+                    index
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut history = History::default();
+        history.select(Kind::Preparing, 0);
+        assert_eq!(rows(&history), [0, 2, 4, 6, 8]);
+        history.expanded = Some(8);
+        history.select(Kind::Preparing, 1);
+        assert!(history.expanded.is_none());
+        assert_eq!(rows(&history), [10, 11]);
+        history.expanded = Some(11);
+        history.select(Kind::Finished, 0);
+        assert!(history.expanded.is_none());
+        assert_eq!(rows(&history), [3, 9]);
     }
 
     #[test]
