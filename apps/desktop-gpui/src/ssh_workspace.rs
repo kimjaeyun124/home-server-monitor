@@ -352,7 +352,7 @@ impl Dashboard {
             space
         });
         cx.subscribe_in(&space, w, |this, space, _: &Exit, w, cx| {
-            if this.ssh.as_ref() != Some(&space) {
+            if this.ssh.as_ref() != Some(space) {
                 return;
             }
             let workspace = space.read(cx);
