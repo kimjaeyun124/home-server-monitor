@@ -1714,7 +1714,55 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Container, LogAction, Target, exit_summary, exit_targets};
+    use super::{
+        Container, GuestRoute, LogAction, Page, Target, exit_summary, exit_targets,
+        guest_return_page, same_guest_session,
+    };
+    use crate::ssh::guest::Vm;
+    use std::sync::{Arc, Weak};
+
+    #[test]
+    fn reselecting_guest_terminal_keeps_the_latest_entry_menu() {
+        let mut previous = Page::Overview;
+        for menu in [
+            Page::Docker,
+            Page::Deployments,
+            Page::Storage,
+            Page::Overview,
+        ] {
+            previous = guest_return_page(menu, previous);
+            assert!(previous == menu);
+            assert!(guest_return_page(Page::Terminal, previous) == menu);
+        }
+        assert!(guest_return_page(Page::Hosts, Page::Docker) == Page::Overview);
+    }
+
+    #[test]
+    fn guest_exit_rejects_a_reconnected_session_or_reused_guest_number() {
+        let active = Arc::new(());
+        let replacement = Arc::new(());
+        for (kind, vm) in [
+            ("qemu", Some(Vm::parse("user@192.0.2.1").unwrap())),
+            ("lxc", None),
+        ] {
+            let opened = GuestRoute {
+                client: Weak::new(),
+                guest: serde_json::from_value(serde_json::json!({
+                    "type": kind, "node": "lab", "vmid": 701, "name": "worker", "status": "running"
+                }))
+                .unwrap(),
+                session: Arc::downgrade(&active),
+                vm,
+            };
+            let mut current = opened.clone();
+            assert!(same_guest_session(&opened, &current));
+            current.session = Arc::downgrade(&replacement);
+            assert!(!same_guest_session(&opened, &current));
+            current.session = Arc::downgrade(&active);
+            current.guest.name = "other".into();
+            assert!(!same_guest_session(&opened, &current));
+        }
+    }
 
     fn named_container(id: char) -> Container {
         Container::from_snapshot(
