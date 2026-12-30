@@ -40,6 +40,7 @@ pub(super) struct State {
     target: Option<std::sync::Weak<()>>,
     images: bool,
     list: Option<Vec<Project>>,
+    docker_sudo: bool,
     selected: Option<String>,
     edit: Option<Editor>,
     pending: Option<Request>,
@@ -75,6 +76,7 @@ impl State {
             target: None,
             images: false,
             list: None,
+            docker_sudo: false,
             selected: None,
             edit: None,
             pending: None,
@@ -87,6 +89,12 @@ impl State {
             log: None,
             scroll: gpui::ScrollHandle::new(),
         }
+    }
+
+    fn loaded_for(&self, session: &std::sync::Weak<()>) -> bool {
+        self.list.is_some()
+            && session.strong_count() > 0
+            && self.target.as_ref().is_some_and(|s| s.ptr_eq(session))
     }
 
     pub(super) fn work_status(&self) -> Option<WorkStatus> {
@@ -162,6 +170,7 @@ impl State {
         self.log = (!result.log.is_empty() || (history.is_some() && self.error.is_empty()))
             .then(|| Viewer::new(&result.log, history, cx));
         if let Some(list) = result.projects {
+            self.docker_sudo = result.docker_sudo;
             self.unconfirmed = false;
             self.versions = Default::default();
             self.selected = self
@@ -228,6 +237,14 @@ impl Dashboard {
         "G10".into()
     }
 
+    fn project_uses_sudo(&self, cx: &gpui::App) -> bool {
+        self.projects.docker_sudo
+            && self
+                .pve
+                .route(self.monitor.read(cx))
+                .is_some_and(|route| route.vm.is_some() && self.projects.loaded_for(&route.session))
+    }
+
     fn project_request(&mut self, req: Request, cx: &mut Context<Self>) {
         if self.projects.busy || self.page != Page::Deployments {
             return;
@@ -248,21 +265,21 @@ impl Dashboard {
                 return;
             };
             let session = route.session.clone();
-            if !matches!(req, Request::List)
-                && !self
-                    .projects
-                    .target
-                    .as_ref()
-                    .is_some_and(|s| s.ptr_eq(&session) && self.projects.list.is_some())
-            {
+            let loaded = self.projects.loaded_for(&session);
+            if !matches!(req, Request::List) && !loaded {
                 self.projects = State::new(cx);
                 self.projects.error = "대상이 바뀌었습니다. 프로젝트를 다시 불러오세요.".into();
                 cx.notify();
                 return;
             }
+            // 새 세션의 목록 요청이 실패해도 이전 VM의 목록과 권한을 재사용하지 않는다.
+            if !loaded && self.projects.list.is_some() {
+                self.projects = State::new(cx);
+            }
+            let docker_sudo = loaded && route.vm.is_some() && self.projects.docker_sudo;
             let task = cx
                 .background_executor()
-                .spawn(async move { crate::ssh::deploy::send(route, req) });
+                .spawn(async move { crate::ssh::deploy::send(route, req, docker_sudo) });
             (session, task)
         } else {
             let Some(live) = model.live.as_ref() else {
@@ -436,17 +453,22 @@ impl Dashboard {
         }
         // 직접 배포의 사전 검사가 실패해도 기존 서비스는 별도로 조회할 수 있다.
         if s.is_none() && p.list.is_none() && !p.error.is_empty() && !p.unconfirmed {
+            let permission = if self
+                .pve
+                .route(self.monitor.read(cx))
+                .is_some_and(|r| r.vm.is_some())
+            {
+                "VM의 SSH 계정이 직접 또는 비밀번호 없는 sudo로 Docker와 Compose를 실행할 수 있는지 확인하세요."
+            } else {
+                "직접 배포하려면 SSH 계정으로 Docker와 Compose를 실행할 수 있어야 합니다."
+            };
             return area.child(
                 card()
                     .gap(px(12.))
                     .p(px(17.))
                     .child(bold("직접 배포를 준비할 수 없습니다", 15.))
                     .child(label(p.error.clone(), 13., ORANGE))
-                    .child(label(
-                        "직접 배포하려면 SSH 계정으로 Docker와 Compose를 실행할 수 있어야 합니다.",
-                        13.,
-                        INK,
-                    ))
+                    .child(label(permission, 13., INK))
                     .child(label(
                         "기존 Dokploy 서비스와 컨테이너는 실행 현황에서 별도로 조회할 수 있습니다.",
                         13.,
@@ -533,7 +555,10 @@ impl Dashboard {
                     },
                     13.,
                     INK,
-                ));
+                ))
+                .when(self.project_uses_sudo(cx), |bar| {
+                    bar.child(label("Docker · sudo", 12., ORANGE))
+                });
         }
         if !p.images || s.is_none() {
             if p.selected.is_none() && p.list.is_some() {
@@ -915,6 +940,24 @@ impl Dashboard {
         };
         if !notice.is_empty() {
             view = view.child(label(notice, 13., ORANGE));
+        }
+        if can_confirm && self.project_uses_sudo(cx) {
+            let automatic = match req {
+                Request::Publish { spec, .. } => spec.auto,
+                Request::Update { .. } => project
+                    .and_then(|p| p.config.as_ref())
+                    .is_some_and(|s| s.auto),
+                _ => false,
+            };
+            view = view.child(label(
+                if automatic {
+                    "승인하면 이 프로젝트의 Docker·Compose 작업에 기존 sudo 권한을 사용합니다. 자동 배포 타이머로 실행할 때도 같습니다."
+                } else {
+                    "승인하면 이 프로젝트의 Docker·Compose 작업에 기존 sudo 권한을 사용합니다."
+                },
+                13.,
+                ORANGE,
+            ));
         }
         if can_confirm
             && matches!(

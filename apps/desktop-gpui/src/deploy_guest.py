@@ -3,6 +3,69 @@ OWNER = "io.hsp.owner"
 RELEASE = "io.hsp.release"
 CONTROLS = {"start": "시작", "stop": "중지", "redeploy": "재배포"}
 CONFLICT = "같은 이름으로 관리 대상이 아닌 Docker 리소스가 있습니다. 변경하지 않았습니다."
+VM_SUDO = globals().get("VM_SUDO")  # None은 LXC, bool은 앱에서 확인한 VM의 실행 방식
+SUDO_DOCKER = ["/usr/bin/sudo", "-n", "/usr/bin/docker", "--context", "default"]
+
+
+def vm_docker_access(listing):
+    # 조회할 때만 권한을 선택한다. 배포·복구·타이머는 검토한 방식으로만 실행한다.
+    use_sudo = not listing and VM_SUDO
+    while True:
+        cmd = SUDO_DOCKER if use_sudo else ["docker", "--context", "default"]
+        try:
+            probe = subprocess.run(cmd + ["ps", "-q", "-n", "1"], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                   env={**os.environ, "LC_ALL": "C"}, timeout=10)
+        except FileNotFoundError:
+            raise Failure("VM의 sudo 설치와 Docker 경로를 확인하세요." if use_sudo else
+                          "VM에 docker 명령이 없습니다. Docker 설치와 실행 경로를 확인하세요.") from None
+        except subprocess.TimeoutExpired:
+            raise Failure("VM Docker 연결 시간이 초과됐습니다. 엔진 상태를 확인하세요.") from None
+        if probe.returncode == 0:
+            return use_sudo
+        error = probe.stderr.decode(errors="replace").lower()
+        denied = ("dial unix /var/run/docker.sock: connect: permission denied" in error or
+                  re.search(r"permission denied while trying to connect [^\n]*unix:///var/run/docker\.sock(:|\s|$)", error))
+        if not use_sudo and denied:
+            require(listing, "Docker 권한이 변경됐습니다. 프로젝트 목록을 새로고침하고 다시 확인하세요.")
+            use_sudo = True
+            continue
+        if use_sudo and (denied or "sudo:" in error):
+            raise Failure("VM의 Docker 소켓 접근이 거부됐습니다. 비밀번호 없는 sudo 권한을 확인하세요.")
+        raise Failure("VM의 로컬 Docker 엔진에 연결할 수 없습니다. 엔진 상태를 확인하세요.")
+
+
+def vm_deploy_check(listing=False):
+    global VM_SUDO
+    VM_SUDO = vm_docker_access(listing)
+    # 설정을 기록하거나 이미지를 가져오기 전에 실제 Compose 플러그인과 엔진 접근을 확인한다.
+    run(["docker", "compose", "ls", "-q"], "VM의 Docker Compose 설치 및 실행 권한 확인", timeout=15)
+
+
+def guest_docker_command(args, model):
+    # 원본 YAML 해석과 레지스트리 조회는 SSH 사용자로 유지한다.
+    if args[1:3] == ["buildx", "imagetools"] or args[-4:] == ["config", "--format", "json", "--no-env-resolution"]:
+        return args, None
+    if args[1:3] == ["compose", "-p"]:
+        require(len(args) >= 11 and args[4] == "--project-directory" and args[6] == "--env-file"
+                and args[8] == "-f" and args[10] in ("build", "up", "down", "start", "stop"),
+                "지원하지 않는 Compose 작업입니다.")
+        # sudo가 원본이나 사용자 지정 환경 파일을 다시 열지 않도록 앱의 고정 모델만 전달한다.
+        frozen = Path(args[9])
+        require(frozen.name == "frozen.json" and frozen.parent.parent.parent == PROJECTS
+                and args[3] == "hsp-" + frozen.parent.parent.name
+                and args[5] == str(frozen.parent / "src") and re.fullmatch(REV, frozen.parent.name),
+                "배포 프로젝트와 Compose 경로를 다시 확인하세요.")
+        command = SUDO_DOCKER + args[1:6] + ["--env-file", "/dev/null", "-f", "-"] + args[10:]
+        return command, model if model is not None else frozen.read_bytes()
+    require(args[1] in ("ps", "pull", "tag", "inspect")
+            or args[1:3] in (["image", "inspect"], ["compose", "version"], ["compose", "ls"])
+            or (args[1] in ("network", "volume") and args[2] in ("ls", "inspect"))
+            or (args[1] == "run" and args[2:4] == ["--name", ROUTER])
+            or (args[1] == "rm" and args[2:] == ["-f", ROUTER])
+            or (args[1] in ("start", "exec") and args[2] == ROUTER),
+            "지원하지 않는 Docker 배포 작업입니다.")
+    return SUDO_DOCKER + args[1:], None
 
 
 def guest_start():
@@ -29,7 +92,12 @@ def guest_start():
     if req["op"] in ("publish", "update", "pause", "rollback") or req["op"] in CONTROLS:
         print("CONFIRM", flush=True)
         require(sys.stdin.buffer.readline(4) == b"OK\n", "대상 게스트가 변경되었습니다.")
-    print(json.dumps(handle(req), ensure_ascii=False))
+    if VM_SUDO is not None and req["op"] in ("list", "publish", "update", "rollback", *CONTROLS):
+        vm_deploy_check(listing=req["op"] == "list")
+    result = handle(req)
+    if "projects" in result:
+        result["docker_sudo"] = bool(VM_SUDO)
+    print(json.dumps(result, ensure_ascii=False))
 
 
 def guest_containers():

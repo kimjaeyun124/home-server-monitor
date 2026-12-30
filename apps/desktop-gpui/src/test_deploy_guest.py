@@ -1,8 +1,11 @@
 """실제 SSH·Docker·systemd에 접근하지 않고 게스트 배포 흐름을 검사한다."""
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -34,6 +37,7 @@ class GuestDeploy(unittest.TestCase):
             exec(source(), self.g)
         finally:
             os.umask(mask)
+        self.real_run = self.g["run"]
         self.g["run"] = self.run_cmd
         self.call = self.g["handle"]
         self.failure = self.g["Failure"]
@@ -114,6 +118,115 @@ class GuestDeploy(unittest.TestCase):
         self.assertEqual(self.call(dict(op="list")), {"projects": []})
         self.assertEqual(self.call(dict(op="branches", source=spec("git")["source"])), {"branches": ["main"]})
         self.assertFalse(self.g["ROOT"].exists())
+
+    def test_vm_only_retries_default_socket_denial_during_discovery(self):
+        access = self.g["vm_docker_access"]
+        denied = b"permission denied while trying to connect to the docker API at unix:///var/run/docker.sock"
+        ok = subprocess.CompletedProcess([], 0)
+        for reason in (denied, b"dial unix /var/run/docker.sock: connect: permission denied"):
+            failure = subprocess.CompletedProcess([], 1, stderr=reason)
+            with patch("subprocess.run", side_effect=[failure, ok]) as run:
+                self.assertTrue(access(True))
+                self.assertEqual(run.call_args_list[0].args[0], ["docker", "--context", "default", "ps", "-q", "-n", "1"])
+                self.assertEqual(run.call_args.args[0], self.g["SUDO_DOCKER"] + ["ps", "-q", "-n", "1"])
+            with patch.dict(self.g, VM_SUDO=False), patch("subprocess.run", return_value=failure) as run:
+                with self.assertRaisesRegex(self.failure, "새로고침"):
+                    access(False)
+                run.assert_called_once()
+            refusal = subprocess.CompletedProcess([], 1, stderr=b"sudo: a password is required")
+            with patch("subprocess.run", side_effect=[failure, refusal]):
+                with self.assertRaisesRegex(self.failure, "비밀번호 없는 sudo"):
+                    access(True)
+        for error in (b"connection refused", b"permission denied", denied + b".other"):
+            with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1, stderr=error)) as run:
+                with self.assertRaisesRegex(self.failure, "엔진"):
+                    access(True)
+                run.assert_called_once()
+        with patch.dict(self.g, VM_SUDO=True), patch("subprocess.run", return_value=ok) as run:
+            self.assertFalse(access(True))
+            run.assert_called_once()
+
+    def vm_request(self, request, sudo=False, confirm=True):
+        data = json.dumps(request).encode() + b"\n" + (b"OK\n" if confirm else b"")
+        stdin = io.TextIOWrapper(io.BytesIO(data))
+        stdout = io.StringIO()
+        with patch.dict(self.g, VM_SUDO=sudo, run=self.real_run), patch("socket.gethostname", return_value="fixture"), \
+                patch.multiple(sys, stdin=stdin, stdout=stdout, argv=["-c"]):
+            self.g["guest_start"]()
+        lines = stdout.getvalue().splitlines()
+        self.assertEqual(lines[:-1], ["HSM-DEPLOY/1"] + ([] if request["op"] == "list" else ["CONFIRM"]))
+        self.assertNotIn("example-sensitive", lines[-1])
+        return json.loads(lines[-1])
+
+    def test_vm_needs_confirmation_and_working_compose_before_writing(self):
+        req = dict(op="publish", name="web", generation="", spec=spec())
+        with patch("subprocess.run") as run:
+            with self.assertRaisesRegex(self.failure, "대상 게스트"):
+                self.vm_request(req, sudo=True, confirm=False)
+            run.assert_not_called()
+        with patch("subprocess.run", side_effect=[subprocess.CompletedProcess([], 0),
+                                                 subprocess.CompletedProcess([], 1)]) as run:
+            with self.assertRaisesRegex(self.failure, "Compose"):
+                self.vm_request(req, sudo=True)
+            self.assertEqual(run.call_args.args[0], self.g["SUDO_DOCKER"] + ["compose", "ls", "-q"])
+        self.assertFalse(self.g["ROOT"].exists())
+        with self.assertRaises(self.failure):
+            self.g["guest_docker_command"](["docker", "exec", "dokploy", "sh"], None)
+        with self.assertRaises(self.failure):
+            self.g["guest_docker_command"](self.g["compose"]("web", self.home) + ["up"], None)
+
+    def vm_command(self, args, **kw):
+        prefix = self.g["SUDO_DOCKER"]
+        if args[:3] == ["docker", "--context", "default"]:
+            return subprocess.CompletedProcess(args, 1, stderr=b"dial unix /var/run/docker.sock: connect: permission denied")
+        if args[:len(prefix)] == prefix:
+            args = ["docker"] + args[len(prefix):]
+            self.assertNotIn("config", args)
+            if args[1:3] == ["compose", "ls"] or args[1:3] == ["ps", "-q"]:
+                return subprocess.CompletedProcess(args, 0)
+            if args[1:3] == ["compose", "-p"]:
+                folder = Path(args[5]).parent
+                self.assertEqual(args[3], "hsp-web")
+                self.assertEqual(args[6:10], ["--env-file", "/dev/null", "-f", "-"])
+                self.assertEqual(kw["input"], (folder / "frozen.json").read_bytes())
+                args = self.g["compose"]("web", folder) + args[10:]
+        else:
+            self.assertTrue(args[0] in ("git", "systemctl") or
+                            (args[:2] == ["docker", "compose"] and "config" in args), args)
+        try:
+            kw["stdout"].write(self.run_cmd(args, "").encode())
+        except self.failure:
+            return subprocess.CompletedProcess(args, 1)
+        return subprocess.CompletedProcess(args, 0)
+
+    def test_vm_confirmed_sudo_uses_frozen_model_for_deploy_controls_and_recovery(self):
+        with patch("subprocess.run", side_effect=self.vm_command):
+            listing = self.vm_request(dict(op="list"))
+            self.assertEqual(listing, {"projects": [], "docker_sudo": True})
+
+            def change(op, **fields):
+                current = self.current()
+                req = dict(op=op, name="web", generation=current["generation"] if current else "", **fields)
+                result = self.vm_request(req, sudo=listing["docker_sudo"])
+                self.assertTrue(result["docker_sudo"])
+                return result["projects"][0]
+
+            first = change("publish", spec=spec())["config"]["release"]
+            self.assertEqual(change("stop")["runtime"], "stopped")
+            self.fail_up = True
+            self.assertEqual(change("update")["runtime"], "stopped")
+            self.assertEqual([a[0] for a in self.actions], ["up", "stop", "up", "up", "stop"])
+            self.assertEqual(self.actions[-2][1], first)
+            self.assertEqual(change("start")["runtime"], "running")
+            self.assertEqual(change("publish", spec=spec("compose"))["runtime"], "running")
+            self.assertEqual(change("rollback", target=first)["config"]["release"], first)
+            engine = "VM_SUDO = True\n" + source()
+            self.assertEqual(change("publish", spec=spec("git") | {"auto": True}, engine=engine)["runtime"], "running")
+            self.assertEqual((self.base / "watch.py").read_text(), engine)
+            self.sha = "c" * 40
+            with patch.dict(self.g, VM_SUDO=True, run=self.real_run):
+                self.call(dict(op="tick", name="web"))
+            self.assertEqual(self.current()["commit"], self.sha)
 
     def test_repository_link_to_another_folder_is_rejected_before_build(self):
         (self.home / "outside").touch()

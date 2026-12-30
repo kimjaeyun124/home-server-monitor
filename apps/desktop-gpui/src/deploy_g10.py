@@ -46,13 +46,17 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-def run(args, title, log=None, timeout=60, cwd=None, sensitive=False):
+def run(args, title, log=None, timeout=60, cwd=None, sensitive=False, model=None):
     # Docker, Git의 진단 메시지에 포함된 명령 인자와 비밀 값을 그대로 내보내지 않는다.
     if log is not None:
         log.append("› " + title)
+    payload = None
+    if GUEST_HOST and VM_SUDO and args[0] == "docker":
+        args, payload = guest_docker_command(args, model)
     try:
         with tempfile.TemporaryFile() as output:
-            proc = subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=output,
+            proc = subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL if payload is None else None,
+                                  input=payload, stdout=output,
                                   stderr=output if log is not None and not sensitive else subprocess.DEVNULL,
                                   timeout=timeout, env={**os.environ, "GIT_TERMINAL_PROMPT": "0",
                                   "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no",
@@ -288,12 +292,14 @@ def prepare(name, spec, folder, log):
         # Compose config가 다시 읽을 수 있게 이스케이프한 값은 중복 변환하지 않는다.
         if not GUEST_HOST or kind not in ("yaml", "compose"):
             data = data.replace("$", "$$")
-        write(frozen, data.encode())
+        encoded = data.encode()
+        write(frozen, encoded)
+        return encoded
 
-    save_model()
+    frozen_data = save_model()
     if build:
         run(compose(name, folder) + ["build", "--pull"], "Docker 이미지 빌드", log, 900,
-            sensitive=bool(GUEST_HOST) and kind in ("yaml", "compose"))
+            sensitive=bool(GUEST_HOST) and kind in ("yaml", "compose"), model=frozen_data)
     ids = {}
     for svc, item in services.items():
         ids[svc] = run(["docker", "image", "inspect", item["image"], "--format", "{{.Id}}"], "빌드 결과 확인")
@@ -384,7 +390,8 @@ def timer(name, enable, engine, log):
 
 def activate(name, folder, log, force=False):
     ids = read(folder / "ids.json")
-    for key, service in read(folder / "frozen.json")["services"].items():
+    model = (folder / "frozen.json").read_bytes()
+    for key, service in json.loads(model)["services"].items():
         actual = run(["docker", "image", "inspect", service["image"], "--format", "{{.Id}}"],
                      "저장된 이미지 확인")
         require(actual == ids[key], "저장된 이미지가 변경되어 적용을 중단했습니다.")
@@ -392,7 +399,7 @@ def activate(name, folder, log, force=False):
             "--wait", "--wait-timeout", "75"]
     if force:
         args.append("--force-recreate")
-    run(compose(name, folder) + args, "컨테이너 교체 및 상태 확인", log, 150)
+    run(compose(name, folder) + args, "컨테이너 교체 및 상태 확인", log, 150, model=model)
 
 
 def utc():
@@ -580,6 +587,8 @@ def handle(req):
             attempt = base / "last-attempt.json"
             if attempt.exists() and read(attempt) == [current["generation"], latest]:
                 return {}
+            if GUEST_HOST and VM_SUDO is not None:
+                vm_deploy_check()
             write(attempt, [current["generation"], latest])
         else:
             require(req["generation"] == (current["generation"] if current else ""),
