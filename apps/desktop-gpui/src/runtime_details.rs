@@ -252,10 +252,17 @@ impl Panel {
     pub(super) fn service_containers(
         &self,
         service: &str,
-        items: &[inventory::ServiceContainer],
+        catalog: &Catalog,
         session: Option<&std::sync::Weak<()>>,
         cx: &Context<Dashboard>,
     ) -> Div {
+        let items = catalog.service_containers(service);
+        let unconfirmed = catalog.unconfirmed_service_container_count(service);
+        let title = if unconfirmed == 0 {
+            format!("이 게스트의 컨테이너 {}개", items.len())
+        } else {
+            format!("이 게스트의 컨테이너  ·  확인 {}개", items.len())
+        };
         let pages = items.len().div_ceil(SERVICE_PAGE);
         let page = self.selection.service_page.min(pages.saturating_sub(1));
         let turn = |id, title, target| {
@@ -274,7 +281,10 @@ impl Panel {
         let header = row()
             .gap(px(6.))
             .flex_wrap()
-            .child(bold(format!("이 게스트의 컨테이너 {}개", items.len()), 13.))
+            .child(bold(title, 13.))
+            .when(unconfirmed > 0, |r| {
+                r.child(label(format!("소속 미확인 {unconfirmed}개"), 12., ORANGE))
+            })
             .when(pages > 1, |r| {
                 r.child(div().ml_auto())
                     .when(page > 0, |r| {
@@ -289,7 +299,14 @@ impl Panel {
             .gap(px(9.))
             .flex_shrink_0()
             .child(header)
-            .when(items.is_empty(), |v| {
+            .when(unconfirmed > 0, |v| {
+                v.child(label(
+                    "축약 ID가 겹치거나 서비스 이름이 달라 소속을 확인하지 못한 항목은 로그를 열 수 없습니다.",
+                    12.,
+                    MUTED,
+                ))
+            })
+            .when(items.is_empty() && unconfirmed == 0, |v| {
                 v.child(label(
                     "다른 노드의 복제본은 이 목록에 표시되지 않습니다.",
                     12.,
