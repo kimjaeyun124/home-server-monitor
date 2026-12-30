@@ -71,6 +71,11 @@ fn short(name: &str) -> Result<&str> {
 }
 
 impl GuestRoute {
+    // IPv4 주소만으로는 경유할 노드의 이름을 비교할 수 없다.
+    pub(crate) fn node_mismatch(host: &str, node: &str) -> Result<bool> {
+        Ok(host.parse::<Ipv4Addr>().is_err() && short(host)? != short(node)?)
+    }
+
     fn check(&self, items: &[Item]) -> Result<()> {
         if self.session.upgrade().is_none()
             || self.guest.status != "running"
@@ -100,7 +105,7 @@ impl GuestRoute {
                 })
             })
             .ok_or("Proxmox의 SSH 주소를 찾지 못했습니다. 네트워크를 확인하세요.")?;
-        if host.parse::<Ipv4Addr>().is_err() && short(host)? != short(&self.guest.node)? {
+        if Self::node_mismatch(host, &self.guest.node)? {
             return Err("이 게스트는 연결된 Proxmox 노드에 있지 않습니다.");
         }
         self.check(&client.list()?)?;
@@ -202,6 +207,32 @@ mod tests {
         (session, route, item)
     }
     const JUMP: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+
+    #[test]
+    fn node_mismatch_compares_short_names_and_skips_ipv4_hosts() {
+        for (host, node, mismatch) in [
+            ("pve.test", "pve", false),
+            ("pve", "pve.test", false),
+            ("pve.test", "pve2.test", true),
+            ("192.0.2.1", "pve2", false),
+        ] {
+            assert_eq!(
+                GuestRoute::node_mismatch(host, node),
+                Ok(mismatch),
+                "{host} / {node}"
+            );
+        }
+    }
+
+    #[test]
+    fn node_mismatch_preserves_invalid_name_errors() {
+        for (host, node) in [("bad host", "pve"), ("pve.test", ".invalid")] {
+            assert!(
+                GuestRoute::node_mismatch(host, node).is_err(),
+                "{host} / {node}"
+            );
+        }
+    }
 
     #[test]
     fn blocks_stale_guest_lease_and_changed_identity() {

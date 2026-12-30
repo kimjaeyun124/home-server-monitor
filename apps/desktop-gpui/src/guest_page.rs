@@ -422,7 +422,7 @@ impl Dashboard {
     }
 }
 
-pub(super) fn inside_allowed(m: &Monitor, g: &Guest) -> bool {
+fn guest_ready(m: &Monitor, g: &Guest) -> bool {
     !m.paused
         && m.pve.active
         && m.pve.error.is_none()
@@ -431,6 +431,17 @@ pub(super) fn inside_allowed(m: &Monitor, g: &Guest) -> bool {
             .items
             .iter()
             .any(|i| i.guest == *g && i.lock.is_none())
+}
+
+fn needs_node_change(m: &Monitor, g: &Guest) -> bool {
+    m.pve
+        .client
+        .as_ref()
+        .is_some_and(|client| GuestRoute::node_mismatch(&client.host, &g.node) == Ok(true))
+}
+
+pub(super) fn inside_allowed(m: &Monitor, g: &Guest) -> bool {
+    guest_ready(m, g) && !needs_node_change(m, g)
 }
 
 impl Panel {
@@ -513,7 +524,7 @@ impl Dashboard {
                 .child(bold("게스트 연결", 15.))
                 .child(label(g.label(), 12., MUTED).min_w_0().truncate().ml_auto()),
         );
-        if !inside_allowed(m, g) {
+        if !guest_ready(m, g) {
             return card.child(label(
                 if g.status != "running" {
                     "게스트가 실행 중일 때 배포 관리, Docker, 터미널과 파일 관리를 사용할 수 있습니다."
@@ -522,6 +533,16 @@ impl Dashboard {
                 } else {
                     "서버 연결과 실시간 갱신을 확인하세요."
                 },
+                13.,
+                MUTED,
+            ));
+        }
+        if needs_node_change(m, g) {
+            return card.child(label(
+                format!(
+                    "이 게스트는 다른 노드에 있어 SSH 작업을 사용할 수 없습니다. 설정에서 Proxmox를 {} 노드에 다시 연결하세요.",
+                    g.node
+                ),
                 13.,
                 MUTED,
             ));
