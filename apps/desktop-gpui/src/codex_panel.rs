@@ -333,11 +333,11 @@ impl Panel {
             if let Some((_, field)) = self.editing.as_ref().filter(|(index, _)| *index == i) {
                 item = item
                     .child(div().flex_1().min_w_0().child(field.clone()))
-                    .child(control(c, "save-line", "적용", true).on_click(cx.listener(
-                        |this, _, w, cx| {
-                            this.apply_edit(w, cx);
-                        },
-                    )));
+                    .child(
+                        control(c, "save-line", "적용", true)
+                            .on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default())
+                            .on_click(cx.listener(|this, _, w, cx| this.apply_edit(w, cx))),
+                    );
             } else {
                 item = item.child(
                     label(line.clone(), 12., c.output)
@@ -407,6 +407,12 @@ impl Panel {
     }
 
     fn apply_edit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, field)) = &self.editing
+            && field.read(cx).composing()
+        {
+            w.focus(&field.read(cx).focus.clone(), cx);
+            return;
+        }
         if let Some((i, field)) = self.editing.take() {
             let text = field.read(cx).text.trim().to_owned();
             if text.is_empty() {
