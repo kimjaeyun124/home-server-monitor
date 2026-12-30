@@ -370,9 +370,9 @@ impl Workspace {
                 continue;
             };
             let title = if slot == 0 {
-                "1  위 로그 교체"
+                "로그 1 교체"
             } else {
-                "2  아래 로그 교체"
+                "로그 2 교체"
             };
             let previous = pane.entity_id();
             let next = target.identifier().to_owned();
@@ -872,6 +872,10 @@ impl Workspace {
                         }),
                 )
             })
+            .when(
+                picker.is_none() && self.logs.iter().all(Option::is_some),
+                |v| v.child(self.log_layout.comparison_controls(colors, cx)),
+            )
             .when(picker.is_some(), |v| {
                 v.child(div().h(px(8.)).flex_shrink_0())
             })
