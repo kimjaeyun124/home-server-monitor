@@ -438,6 +438,14 @@ impl DeleteResource {
         }
     }
 
+    fn action(self, selected: bool) -> &'static str {
+        match (self, selected) {
+            (_, false) => "보존",
+            (Self::Volumes, true) => "영구 삭제",
+            (Self::Images, true) => "조건부 정리",
+        }
+    }
+
     fn checkbox(self, selected: bool, cx: &Context<Dashboard>) -> Stateful<Div> {
         let (id, title, detail) = match self {
             Self::Volumes => (
@@ -451,11 +459,7 @@ impl DeleteResource {
                 "선택하면 이 게스트에서 원본 태그를 정리합니다. 다이제스트로 지정한 이미지, 다른 태그나 컨테이너가 쓰는 이미지, 배포 때와 다른 이미지를 가리키는 태그는 제외합니다.",
             ),
         };
-        let action = match (self, selected) {
-            (_, false) => "보존",
-            (Self::Volumes, true) => "영구 삭제",
-            (Self::Images, true) => "조건부 정리",
-        };
+        let action = self.action(selected);
         let color = if selected { 0xb22e36 } else { MUTED };
         row()
             .id(id)
@@ -1307,6 +1311,7 @@ impl Dashboard {
         ));
         let project = self.projects.list.iter().flatten().find(|p| p.name == name);
         let mut can_confirm = true;
+        let mut deletion_impact = None;
         if let Request::Delete {
             generation,
             last_event,
@@ -1325,6 +1330,10 @@ impl Dashboard {
             if can_confirm {
                 let retry = project
                     .is_some_and(|p| self.projects.delete_warnings.iter().any(|w| w.matches(p)));
+                let inspection = self
+                    .projects
+                    .deletion_inspection(name, generation, last_event);
+                deletion_impact = Some(inspection.impact(*delete_volumes, *delete_images));
                 view = view
                     .when_some(project.and_then(|p| p.runtime), |v, state| v.child(runtime_badge(state)))
                     .child(bold("실행 중인 서비스가 있으면 중지합니다. 삭제한 프로젝트는 복구할 수 없습니다.", 14.).text_color(rgb(0xb22e36)))
@@ -1338,7 +1347,7 @@ impl Dashboard {
                         ))
                     })
                     .when_some(project_delete_preview::request(req), |v, preview| {
-                        v.child(self.deletion_inventory(preview, cx))
+                        v.child(self.deletion_inventory(preview, inspection, cx))
                     })
                     .child(bold("추가 삭제 항목", 13.))
                     .child(DeleteResource::Volumes.checkbox(*delete_volumes, cx))
@@ -1464,6 +1473,9 @@ impl Dashboard {
             )
         {
             view = view.child(label("신뢰하는 소스만 배포하세요. 프로젝트의 코드가 서버에서 실행되며 교체 중 서비스가 잠시 끊길 수 있습니다.",13.,ORANGE));
+        }
+        if let Some(impact) = deletion_impact {
+            view = view.child(impact);
         }
         view.child(
             row()
