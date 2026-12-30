@@ -305,15 +305,90 @@ pub(super) fn allows(preview: Option<&DeletePreview>, pending: &Request) -> bool
     })
 }
 
-impl Dashboard {
-    pub(super) fn deletion_inventory(&self, request: Request, cx: &Context<Self>) -> Div {
-        let p = &self.projects;
-        let title = if p.delete_preview.is_some() || !p.error.is_empty() {
-            "다시 조회"
-        } else {
-            "삭제 대상 조회"
+#[derive(Clone, Copy)]
+pub(super) enum Inspection<'a> {
+    NotRequested,
+    Unavailable(&'a str),
+    Ready(&'a Inventory),
+}
+
+impl State {
+    // 전체 목록과 확인 버튼 옆의 수량은 항상 같은 배포의 조회 결과를 사용한다.
+    pub(super) fn deletion_inspection(
+        &self,
+        name: &str,
+        generation: &str,
+        last_event: &str,
+    ) -> Inspection<'_> {
+        if !self.error.is_empty() {
+            return Inspection::Unavailable(&self.error);
+        }
+        let Some(view) = &self.delete_preview else {
+            return Inspection::NotRequested;
         };
-        let mut box_view = col()
+        let data = &view.preview;
+        if data.name != name || data.generation != generation || data.last_event != last_event {
+            return Inspection::Unavailable("배포 정보가 일치하지 않습니다. 다시 조회하세요.");
+        }
+        Inspection::Ready(view)
+    }
+}
+
+impl Inspection<'_> {
+    fn caption(self, resource: DeleteResource, selected: bool) -> String {
+        let title = match resource {
+            DeleteResource::Volumes => "전용 볼륨",
+            DeleteResource::Images => "원본 태그",
+        };
+        let count = match self {
+            Self::NotRequested => "미조회".into(),
+            Self::Unavailable(_) => "확인 불가".into(),
+            Self::Ready(view) => {
+                let group = match resource {
+                    DeleteResource::Volumes => &view.preview.volumes,
+                    DeleteResource::Images => &view.preview.images,
+                };
+                match group {
+                    Some(g) if g.total == g.names.len() => format!("전체 후보 {}개", g.total),
+                    _ => "확인 불가".into(),
+                }
+            }
+        };
+        format!("{title} · {} · {count}", resource.action(selected))
+    }
+
+    pub(super) fn impact(self, volumes: bool, images: bool) -> Stateful<Div> {
+        let volume = self.caption(DeleteResource::Volumes, volumes);
+        let image = self.caption(DeleteResource::Images, images);
+        let item =
+            |text, selected| bold(text, 12.).text_color(rgb(if selected { 0xb22e36 } else { INK }));
+        row()
+            .id("delete-project-impact")
+            .role(gpui::Role::Status)
+            .aria_label(format!("추가 삭제 범위 · {volume} · {image}"))
+            .flex_wrap()
+            .gap_x(px(18.))
+            .gap_y(px(4.))
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .pt(px(10.))
+            .child(item(volume, volumes))
+            .child(item(image, images))
+    }
+}
+
+impl Dashboard {
+    pub(super) fn deletion_inventory(
+        &self,
+        request: Request,
+        inspection: Inspection<'_>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let title = match inspection {
+            Inspection::NotRequested => "삭제 대상 조회",
+            _ => "다시 조회",
+        };
+        let box_view = col()
             .border_1()
             .border_color(rgb(LINE))
             .rounded(px(8.))
@@ -329,24 +404,57 @@ impl Dashboard {
                             .ml_auto(),
                     ),
             );
-        if !p.error.is_empty() {
-            box_view = box_view.child(label(p.error.clone(), 12., ORANGE));
-        } else if let Some(preview) = &p.delete_preview {
-            box_view = box_view.child(summary(preview, cx));
-        } else {
-            box_view = box_view.child(label(
+        match inspection {
+            Inspection::Unavailable(reason) => {
+                box_view.child(label(reason.to_owned(), 12., ORANGE))
+            }
+            Inspection::Ready(view) => box_view.child(summary(view, cx)),
+            Inspection::NotRequested => box_view.child(label(
                 "서비스를 중지하지 않고 전용 볼륨과 원본 이미지 후보를 확인할 수 있습니다.",
                 12.,
                 MUTED,
-            ));
+            )),
         }
-        box_view
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uninspected_resources_show_the_selected_action_without_a_count() {
+        let inspection = Inspection::NotRequested;
+        for (resource, selected, expected) in [
+            (DeleteResource::Volumes, false, "전용 볼륨 · 보존 · 미조회"),
+            (
+                DeleteResource::Volumes,
+                true,
+                "전용 볼륨 · 영구 삭제 · 미조회",
+            ),
+            (DeleteResource::Images, false, "원본 태그 · 보존 · 미조회"),
+            (
+                DeleteResource::Images,
+                true,
+                "원본 태그 · 조건부 정리 · 미조회",
+            ),
+        ] {
+            assert_eq!(inspection.caption(resource, selected), expected);
+        }
+    }
+
+    #[test]
+    fn failed_inspection_keeps_the_selection_without_reporting_zero_candidates() {
+        let inspection = Inspection::Unavailable("조회 실패");
+        assert_eq!(
+            inspection.caption(DeleteResource::Volumes, false),
+            "전용 볼륨 · 보존 · 확인 불가"
+        );
+        assert_eq!(
+            inspection.caption(DeleteResource::Images, true),
+            "원본 태그 · 조건부 정리 · 확인 불가"
+        );
+    }
 
     #[test]
     fn search_preserves_the_full_list_and_cycles_through_distinct_matching_pages() {
