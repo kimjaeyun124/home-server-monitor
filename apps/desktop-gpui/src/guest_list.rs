@@ -36,15 +36,31 @@ pub(super) enum Order {
     Memory,
     Ratio,
     Root,
+    Receive,
+    Send,
 }
 impl Order {
-    pub const OPTIONS: [(Self, &'static str); 5] = [
+    pub const OPTIONS: [(Self, &'static str); 7] = [
         (Self::Root, "LXC 루트 ↓"),
         (Self::Id, "번호 ↑"),
         (Self::Cpu, "CPU ↓"),
         (Self::Memory, "메모리 사용량 ↓"),
         (Self::Ratio, "메모리 사용률 ↓"),
+        (Self::Receive, "수신 ↓"),
+        (Self::Send, "송신 ↓"),
     ];
+
+    pub fn rate(self, item: &Item, previous: bool) -> Option<f64> {
+        if previous || item.guest.status != "running" {
+            return None;
+        }
+        match self {
+            Self::Receive => item.receive_rate,
+            Self::Send => item.send_rate,
+            _ => None,
+        }
+        .filter(|n| n.is_finite() && *n >= 0.)
+    }
 }
 
 pub(super) fn cpu(i: &Item) -> Option<f64> {
@@ -212,6 +228,15 @@ impl GuestList {
     }
 
     pub fn select<'a>(&self, items: &'a [Item], query: &str) -> Vec<&'a Item> {
+        self.select_inventory(items, query, false)
+    }
+
+    pub fn select_inventory<'a>(
+        &self,
+        items: &'a [Item],
+        query: &str,
+        previous: bool,
+    ) -> Vec<&'a Item> {
         let query = query.trim().to_lowercase();
         let terms: Vec<_> = query.split_whitespace().collect();
         let mut shown: Vec<_> = items.iter().filter(|i| self.includes(i, &terms)).collect();
@@ -229,6 +254,11 @@ impl GuestList {
                 Order::Memory => ram(b).cmp(&ram(a)),
                 Order::Ratio => ram_ratio(b)
                     .partial_cmp(&ram_ratio(a))
+                    .unwrap_or(Ordering::Equal),
+                Order::Receive | Order::Send => self
+                    .order
+                    .rate(b, previous)
+                    .partial_cmp(&self.order.rate(a, previous))
                     .unwrap_or(Ordering::Equal),
             }
             .then_with(|| a.guest.vmid.cmp(&b.guest.vmid))

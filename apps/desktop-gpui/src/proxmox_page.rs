@@ -437,6 +437,18 @@ fn ram_caption(item: &Item) -> String {
     }
 }
 
+fn network_caption(order: Order, item: &Item, previous: bool) -> Option<String> {
+    let direction = match order {
+        Order::Receive => "수신",
+        Order::Send => "송신",
+        _ => return None,
+    };
+    let speed = order
+        .rate(item, previous)
+        .map_or_else(|| "—".into(), crate::dashboard::node_page::guest_speed);
+    Some(format!("{direction} 평균 {speed}"))
+}
+
 impl Dashboard {
     pub(super) fn pve_entry(&self, cx: &Context<Self>) -> Div {
         let state = &self.monitor.read(cx).pve;
@@ -695,8 +707,12 @@ impl Dashboard {
             self.pve.list.cursor = None;
             w.focus(&self.focus, cx);
         } else {
-            let items = &self.monitor.read(cx).pve.items;
-            let shown = self.pve.list.select(items, &input.text);
+            let m = self.monitor.read(cx);
+            let shown = self.pve.list.select_inventory(
+                &m.pve.items,
+                &input.text,
+                m.pve.previous_inventory(m.paused),
+            );
             if key == "enter" {
                 if !event.is_held
                     && let Some(i) = self.pve.list.pointed(&shown)
@@ -823,7 +839,7 @@ impl Dashboard {
         let previous = p.previous_inventory(m.paused);
         let query = self.pve.search.read(cx).text.trim();
         let list = &self.pve.list;
-        let items = list.select(&p.items, query);
+        let items = list.select_inventory(&p.items, query, previous);
         let root_filter = list.usage.is_some_and(|u| u.resource == Resource::Root);
         let show_root = list.order == Order::Root || root_filter;
         let filtered = !query.is_empty()
@@ -931,19 +947,28 @@ impl Dashboard {
                             },
                         ))
                     })))
-                    .child(row().gap(px(3.)).ml_auto().children(Order::OPTIONS.into_iter().map(|(order, title)| {
-                        button(title, title, list.order == order).px(px(8.)).on_click(cx.listener(
-                            move |this, _, w, cx| {
-                                let previous = this.pve.list.cursor.take();
-                                this.pve.list.order = order;
-                                this.guest_filter_changed(w, cx);
-                                // 정렬 직전에 목록이 갱신돼 다른 게스트만 남은 경우 자동으로 열지 않는다.
-                                if this.pve.list.cursor != previous {
-                                    this.pve.list.cursor = None;
-                                }
-                            },
-                        ))
-                    }))),
+                    .child(
+                        row()
+                            .gap(px(3.))
+                            .ml_auto()
+                            .max_w_full()
+                            .flex_wrap()
+                            .justify_end()
+                            .children(Order::OPTIONS.into_iter().map(|(order, title)| {
+                                button(title, title, list.order == order)
+                                    .px(px(8.))
+                                    .flex_shrink_0()
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        let previous = this.pve.list.cursor.take();
+                                        this.pve.list.order = order;
+                                        this.guest_filter_changed(w, cx);
+                                        // 정렬 직전에 목록이 갱신돼 다른 게스트만 남은 경우 자동으로 열지 않는다.
+                                        if this.pve.list.cursor != previous {
+                                            this.pve.list.cursor = None;
+                                        }
+                                    }))
+                            })),
+                    ),
             )
             .when_some(list.usage, |b, filter| b.child(self.usage_picker(filter, cx)))
             .when_some(self.pve.facets.as_ref(), |b, picker| b.child(picker.view(&p.items,query,cx)));
@@ -966,6 +991,13 @@ impl Dashboard {
             return body.child(label(message, 13., MUTED).py(px(18.)));
         }
         let current_id = self.pve.current(m).map(|i| i.guest.vmid);
+        if matches!(list.order, Order::Receive | Order::Send) {
+            body = body.child(label(
+                "최근 두 번의 목록 조회 사이 평균 속도입니다. 연속 측정값이 없으면 —로 표시합니다.",
+                12.,
+                MUTED,
+            ));
+        }
         let paged = items.len() > PAGE_SIZE;
         if paged {
             body = body.child(self.pve_pages("guest-pages-top", &items, current_id, cx));
@@ -1005,6 +1037,7 @@ impl Dashboard {
                 .filter(|v| *v > 0)
                 .map_or_else(|| "할당량 미확인".into(), |n| format!("할당 {n}코어"));
             let usage = ram_caption(item);
+            let network = network_caption(list.order, item, previous);
             let mut info = format!("{kind} {id}   ·   {}", guest.node);
             if let Some(tags) = item.tags.as_deref().filter(|s| !s.is_empty()) {
                 info.push_str("   ·   ");
@@ -1023,7 +1056,10 @@ impl Dashboard {
                     })
                     .tooltip(move |_, cx| cx.new(|_| ToolLabel(tip.clone().into())).into())
                     .gap(px(11.))
-                    .h(px(if show_root { 78. } else { 62. }))
+                    .when(network.is_none(), |r| {
+                        r.h(px(if show_root { 78. } else { 62. }))
+                    })
+                    .when(network.is_some(), |r| r.py(px(7.)))
                     .px(px(10.))
                     .rounded(px(8.))
                     .when(!full, |r| r.cursor_pointer())
@@ -1051,6 +1087,9 @@ impl Dashboard {
                             .gap(px(3.))
                             .child(bold(name, 14.).truncate())
                             .child(label(info, 12., MUTED).truncate())
+                            .when_some(network, |c, text| {
+                                c.child(label(text, 12., if previous { MUTED } else { CPU }))
+                            })
                             .when(show_root, |c| {
                                 c.child(guest_page::root_line(item, previous))
                             }),
