@@ -12,10 +12,28 @@ enum Sort {
     Path,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Filter {
+    #[default]
+    All,
+    High,
+    NoFree,
+}
+
+impl Filter {
+    fn matches(self, v: &Volume) -> bool {
+        match self {
+            Self::All => true,
+            Self::High => high(v),
+            Self::NoFree => v.available == Some(0),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct View {
     order: Sort,
-    high_only: bool,
+    filter: Filter,
     page: usize,
 }
 
@@ -34,11 +52,13 @@ fn capacity(n: u64) -> String {
 }
 
 impl View {
+    fn set_filter(&mut self, filter: Filter) {
+        self.filter = filter;
+        self.page = 0;
+    }
+
     fn rows<'a>(&self, volumes: &'a [Volume]) -> Vec<&'a Volume> {
-        let mut items: Vec<_> = volumes
-            .iter()
-            .filter(|v| !self.high_only || high(v))
-            .collect();
+        let mut items: Vec<_> = volumes.iter().filter(|v| self.filter.matches(v)).collect();
         items.sort_by(|a, b| {
             match self.order {
                 Sort::Usage => (u128::from(b.used) * u128::from(a.total))
@@ -108,7 +128,11 @@ fn volume_row(index: usize, v: &Volume) -> Div {
             label(
                 v.available.map(capacity).unwrap_or_else(|| "—".into()),
                 13.,
-                if v.available == Some(0) { ORANGE } else { INK },
+                if Filter::NoFree.matches(v) {
+                    ORANGE
+                } else {
+                    INK
+                },
             )
             .w(px(102.))
             .text_right(),
@@ -127,24 +151,29 @@ impl Dashboard {
         let rows = view.rows(volumes);
         let count = rows.len();
         let page = view.page(count);
-        let high_count = volumes.iter().filter(|v| high(v)).count();
-        if volumes.len() > 1 || view.high_only {
-            let mut line = row().gap(px(7.));
+        let count_matching = |filter: Filter| volumes.iter().filter(|v| filter.matches(v)).count();
+        let no_free_count = count_matching(Filter::NoFree);
+        if volumes.len() > 1 || view.filter != Filter::All || no_free_count > 0 {
+            let mut line = row().gap(px(7.)).flex_wrap();
             for (value, title, n) in [
-                (false, "전체", volumes.len()),
-                (true, "85% 이상", high_count),
+                (Filter::All, "전체", volumes.len()),
+                (Filter::High, "85% 이상", count_matching(Filter::High)),
+                (Filter::NoFree, "여유 없음", no_free_count),
             ] {
                 line = line.child(
-                    button(title, title, view.high_only == value)
+                    button(title, title, view.filter == value)
+                        .flex_shrink_0()
                         .child(label(
                             n.to_string(),
                             12.,
-                            if value && n > 0 { ORANGE } else { MUTED },
+                            if value != Filter::All && n > 0 {
+                                ORANGE
+                            } else {
+                                MUTED
+                            },
                         ))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let v = &mut this.guest_tools.mounts;
-                            v.high_only = value;
-                            v.page = 0;
+                            this.guest_tools.mounts.set_filter(value);
                             cx.notify()
                         })),
                 );
@@ -161,20 +190,25 @@ impl Dashboard {
                             }))
                         })
                 };
-                line = line
-                    .child(div().ml_auto())
-                    .child(turn("이전", page.saturating_sub(1)))
-                    .child(label(format!("{} / {last}쪽", page + 1), 12., MUTED))
-                    .child(turn("다음", (page + 1).min(last - 1)));
+                line = line.child(
+                    row()
+                        .ml_auto()
+                        .gap(px(7.))
+                        .flex_shrink_0()
+                        .child(turn("이전", page.saturating_sub(1)))
+                        .child(label(format!("{} / {last}쪽", page + 1), 12., MUTED))
+                        .child(turn("다음", (page + 1).min(last - 1))),
+                );
             }
             panel = panel.child(line.id("mount-controls"));
         }
         if count == 0 {
-            return panel.child(label(
-                "사용률이 85% 이상인 파일시스템이 없습니다.",
-                13.,
-                MUTED,
-            ));
+            let message = match view.filter {
+                Filter::NoFree => "여유 공간이 0으로 확인된 파일시스템이 없습니다.",
+                Filter::High => "사용률이 85% 이상인 파일시스템이 없습니다.",
+                Filter::All => return panel,
+            };
+            return panel.child(label(message, 13., MUTED));
         }
         let sort = |order: Sort, title: &'static str, active: &'static str| {
             let chosen = view.order == order;
@@ -240,6 +274,42 @@ mod tests {
     }
 
     #[test]
+    fn no_free_filter_uses_user_available_space_and_keeps_mount_rows_separate() {
+        let volumes = [
+            vol("/reserved", 100, 82, Some(0)),
+            vol("/unknown", 100, 100, None),
+            vol("/still-free", 100, 99, Some(1)),
+            vol("/full", 100, 100, Some(0)),
+            vol("/reserved", 100, 81, Some(0)),
+        ];
+        let mut view = View {
+            order: Sort::Path,
+            page: 1,
+            ..Default::default()
+        };
+        view.set_filter(Filter::NoFree);
+        assert_eq!(view.page, 0);
+        assert!(view.order == Sort::Path);
+        let paths = view
+            .rows(&volumes)
+            .into_iter()
+            .map(|v| v.mount.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, ["/full", "/reserved", "/reserved"]);
+        assert!(view.rows(&volumes[1..3]).is_empty());
+
+        view.set_filter(Filter::High);
+        let high = view
+            .rows(&volumes)
+            .into_iter()
+            .map(|v| v.mount.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(high, ["/full", "/still-free", "/unknown"]);
+        view.set_filter(Filter::All);
+        assert_eq!(view.rows(&volumes).len(), volumes.len());
+    }
+
+    #[test]
     fn high_usage_uses_exact_values_including_large_totals() {
         let disks = [
             vol("/near", 100000, 84999, Some(0)),
@@ -247,7 +317,7 @@ mod tests {
             vol("/big", u64::MAX, u64::MAX - 1, Some(1)),
         ];
         let mut view = View {
-            high_only: true,
+            filter: Filter::High,
             ..Default::default()
         };
         let paths = |v: &View| {
@@ -257,7 +327,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(paths(&view), ["/big", "/high"]);
-        view.high_only = false;
+        view.filter = Filter::All;
         view.order = Sort::Free;
         assert_eq!(paths(&view), ["/near", "/big", "/high"]);
         view.order = Sort::Path;
