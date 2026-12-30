@@ -358,6 +358,118 @@ mod tests {
     }
 
     #[test]
+    fn service_prefixes_must_be_unambiguous_unless_both_ids_are_complete() {
+        let full = "s".repeat(25);
+        let short = &full[..12];
+        let other = format!("{}x", &full[..24]);
+        let rows = [
+            container('a', "", &full),
+            container('b', "", &other),
+            container('c', "", short),
+        ];
+        let snapshot = |service: &str, rows: &[String]| {
+            let data = format!(
+                "{}\n\x1emanager\n[\"{service}\",\"web\",\"demo\",\"1/1\"]",
+                rows.join("\n")
+            );
+            Catalog::from_test_snapshot(data.as_bytes())
+        };
+        for service in [short, full.as_str()] {
+            // 8열 응답의 축약 라벨도 충돌이 없으면 같은 서비스의 컨테이너로 인정한다.
+            assert_eq!(
+                snapshot(service, &rows[2..])
+                    .service_containers(service)
+                    .len(),
+                1
+            );
+        }
+        let ambiguous = snapshot(short, &rows);
+        assert!(ambiguous.service_containers(short).is_empty());
+        assert!(
+            ambiguous
+                .service_log_target(short, &"a".repeat(64))
+                .is_none()
+        );
+        let exact = snapshot(&full, &rows);
+        assert_eq!(exact.service_containers(&full).len(), 1);
+        assert_eq!(
+            exact.service_containers(&full)[0].container.id,
+            "a".repeat(64)
+        );
+        assert!(exact.service_log_target(short, &"a".repeat(64)).is_none());
+        let duplicate = format!(
+            "\x1emanager\n[\"{full}\",\"web\",\"demo\",\"1/1\"]\n[\"{other}\",\"db\",\"demo\",\"1/1\"]"
+        );
+        assert!(parse(duplicate.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn same_name_never_substitutes_for_current_service_and_full_container_ids() {
+        let old = "a".repeat(64);
+        let new = format!("{}b", &old[..63]);
+        let snapshot = |id: &str, service: &str, name: &str| {
+            let data = format!(
+                "[\"{id}\",\"web.1\",\"demo\",\"running\",\"now\",\"\",\"{service}\",\"{name}\"]\n\
+                 \x1emanager\n[\"aaaaaaaaaaaa\",\"web\",\"demo\",\"1/1\"]\n[\"bbbbbbbbbbbb\",\"db\",\"demo\",\"1/1\"]"
+            );
+            Catalog::from_test_snapshot(data.as_bytes())
+        };
+        let web = "aaaaaaaaaaaa";
+        let db = "bbbbbbbbbbbb";
+        let current = snapshot(&new, web, "web");
+        assert!(current.service_log_target(web, &new).is_some());
+        for id in [&old[..], &new[..12], "web.1"] {
+            assert!(current.service_log_target(web, id).is_none());
+        }
+        assert!(current.service_log_target(db, &new).is_none());
+        for (service, name) in [
+            (db, "db"),
+            (web, "db"),
+            ("", "web"),
+            ("aaaaaaaaaaa!", "web"),
+        ] {
+            let catalog = snapshot(&old, service, name);
+            assert!(catalog.service_containers(web).is_empty());
+            assert!(catalog.service_log_target(web, &old).is_none());
+        }
+    }
+
+    #[test]
+    fn service_logs_use_current_state_and_health_without_exposing_a_local_log_target() {
+        let full = "s".repeat(25);
+        let short = &full[..12];
+        let rows = [
+            with_status(container('a', "", &full), "Up 1 hour (unhealthy)"),
+            with_status(
+                container('b', "", &full).replace("running", "exited"),
+                "Up 1 hour (healthy)",
+            ),
+        ]
+        .join("\n");
+        let data = format!("{rows}\n\x1emanager\n[\"{short}\",\"web\",\"demo\",\"4/4\"]");
+        let catalog = Catalog::from_test_snapshot(data.as_bytes());
+        let items = catalog.service_containers(short);
+        assert_eq!(items.len(), 2);
+        for (item, health, suffix) in [
+            (&items[0], Some(Health::Unhealthy), "--tail 100 --follow"),
+            (&items[1], None, "--tail 100"),
+        ] {
+            let id = &item.container.id;
+            assert_eq!(item.health, health);
+            assert!(catalog.log_target(None, id).is_none());
+            let target = catalog.service_log_target(short, id).unwrap();
+            assert!(target.read_only());
+            assert!(
+                target
+                    .command()
+                    .unwrap()
+                    .ends_with(&format!("{suffix} {id}"))
+            );
+            assert!(matches!(target, Target::Logs(c) if c.health == health && c.project.is_none()));
+        }
+    }
+
+    #[test]
     fn rejects_invalid_status_fields_and_duplicate_container_ids() {
         let row = with_status(container('a', "web", ""), "Up 1 hour (healthy)");
         for invalid in [

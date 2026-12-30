@@ -462,6 +462,49 @@ mod tests {
     }
 
     #[test]
+    fn service_log_return_follows_both_pages_by_id_and_never_reopens_a_replacement() {
+        let service = "aaaaaaaaaaaa";
+        let target = container(1).id;
+        let snapshot = |sid: &str, last: usize| {
+            let mut data = String::new();
+            for i in (2..=SERVICE_PAGE + 1).chain([last]) {
+                let slot = if i == last { 1 } else { i };
+                data += &format!(
+                    "[\"{i:064x}\",\"web.{slot}\",\"demo\",\"running\",\"now\",\"\",\"{sid}\",\"web\"]\n"
+                );
+            }
+            data += &format!("\x1emanager\n[\"{sid}\",\"web\",\"demo\",\"6/6\"]");
+            let mut catalog = Catalog::from_test_snapshot(data.as_bytes());
+            catalog
+                .compose
+                .insert("site".into(), (100..100 + PAGE).map(container).collect());
+            catalog
+        };
+        let mut selection = Selection::default();
+        let mut filter = Filter::default();
+        selection.set(Some(container(4).id));
+        selection.begin_refresh(&mixed());
+        let current = snapshot(service, 1);
+        selection.restore_service_log(&mut filter, &current, "", service.into(), &target);
+        assert!(selection.opened(service) && selection.reveal.get());
+        assert_eq!((filter.page, selection.service_page), (1, 1));
+        assert!(selection.pending.is_none());
+
+        // 같은 서비스에 이름과 앞 63자리가 같은 대체 컨테이너가 생겨도 그 페이지를 선택하지 않는다.
+        let replaced = snapshot(service, SERVICE_PAGE + 2);
+        selection.restore_service_log(&mut filter, &replaced, "", service.into(), &target);
+        assert!(selection.opened(service));
+        assert_eq!((filter.page, selection.service_page), (1, 0));
+
+        let other_service = snapshot("bbbbbbbbbbbb", 1);
+        selection.restore_service_log(&mut filter, &other_service, "", service.into(), &target);
+        assert!(selection.id.is_none() && !selection.reveal.get());
+        selection.restore_service_log(&mut filter, &current, "미일치", service.into(), &target);
+        assert!(selection.id.is_none() && !selection.reveal.get());
+        assert_eq!(filter.page, 0);
+    }
+
+    #[test]
     fn returning_from_a_log_follows_the_container_across_swarm_rows_and_pages() {
         let mut catalog = mixed();
         let mut filter = Filter::default();

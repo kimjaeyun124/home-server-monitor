@@ -1016,6 +1016,41 @@ mod tests {
     use crate::ssh::inventory::Service;
 
     #[test]
+    fn local_tasks_do_not_change_service_totals_filters_or_keyboard_history_targets() {
+        let rows = format!(
+            "[\"{}\",\"web.1\",\"demo\",\"running\",\"now\",\"\",\"aaaaaaaaaaaa\",\"web\",\"Up 1 hour (unhealthy)\"]\n\
+             [\"{}\",\"web.2\",\"demo\",\"exited\",\"now\",\"\",\"aaaaaaaaaaaa\",\"web\"]\n\
+             [\"{}\",\"worker\",\"demo\",\"running\",\"now\",\"site\",\"\",\"\"]\n\
+             [\"{}\",\"cache\",\"demo\",\"running\",\"now\",\"\",\"\",\"\"]\n\
+             \x1emanager\n[\"aaaaaaaaaaaa\",\"web\",\"demo\",\"4/4\"]\n[\"bbbbbbbbbbbb\",\"db\",\"demo\",\"1/2\"]",
+            "a".repeat(64),
+            "b".repeat(64),
+            "c".repeat(64),
+            "d".repeat(64)
+        );
+        let catalog = Catalog::from_test_snapshot(rows.as_bytes());
+        let mut filter = Filter::default();
+        let results = filter.select(&catalog, "");
+        assert_eq!((results.count, results.attention), (4, 1));
+        assert_eq!(results.compose["site"].len(), 1);
+        assert_eq!(results.local.len(), 1);
+        assert_eq!(filter.select(&catalog, "검사:실패").count, 0);
+        assert_eq!(filter.select(&catalog, "web.1").count, 0);
+        filter.scope = Scope::Swarm;
+        let swarm = filter.select(&catalog, "");
+        assert_eq!(swarm.count, 2);
+        let mut selection = runtime_details::Selection::default();
+        for (index, id, replicas, local) in
+            [(0, "bbbbbbbbbbbb", "1/2", 0), (1, "aaaaaaaaaaaa", "4/4", 2)]
+        {
+            selection.step(&mut filter, &catalog, "", false);
+            assert_eq!(selected_service(&swarm, &selection), Some(id));
+            assert_eq!(catalog.service_containers(id).len(), local);
+            assert_eq!(swarm.services[index].1.replicas, replicas);
+        }
+    }
+
+    #[test]
     fn history_requires_the_selected_service_id_on_the_visible_page() {
         let mut catalog = Catalog::default();
         for i in 0..=PAGE {
