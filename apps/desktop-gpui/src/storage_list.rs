@@ -239,7 +239,8 @@ impl Dashboard {
                         this.submit_files(w, cx);
                         cx.stop_propagation();
                     }
-                    "escape" => {
+                    // 업로드 검토의 Esc는 창에서 전송 상태를 확인한 뒤 처리한다.
+                    "escape" if !matches!(this.files.mode, Mode::Upload { .. }) => {
                         this.cancel_files(w, cx);
                         cx.stop_propagation();
                     }

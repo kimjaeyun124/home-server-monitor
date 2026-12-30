@@ -35,6 +35,13 @@ enum Mode {
     },
 }
 
+impl Mode {
+    fn can_dismiss_upload(&self, busy: Option<&str>, error: &str) -> bool {
+        // 첫 파일의 확인 응답을 잃은 경우에도 완료 수는 0이다. 오류는 명시적으로 닫는다.
+        matches!(self, Self::Upload { done: 0, .. }) && busy.is_none() && error.is_empty()
+    }
+}
+
 pub(super) struct State {
     pub(super) scroll: gpui::ScrollHandle,
     owner: Arc<()>,
@@ -392,8 +399,10 @@ impl Dashboard {
             && !e.is_held
             && e.keystroke.modifiers == Default::default()
             && self.focus.is_focused(w)
-            && matches!(self.files.mode, Mode::Upload { done: 0, .. })
-            && self.files.busy.is_none()
+            && self
+                .files
+                .mode
+                .can_dismiss_upload(self.files.busy, &self.files.error)
             && self.files.listing.is_some()
         {
             self.cancel_files(w, cx);
