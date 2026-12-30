@@ -407,6 +407,62 @@ mod tests {
     }
 
     #[test]
+    fn catalog_errors_only_refer_to_a_previous_successful_snapshot() {
+        let mut d = Data::default();
+        let now = Instant::now();
+        assert!(d.begin(&Request::List));
+        d.finish(Request::List, Err("첫 요청 실패"), now);
+        assert!(!d.showing_previous_catalog());
+        assert!(d.updated.is_none());
+        assert!(d.begin(&Request::List));
+        d.finish(Request::List, Ok(Reply::Catalog { projects: vec![] }), now);
+        let first = d.updated.clone().unwrap();
+        assert!(!d.showing_previous_catalog());
+        assert!(d.begin(&Request::List));
+        assert!(d.showing_previous_catalog());
+        d.finish(Request::List, Err("목록 조회 실패"), now);
+        assert!(d.showing_previous_catalog());
+        assert_eq!(d.updated.as_ref(), Some(&first));
+        assert!(d.begin(&Request::List));
+        assert!(d.showing_previous_catalog());
+        d.finish(
+            Request::List,
+            Ok(Reply::Catalog {
+                projects: vec![Project {
+                    id: "current".into(),
+                    name: "current".into(),
+                    environments: vec![],
+                }],
+            }),
+            now,
+        );
+        assert!(!d.showing_previous_catalog());
+        assert!(d.error.is_none());
+        assert!(d.begin(&Request::List));
+        d.finish(Request::List, Err("목록 조회 실패"), now);
+        assert!(d.showing_previous_catalog());
+        assert_eq!(d.projects[0].id, "current");
+    }
+
+    #[test]
+    fn service_failures_do_not_mark_the_project_list_as_failed() {
+        let mut d = Data {
+            updated: Some("12:00:00".into()),
+            ..Default::default()
+        };
+        let request = Request::Read { target: current() };
+        assert!(d.begin(&request));
+        assert!(!d.showing_previous_catalog());
+        d.finish(request, Err("상세 조회 실패"), Instant::now());
+        assert!(!d.showing_previous_catalog());
+        assert_eq!(d.error, Some("상세 조회 실패"));
+        assert!(d.begin(&Request::List));
+        assert!(d.showing_previous_catalog());
+        d.finish(Request::List, Ok(Reply::Accepted), Instant::now());
+        assert!(d.showing_previous_catalog());
+    }
+
+    #[test]
     fn catalog_filters_survive_returning_to_a_project_with_no_environments() {
         let mut d = Data {
             filter: Some(Kind::Compose),
