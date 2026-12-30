@@ -400,6 +400,35 @@ mod tests {
     }
 
     #[test]
+    fn unknown_memory_counts_only_matching_project_members_after_refresh() {
+        let mut docker = snapshot();
+        docker.items[2].image = "other".into();
+        let api = docker.items[0].identifier().to_owned();
+        let db = docker.items[1].identifier().to_owned();
+        docker.usage.get_mut(&api).unwrap().1 = "9MiB / 10MiB".into();
+        let view = View::Members(Some("shop".into()));
+        let mut list = List {
+            scope: Scope::MemoryUnknown,
+            order: Order::Name,
+        };
+        // 검색어에는 shop-dev도 일치하지만, 선택한 그룹과 이미지가 모두 맞아야 한다.
+        let (rows, counts) = list.select_with_counts(&docker, "SHOP demo", |c| view.matches(c));
+        assert_eq!((counts.high, counts.below, counts.unknown), (1, 0, 1));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].item.identifier(), db);
+
+        docker.usage.get_mut(&db).unwrap().1 = "4MiB / 10MiB".into();
+        let (rows, counts) = list.select_with_counts(&docker, "SHOP demo", |c| view.matches(c));
+        assert!(rows.is_empty());
+        assert_eq!((counts.high, counts.below, counts.unknown), (1, 1, 0));
+        list.scope = Scope::MemoryPressure;
+        let (rows, counts) = list.select_with_counts(&docker, "SHOP demo", |c| view.matches(c));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].item.identifier(), api);
+        assert_eq!((counts.high, counts.below, counts.unknown), (1, 1, 0));
+    }
+
+    #[test]
     fn headroom_ranks_projects_by_the_tightest_measured_member_after_filtering() {
         let mut docker = snapshot();
         for (idx, value) in [

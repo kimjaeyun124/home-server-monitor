@@ -386,6 +386,39 @@ mod tests {
     }
 
     #[test]
+    fn unknown_memory_counts_live_ratios_without_treating_zero_as_missing() {
+        let mut docker = inventory();
+        for (id, value) in [
+            ("A", "8495B / 10000B"),
+            ("b", "1.2 GiB"),
+            ("c", "0B / 1MiB"),
+            ("d", "-- / 1MiB"),
+        ] {
+            docker.usage.get_mut(&id.repeat(64)).unwrap().1 = value.into();
+        }
+        let mut list = List {
+            scope: Scope::MemoryPressure,
+            order: Order::Memory,
+        };
+        let (alerts, counts) = list.select_with_counts(&docker, "", |_| true);
+        assert_eq!(ids(alerts), "A");
+        assert_eq!((counts.high, counts.below, counts.unknown), (1, 1, 2));
+
+        list.scope = Scope::MemoryUnknown;
+        let (missing, counts) = list.select_with_counts(&docker, "", |_| true);
+        assert_eq!((counts.high, counts.below, counts.unknown), (1, 1, 2));
+        assert_eq!(missing[0].memory.unwrap().0, "1.2 GiB");
+        assert!(missing[1].memory.is_none());
+        assert_eq!(ids(missing), "bd");
+
+        docker.usage.remove(&"A".repeat(64));
+        docker.usage.get_mut(&"c".repeat(64)).unwrap().1 = "0B / 0B".into();
+        let (missing, counts) = list.select_with_counts(&docker, "", |_| true);
+        assert_eq!((counts.high, counts.below, counts.unknown), (0, 0, 4));
+        assert_eq!(ids(missing), "bcAd");
+    }
+
+    #[test]
     fn pressure_does_not_guess_an_unknown_usage_or_limit() {
         let mut docker = inventory();
         let list = List {
