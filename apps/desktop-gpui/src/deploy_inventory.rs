@@ -19,6 +19,11 @@ pub struct Container {
     pub created: String,
 }
 
+pub struct ServiceContainer {
+    pub container: Container,
+    pub health: Option<super::Health>,
+}
+
 pub struct Service {
     pub id: String,
     pub name: String,
@@ -40,6 +45,7 @@ pub struct Catalog {
     pub local: Vec<Container>,
     pub partial: bool,
     health_by_id: BTreeMap<String, super::Health>,
+    service_containers: BTreeMap<String, Vec<ServiceContainer>>,
 }
 
 impl Catalog {
@@ -47,23 +53,46 @@ impl Catalog {
         self.health_by_id.get(id).copied()
     }
 
-    // 로그는 같은 그룹에서 확인한 전체 ID로만 연다. 교체된 동명 컨테이너는 포함하지 않는다.
-    pub fn log_target(&self, project: Option<&str>, id: &str) -> Option<super::Target> {
-        if !valid_id(id) {
+    pub fn service_containers(&self, service: &str) -> &[ServiceContainer] {
+        self.service_containers
+            .get(service)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn service_log_target(&self, service: &str, id: &str) -> Option<super::Target> {
+        if !self.services.iter().any(|s| s.id == service) {
             return None;
         }
+        let item = self
+            .service_containers(service)
+            .iter()
+            .find(|item| item.container.id == id)?;
+        item.container.logs(None, item.health)
+    }
+
+    // 로그는 같은 그룹에서 확인한 전체 ID로만 연다. 교체된 동명 컨테이너는 포함하지 않는다.
+    pub fn log_target(&self, project: Option<&str>, id: &str) -> Option<super::Target> {
         let items = match project {
             Some(name) => self.compose.get(name)?,
             None => &self.local,
         };
         let c = items.iter().find(|item| item.id == id)?;
+        c.logs(project, self.health(&c.id))
+    }
+}
+
+impl Container {
+    fn logs(&self, project: Option<&str>, health: Option<super::Health>) -> Option<super::Target> {
+        if !valid_id(&self.id) {
+            return None;
+        }
         Some(super::Target::Logs(super::Container {
-            id: c.id.clone(),
-            name: c.name.clone(),
-            state: c.state.clone(),
-            health: self.health(&c.id),
+            id: self.id.clone(),
+            name: self.name.clone(),
+            state: self.state.clone(),
+            health,
             project: project.map(str::to_owned),
-            image: c.image.clone(),
+            image: self.image.clone(),
         }))
     }
 }
@@ -103,17 +132,12 @@ fn parse(data: &[u8]) -> Result<Catalog> {
     let raw = std::str::from_utf8(data).map_err(|_| INVALID)?;
     let (local, swarm) = raw.split_once('\x1e').ok_or(INVALID)?;
     let mut result = Catalog::default();
-    let mut ids = HashSet::new();
     let mut lines = swarm.lines();
     match lines.next() {
         Some("manager") if !swarm.contains('\x1e') => {
             for line in lines {
                 let [id, name, image, replicas] = fields(line)?;
-                if !swarm_id(&id)
-                    || !ids.insert(id[..12].to_owned())
-                    || name.is_empty()
-                    || ids.len() > 2048
-                {
+                if !swarm_id(&id) || name.is_empty() || result.services.len() >= 2048 {
                     return Err(INVALID);
                 }
                 result.services.push(Service {
@@ -128,6 +152,15 @@ fn parse(data: &[u8]) -> Result<Catalog> {
         Some("inactive") => {}
         Some("partial" | "manager") => result.partial = true,
         _ => return Err(INVALID),
+    }
+    let mut groups = BTreeMap::new();
+    for service in &result.services {
+        if groups
+            .insert(&service.id[..12], (service, Vec::new()))
+            .is_some()
+        {
+            return Err(INVALID);
+        }
     }
     let mut container_ids = HashSet::new();
     for (i, line) in local.lines().enumerate() {
@@ -149,13 +182,7 @@ fn parse(data: &[u8]) -> Result<Catalog> {
         {
             return Err(INVALID);
         }
-        // 관리 노드의 목록에 실제로 있는 서비스만 중복 제거한다.
-        if swarm_id(&service) && ids.contains(&service[..12]) {
-            continue;
-        }
-        if let Some(health) = super::Health::from_status(&state, &status) {
-            result.health_by_id.insert(id.clone(), health);
-        }
+        let health = super::Health::from_status(&state, &status);
         let container = Container {
             id,
             name,
@@ -163,6 +190,16 @@ fn parse(data: &[u8]) -> Result<Catalog> {
             state,
             created,
         };
+        // 서비스 행과 중복 집계하지 않고, 같은 응답 안의 ID 충돌을 모두 확인한 뒤 연결한다.
+        if swarm_id(&service)
+            && let Some((_, rows)) = groups.get_mut(&service[..12])
+        {
+            rows.push((service, swarm_name, ServiceContainer { container, health }));
+            continue;
+        }
+        if let Some(health) = health {
+            result.health_by_id.insert(container.id.clone(), health);
+        }
         if !service.is_empty() || !swarm_name.is_empty() {
             result.partial = true;
             result.local.push(container);
@@ -171,6 +208,32 @@ fn parse(data: &[u8]) -> Result<Catalog> {
         } else {
             result.compose.entry(project).or_default().push(container);
         }
+    }
+    for (service, rows) in groups.into_values() {
+        if rows.is_empty() {
+            continue;
+        }
+        // 12자리 ID는 해당 접두사에 서로 다른 전체 ID가 보이지 않을 때만 신뢰한다.
+        let ambiguous = rows
+            .iter()
+            .map(|(id, ..)| id.as_str())
+            .chain([service.id.as_str()])
+            .filter(|id| id.len() == 25)
+            .collect::<HashSet<_>>()
+            .len()
+            > 1;
+        let items = rows
+            .into_iter()
+            .filter_map(|(id, name, item)| {
+                let matches = if service.id.len() == 25 && id.len() == 25 {
+                    service.id == id
+                } else {
+                    !ambiguous
+                };
+                (matches && (name.is_empty() || name == service.name)).then_some(item)
+            })
+            .collect();
+        result.service_containers.insert(service.id.clone(), items);
     }
     Ok(result)
 }
@@ -291,6 +354,118 @@ mod tests {
         assert_eq!(catalog.local.len(), 2);
         for id in ["a", "b", "c"] {
             assert_eq!(catalog.health(&id.repeat(64)), None);
+        }
+    }
+
+    #[test]
+    fn service_prefixes_must_be_unambiguous_unless_both_ids_are_complete() {
+        let full = "s".repeat(25);
+        let short = &full[..12];
+        let other = format!("{}x", &full[..24]);
+        let rows = [
+            container('a', "", &full),
+            container('b', "", &other),
+            container('c', "", short),
+        ];
+        let snapshot = |service: &str, rows: &[String]| {
+            let data = format!(
+                "{}\n\x1emanager\n[\"{service}\",\"web\",\"demo\",\"1/1\"]",
+                rows.join("\n")
+            );
+            Catalog::from_test_snapshot(data.as_bytes())
+        };
+        for service in [short, full.as_str()] {
+            // 8열 응답의 축약 라벨도 충돌이 없으면 같은 서비스의 컨테이너로 인정한다.
+            assert_eq!(
+                snapshot(service, &rows[2..])
+                    .service_containers(service)
+                    .len(),
+                1
+            );
+        }
+        let ambiguous = snapshot(short, &rows);
+        assert!(ambiguous.service_containers(short).is_empty());
+        assert!(
+            ambiguous
+                .service_log_target(short, &"a".repeat(64))
+                .is_none()
+        );
+        let exact = snapshot(&full, &rows);
+        assert_eq!(exact.service_containers(&full).len(), 1);
+        assert_eq!(
+            exact.service_containers(&full)[0].container.id,
+            "a".repeat(64)
+        );
+        assert!(exact.service_log_target(short, &"a".repeat(64)).is_none());
+        let duplicate = format!(
+            "\x1emanager\n[\"{full}\",\"web\",\"demo\",\"1/1\"]\n[\"{other}\",\"db\",\"demo\",\"1/1\"]"
+        );
+        assert!(parse(duplicate.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn same_name_never_substitutes_for_current_service_and_full_container_ids() {
+        let old = "a".repeat(64);
+        let new = format!("{}b", &old[..63]);
+        let snapshot = |id: &str, service: &str, name: &str| {
+            let data = format!(
+                "[\"{id}\",\"web.1\",\"demo\",\"running\",\"now\",\"\",\"{service}\",\"{name}\"]\n\
+                 \x1emanager\n[\"aaaaaaaaaaaa\",\"web\",\"demo\",\"1/1\"]\n[\"bbbbbbbbbbbb\",\"db\",\"demo\",\"1/1\"]"
+            );
+            Catalog::from_test_snapshot(data.as_bytes())
+        };
+        let web = "aaaaaaaaaaaa";
+        let db = "bbbbbbbbbbbb";
+        let current = snapshot(&new, web, "web");
+        assert!(current.service_log_target(web, &new).is_some());
+        for id in [&old[..], &new[..12], "web.1"] {
+            assert!(current.service_log_target(web, id).is_none());
+        }
+        assert!(current.service_log_target(db, &new).is_none());
+        for (service, name) in [
+            (db, "db"),
+            (web, "db"),
+            ("", "web"),
+            ("aaaaaaaaaaa!", "web"),
+        ] {
+            let catalog = snapshot(&old, service, name);
+            assert!(catalog.service_containers(web).is_empty());
+            assert!(catalog.service_log_target(web, &old).is_none());
+        }
+    }
+
+    #[test]
+    fn service_logs_use_current_state_and_health_without_exposing_a_local_log_target() {
+        let full = "s".repeat(25);
+        let short = &full[..12];
+        let rows = [
+            with_status(container('a', "", &full), "Up 1 hour (unhealthy)"),
+            with_status(
+                container('b', "", &full).replace("running", "exited"),
+                "Up 1 hour (healthy)",
+            ),
+        ]
+        .join("\n");
+        let data = format!("{rows}\n\x1emanager\n[\"{short}\",\"web\",\"demo\",\"4/4\"]");
+        let catalog = Catalog::from_test_snapshot(data.as_bytes());
+        let items = catalog.service_containers(short);
+        assert_eq!(items.len(), 2);
+        for (item, health, suffix) in [
+            (&items[0], Some(Health::Unhealthy), "--tail 100 --follow"),
+            (&items[1], None, "--tail 100"),
+        ] {
+            let id = &item.container.id;
+            assert_eq!(item.health, health);
+            assert!(catalog.log_target(None, id).is_none());
+            let target = catalog.service_log_target(short, id).unwrap();
+            assert!(target.read_only());
+            assert!(
+                target
+                    .command()
+                    .unwrap()
+                    .ends_with(&format!("{suffix} {id}"))
+            );
+            assert!(matches!(target, Target::Logs(c) if c.health == health && c.project.is_none()));
         }
     }
 

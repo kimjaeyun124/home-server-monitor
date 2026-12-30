@@ -21,15 +21,41 @@ enum Tab {
     Dokploy,
 }
 
+#[derive(Clone)]
 struct LogOrigin {
     project: Option<String>,
     id: String,
     page: usize,
 }
 
+#[derive(Clone)]
+enum LogReturn {
+    Container(LogOrigin),
+    Service { service: String, container: String },
+}
+
+impl LogReturn {
+    fn target(&self, panel: &Panel, page: Page) -> Option<crate::ssh::Target> {
+        let catalog = panel.catalog.as_ref()?;
+        match self {
+            Self::Container(origin)
+                if page != Page::Docker || panel.selection.opened(&origin.id) =>
+            {
+                catalog.log_target(origin.project.as_deref(), &origin.id)
+            }
+            Self::Service { service, container }
+                if page == Page::Terminal && panel.selection.opened(service) =>
+            {
+                catalog.service_log_target(service, container)
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct Panel {
     tab: Tab,
-    log_origin: Option<LogOrigin>,
+    log_origin: Option<LogReturn>,
     search: Entity<Input>,
     filter: Filter,
     selection: runtime_details::Selection,
@@ -220,9 +246,26 @@ fn container_line(
     session: Option<&std::sync::Weak<()>>,
     cx: &Context<Dashboard>,
 ) -> Div {
+    let origin = LogReturn::Container(LogOrigin {
+        project: project.map(str::to_owned),
+        id: c.id.clone(),
+        page: p.filter.page,
+    });
+    let health = p.catalog.as_ref().and_then(|catalog| catalog.health(&c.id));
+    runtime_container(p, c, origin, health, session, cx)
+}
+
+fn runtime_container(
+    p: &Panel,
+    c: &Container,
+    origin: LogReturn,
+    health: Option<crate::ssh::Health>,
+    session: Option<&std::sync::Weak<()>>,
+    cx: &Context<Dashboard>,
+) -> Div {
     use crate::ssh::Health;
     let (status, color) = match c.state.as_str() {
-        "running" => match p.catalog.as_ref().and_then(|catalog| catalog.health(&c.id)) {
+        "running" => match health {
             Some(Health::Unhealthy) => ("실행 · 검사 실패", ORANGE),
             Some(Health::Starting) => ("실행 · 검사 중", MUTED),
             Some(Health::Healthy) => ("실행 · 검사 정상", GREEN),
@@ -235,6 +278,20 @@ fn container_line(
         "restarting" => ("재시작 중", ORANGE),
         _ => (c.state.as_str(), MUTED),
     };
+    let nested = matches!(origin, LogReturn::Service { .. });
+    let name = if nested {
+        // 서비스가 선택된 상태를 유지하면서 긴 작업명과 전체 컨테이너 ID를 확인할 수 있게 한다.
+        let tip = format!("{}  ·  {}", c.name, c.id);
+        bold(c.name.clone(), 13.)
+            .truncate()
+            .id(SharedString::from(format!(
+                "runtime-service-container-{}",
+                c.id
+            )))
+            .tooltip(move |_, cx| cx.new(|_| console::ToolLabel(tip.clone().into())).into())
+    } else {
+        p.selection.name(&c.id, &c.name, 13., cx)
+    };
     let line = row()
         .gap(px(9.))
         .border_t_1()
@@ -246,7 +303,7 @@ fn container_line(
                 .flex_1()
                 .min_w_0()
                 .gap(px(3.))
-                .child(p.selection.name(&c.id, &c.name, 13., cx))
+                .child(name)
                 .child(label(c.image.clone(), 12., MUTED).truncate())
                 .child(
                     label(
@@ -259,29 +316,29 @@ fn container_line(
         )
         .child(dot(color))
         .child(label(status.to_owned(), 12., color));
-    let content = |line| p.inspected(line, &c.id, &c.name, &c.image, cx);
+    let content = |line| {
+        if nested {
+            line
+        } else {
+            p.inspected(line, &c.id, &c.name, &c.image, cx)
+        }
+    };
     let Some(session) = session else {
         return content(line);
     };
     let open = |page: Page| {
         let session = session.clone();
         let id = c.id.clone();
-        let project = project.map(str::to_owned);
+        let origin = origin.clone();
         cx.listener(move |this, event: &ClickEvent, w, cx| {
             if event.click_count() == 1
                 && this.page == Page::Deployments
                 && this.delivery.runtime()
-                && (page != Page::Docker || this.delivery.selection.opened(&id))
                 && let Some(route) = this.pve.route(this.monitor.read(cx))
                 && session.ptr_eq(&route.session)
-                && let Some(catalog) = &this.delivery.catalog
-                && let Some(target) = catalog.log_target(project.as_deref(), &id)
+                && let Some(target) = origin.target(&this.delivery, page)
             {
-                this.delivery.log_origin = Some(LogOrigin {
-                    project: project.clone(),
-                    id: id.clone(),
-                    page: this.delivery.filter.page,
-                });
+                this.delivery.log_origin = Some(origin.clone());
                 if page == Page::Docker {
                     this.guest_tools.filter_by_container_id(&id, cx);
                     this.guest_navigate(Page::Docker, w, cx);
@@ -310,7 +367,7 @@ fn container_line(
             .on_click(open(Page::Terminal)),
         ),
     )
-    .when(p.selection.opened(&c.id), |detail| {
+    .when(!nested && p.selection.opened(&c.id), |detail| {
         detail.child(
             row().justify_end().child(
                 button("runtime-docker", "Docker에서 보기", false)
@@ -494,11 +551,21 @@ impl Dashboard {
                     && let Some(catalog) = &p.catalog
                 {
                     let query = &p.search.read(cx).text;
-                    if let Some(origin) = p.log_origin.take() {
-                        p.selection
-                            .restore_log(&mut p.filter, catalog, query, origin);
-                    } else {
-                        p.selection.restore(&mut p.filter, catalog, query);
+                    match p.log_origin.take() {
+                        Some(LogReturn::Container(origin)) => {
+                            p.selection
+                                .restore_log(&mut p.filter, catalog, query, origin);
+                        }
+                        Some(LogReturn::Service { service, container }) => {
+                            p.selection.restore_service_log(
+                                &mut p.filter,
+                                catalog,
+                                query,
+                                service,
+                                &container,
+                            );
+                        }
+                        None => p.selection.restore(&mut p.filter, catalog, query),
                     }
                 }
                 cx.notify();
@@ -854,7 +921,7 @@ impl Dashboard {
                         .child(p.selection.name(&svc.id, &svc.name, 15., cx).flex_1())
                         .child(
                             label(
-                                format!("복제본 {}", svc.replicas),
+                                format!("전체 복제본 {}", svc.replicas),
                                 12.,
                                 if shortfall(&svc.replicas) {
                                     ORANGE
@@ -882,6 +949,14 @@ impl Dashboard {
                 .p(px(15.))
                 .gap(px(9.))
                 .child(p.inspected(summary, &svc.id, &svc.name, &svc.image, cx));
+            if selected == Some(svc.id.as_str()) {
+                service = service.child(p.service_containers(
+                    &svc.id,
+                    c.service_containers(&svc.id),
+                    session.as_ref(),
+                    cx,
+                ));
+            }
             if let Some(error) = error {
                 service = service.child(history_error(error));
             }
@@ -939,6 +1014,41 @@ impl Dashboard {
 mod tests {
     use super::*;
     use crate::ssh::inventory::Service;
+
+    #[test]
+    fn local_tasks_do_not_change_service_totals_filters_or_keyboard_history_targets() {
+        let rows = format!(
+            "[\"{}\",\"web.1\",\"demo\",\"running\",\"now\",\"\",\"aaaaaaaaaaaa\",\"web\",\"Up 1 hour (unhealthy)\"]\n\
+             [\"{}\",\"web.2\",\"demo\",\"exited\",\"now\",\"\",\"aaaaaaaaaaaa\",\"web\"]\n\
+             [\"{}\",\"worker\",\"demo\",\"running\",\"now\",\"site\",\"\",\"\"]\n\
+             [\"{}\",\"cache\",\"demo\",\"running\",\"now\",\"\",\"\",\"\"]\n\
+             \x1emanager\n[\"aaaaaaaaaaaa\",\"web\",\"demo\",\"4/4\"]\n[\"bbbbbbbbbbbb\",\"db\",\"demo\",\"1/2\"]",
+            "a".repeat(64),
+            "b".repeat(64),
+            "c".repeat(64),
+            "d".repeat(64)
+        );
+        let catalog = Catalog::from_test_snapshot(rows.as_bytes());
+        let mut filter = Filter::default();
+        let results = filter.select(&catalog, "");
+        assert_eq!((results.count, results.attention), (4, 1));
+        assert_eq!(results.compose["site"].len(), 1);
+        assert_eq!(results.local.len(), 1);
+        assert_eq!(filter.select(&catalog, "검사:실패").count, 0);
+        assert_eq!(filter.select(&catalog, "web.1").count, 0);
+        filter.scope = Scope::Swarm;
+        let swarm = filter.select(&catalog, "");
+        assert_eq!(swarm.count, 2);
+        let mut selection = runtime_details::Selection::default();
+        for (index, id, replicas, local) in
+            [(0, "bbbbbbbbbbbb", "1/2", 0), (1, "aaaaaaaaaaaa", "4/4", 2)]
+        {
+            selection.step(&mut filter, &catalog, "", false);
+            assert_eq!(selected_service(&swarm, &selection), Some(id));
+            assert_eq!(catalog.service_containers(id).len(), local);
+            assert_eq!(swarm.services[index].1.replicas, replicas);
+        }
+    }
 
     #[test]
     fn history_requires_the_selected_service_id_on_the_visible_page() {

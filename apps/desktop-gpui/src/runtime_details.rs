@@ -3,9 +3,12 @@ use super::*;
 use runtime_filter::Origin;
 use std::cell::Cell;
 
+const SERVICE_PAGE: usize = 5;
+
 #[derive(Default)]
 pub(super) struct Selection {
     id: Option<String>,
+    service_page: usize,
     pending: Option<Origin>,
     copied: Option<&'static str>,
     reveal: Cell<bool>,
@@ -25,6 +28,7 @@ impl Selection {
     fn set(&mut self, id: Option<String>) {
         self.reveal.set(id.is_some());
         self.id = id;
+        self.service_page = 0;
         self.pending = None;
         self.copied = None;
     }
@@ -72,6 +76,27 @@ impl Selection {
             id: origin.id,
         });
         self.restore(filter, catalog, query);
+    }
+
+    pub(super) fn restore_service_log(
+        &mut self,
+        filter: &mut Filter,
+        catalog: &Catalog,
+        query: &str,
+        service: String,
+        container: &str,
+    ) {
+        self.pending = Some(Origin::Service(service.clone()));
+        self.restore(filter, catalog, query);
+        // 서비스는 그대로여도 교체된 컨테이너의 이름이나 이전 행 번호로 페이지를 찾지 않는다.
+        if self.opened(&service) {
+            self.service_page = catalog
+                .service_containers(&service)
+                .iter()
+                .position(|item| item.container.id == container)
+                .unwrap_or_default()
+                / SERVICE_PAGE;
+        }
     }
 
     pub(super) fn restore(&mut self, filter: &mut Filter, catalog: &Catalog, query: &str) {
@@ -224,6 +249,68 @@ impl Selection {
 }
 
 impl Panel {
+    pub(super) fn service_containers(
+        &self,
+        service: &str,
+        items: &[inventory::ServiceContainer],
+        session: Option<&std::sync::Weak<()>>,
+        cx: &Context<Dashboard>,
+    ) -> Div {
+        let pages = items.len().div_ceil(SERVICE_PAGE);
+        let page = self.selection.service_page.min(pages.saturating_sub(1));
+        let turn = |id, title, target| {
+            let service = service.to_owned();
+            button(id, title, false)
+                .role(gpui::Role::Button)
+                .aria_label(format!("이 게스트의 컨테이너 {title} 페이지"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let p = &mut this.delivery;
+                    if p.runtime() && p.selection.opened(&service) {
+                        p.selection.service_page = target;
+                        cx.notify();
+                    }
+                }))
+        };
+        let header = row()
+            .gap(px(6.))
+            .flex_wrap()
+            .child(bold(format!("이 게스트의 컨테이너 {}개", items.len()), 13.))
+            .when(pages > 1, |r| {
+                r.child(div().ml_auto())
+                    .when(page > 0, |r| {
+                        r.child(turn("service-prev", "이전", page - 1))
+                    })
+                    .child(label(format!("{} / {pages}", page + 1), 12., MUTED))
+                    .when(page + 1 < pages, |r| {
+                        r.child(turn("service-next", "다음", page + 1))
+                    })
+            });
+        col()
+            .gap(px(9.))
+            .flex_shrink_0()
+            .child(header)
+            .when(items.is_empty(), |v| {
+                v.child(label(
+                    "다른 노드의 복제본은 이 목록에 표시되지 않습니다.",
+                    12.,
+                    MUTED,
+                ))
+            })
+            .children(
+                items
+                    .iter()
+                    .skip(page * SERVICE_PAGE)
+                    .take(SERVICE_PAGE)
+                    .map(|item| {
+                        let origin = LogReturn::Service {
+                            service: service.to_owned(),
+                            container: item.container.id.clone(),
+                        };
+                        runtime_container(self, &item.container, origin, item.health, session, cx)
+                    }),
+            )
+    }
+
     pub(super) fn inspected(
         &self,
         summary: Div,
@@ -372,6 +459,49 @@ mod tests {
                 assert!(selected.id.is_none());
             }
         }
+    }
+
+    #[test]
+    fn service_log_return_follows_both_pages_by_id_and_never_reopens_a_replacement() {
+        let service = "aaaaaaaaaaaa";
+        let target = container(1).id;
+        let snapshot = |sid: &str, last: usize| {
+            let mut data = String::new();
+            for i in (2..=SERVICE_PAGE + 1).chain([last]) {
+                let slot = if i == last { 1 } else { i };
+                data += &format!(
+                    "[\"{i:064x}\",\"web.{slot}\",\"demo\",\"running\",\"now\",\"\",\"{sid}\",\"web\"]\n"
+                );
+            }
+            data += &format!("\x1emanager\n[\"{sid}\",\"web\",\"demo\",\"6/6\"]");
+            let mut catalog = Catalog::from_test_snapshot(data.as_bytes());
+            catalog
+                .compose
+                .insert("site".into(), (100..100 + PAGE).map(container).collect());
+            catalog
+        };
+        let mut selection = Selection::default();
+        let mut filter = Filter::default();
+        selection.set(Some(container(4).id));
+        selection.begin_refresh(&mixed());
+        let current = snapshot(service, 1);
+        selection.restore_service_log(&mut filter, &current, "", service.into(), &target);
+        assert!(selection.opened(service) && selection.reveal.get());
+        assert_eq!((filter.page, selection.service_page), (1, 1));
+        assert!(selection.pending.is_none());
+
+        // 같은 서비스에 이름과 앞 63자리가 같은 대체 컨테이너가 생겨도 그 페이지를 선택하지 않는다.
+        let replaced = snapshot(service, SERVICE_PAGE + 2);
+        selection.restore_service_log(&mut filter, &replaced, "", service.into(), &target);
+        assert!(selection.opened(service));
+        assert_eq!((filter.page, selection.service_page), (1, 0));
+
+        let other_service = snapshot("bbbbbbbbbbbb", 1);
+        selection.restore_service_log(&mut filter, &other_service, "", service.into(), &target);
+        assert!(selection.id.is_none() && !selection.reveal.get());
+        selection.restore_service_log(&mut filter, &current, "미일치", service.into(), &target);
+        assert!(selection.id.is_none() && !selection.reveal.get());
+        assert_eq!(filter.page, 0);
     }
 
     #[test]
