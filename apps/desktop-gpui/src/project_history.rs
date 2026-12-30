@@ -180,6 +180,19 @@ impl HistoryCursor {
         (matches.next().is_none() && i / PER_PAGE == self.page(rows.len())).then_some(i)
     }
 
+    fn click(&mut self, rows: &[Entry<'_>], name: &str, id: &str) {
+        // 복귀할 때는 키보드 이동 대신 사용자가 보던 스크롤 위치를 유지한다.
+        self.reveal.set(false);
+        self.selected = (!id.trim().is_empty()).then(|| (name.into(), id.into()));
+        // 로그 조회는 필터 전 프로젝트 이력에서 ID를 찾으므로 숨겨진 중복도 제외한다.
+        if !self.position(rows).is_some_and(|i| {
+            let history = &rows[i].project.history;
+            history.iter().filter(|e| e.id == id).count() == 1
+        }) {
+            self.selected = None;
+        }
+    }
+
     fn search(&mut self, zone: Zone, all: &[Project], text: &str, scope: Scope, days: &Days) {
         *self = Self::default();
         if text.trim().is_empty() && !days.filtered() {
@@ -672,6 +685,23 @@ impl Dashboard {
                 name: name.clone(),
                 target: e.id.clone(),
             };
+            let project = name.clone();
+            let id = e.id.clone();
+            let remember =
+                move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                    let p = &mut this.projects;
+                    if let Some(t) = &mut p.timeline {
+                        let mut rows = Entry::select(
+                            p.zone,
+                            p.list.as_deref().unwrap_or_default(),
+                            &t.search.read(cx).text,
+                            t.scope,
+                        );
+                        t.days.apply(p.zone, &mut rows);
+                        t.cursor.click(&rows, &project, &id);
+                        cx.notify();
+                    }
+                };
             let detail = format!("{}  ·  {}", name, e.version);
             let color = match e.status.as_str() {
                 "성공" => GREEN,
@@ -742,22 +772,26 @@ impl Dashboard {
                                     )
                                     .child(label(self.projects.zone.display(&e.time), 11., MUTED)),
                             )
+                            .on_click(cx.listener(remember.clone()))
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.projects.select_row(name.clone());
                                 w.focus(&this.focus, cx);
                                 cx.notify();
                             })),
                     )
-                    .child(self.project_button(
-                        ("history-log", i),
-                        if latest_failures {
-                            "실패 로그"
-                        } else {
-                            "로그"
-                        },
-                        target,
-                        cx,
-                    )),
+                    .child(
+                        self.project_button(
+                            ("history-log", i),
+                            if latest_failures {
+                                "실패 로그"
+                            } else {
+                                "로그"
+                            },
+                            target,
+                            cx,
+                        )
+                        .on_click(cx.listener(remember)),
+                    ),
             );
             if let Some(failure) = entry.failure {
                 panel = panel.child(self.failure_context(i, entry.project, failure, cx));
@@ -792,6 +826,62 @@ mod tests {
             history,
         }
     }
+    #[test]
+    fn clicking_another_row_keeps_the_page_but_replaces_the_keyboard_target() {
+        let all = [project(
+            "api",
+            (0..PER_PAGE + 3)
+                .map(|i| record(&format!("job-{i}"), "배포", "성공", "26 12:00"))
+                .collect(),
+        )];
+        let rows = Entry::select(Zone::Utc, &all, "", Scope::All);
+        let mut c = HistoryCursor {
+            page: 1,
+            ..Default::default()
+        };
+        c.step(&rows, false);
+        assert_eq!(c.position(&rows), Some(PER_PAGE));
+        assert!(c.reveal.get());
+        c.click(&rows, "api", &rows[PER_PAGE + 2].event.id);
+        assert_eq!(c.page, 1);
+        assert_eq!(c.position(&rows), Some(PER_PAGE + 2));
+        assert!(!c.reveal.get());
+        c.click(&rows, "api", &rows[0].event.id);
+        assert_eq!(c.page, 1);
+        assert!(c.selected.is_none());
+    }
+
+    #[test]
+    fn a_clicked_run_must_be_unique_to_its_project_and_still_present() {
+        let run = |id| record(id, "자동 배포", "성공", "26 12:00");
+        let all = [
+            project(
+                "web",
+                vec![run("common"), run("dup"), run("dup"), run(""), run(" ")],
+            ),
+            project("db", vec![run("common")]),
+        ];
+        let rows = Entry::select(Zone::Utc, &all, "", Scope::All);
+        let mut c = HistoryCursor::default();
+        // 필터로 한 행만 남아도 실제 로그 요청에서 두 실행을 구분할 수 없다.
+        let hit = rows.iter().find(|r| r.event.id == "dup").unwrap();
+        c.click(std::slice::from_ref(hit), "web", "dup");
+        assert!(c.selected.is_none());
+        for (name, id) in [
+            ("web", "dup"),
+            ("web", ""),
+            ("web", " "),
+            ("web", "gone"),
+            ("unknown", "common"),
+        ] {
+            c.click(&rows, "db", "common");
+            let row = &rows[c.position(&rows).unwrap()];
+            assert_eq!(row.project.name, "db");
+            c.click(&rows, name, id);
+            assert!(c.selected.is_none(), "{name}/{id}");
+        }
+    }
+
     #[test]
     fn crosses_partial_pages_in_both_directions_and_clamps_to_the_ends() {
         let all = [project(
