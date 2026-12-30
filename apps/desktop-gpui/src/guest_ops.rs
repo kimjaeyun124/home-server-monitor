@@ -90,6 +90,8 @@ fn parse_docker(data: &[u8]) -> Result<Docker> {
     Ok(Docker { items, usage })
 }
 
+pub(crate) const VOLUME_LIMIT: usize = 64;
+
 pub struct Volume {
     pub mount: String,
     pub used: u64,
@@ -132,7 +134,7 @@ fn volumes(bytes: &[u8]) -> Result<Vec<Volume>> {
             total,
             available,
         });
-        if rows.len() == 64 {
+        if rows.len() == VOLUME_LIMIT {
             break;
         }
     }
@@ -248,5 +250,22 @@ mod tests {
         assert_eq!((list[0].total, list[0].used), (8192 * 1024, 1024 * 1024));
         assert_eq!(list[1].mount, "/media/My Disk");
         assert!(volumes(b"fs\n/dev/a 0 1 1 1% /").is_err());
+    }
+
+    #[test]
+    fn guest_volume_limit_applies_to_accepted_paths_only() {
+        for n in [63, 64, 65] {
+            let mut input = String::from("fs blocks used available percent mount\n");
+            for i in 0..n {
+                input.push_str("tmpfs 1024 64 960 6% /tmp\n");
+                input.push_str(&format!("/dev/data 1024 64 960 6% /data/{i}\n"));
+            }
+            let listed = volumes(input.as_bytes()).unwrap();
+            assert_eq!(listed.len(), n.min(64));
+            assert_eq!(
+                listed.last().unwrap().mount,
+                format!("/data/{}", n.min(64) - 1)
+            );
+        }
     }
 }
