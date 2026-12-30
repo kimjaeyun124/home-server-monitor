@@ -250,6 +250,19 @@ pub(super) fn target_hint(host: &str, guest: Option<&Guest>) -> String {
     }
 }
 
+fn target_status_color(p: &State, node: bool, paused: bool) -> u32 {
+    if paused || p.error.is_some() || (node && p.node.error.is_some()) {
+        ORANGE
+    } else if p.updated.is_none() {
+        MUTED
+    } else if node && p.node.latest.is_none() {
+        // 서버 목록을 먼저 받아도 본체의 첫 SSH 측정은 아직 진행 중일 수 있다.
+        CPU
+    } else {
+        GREEN
+    }
+}
+
 fn target_status(host: &str, guest: Option<&Guest>, status: &'static str, color: u32) -> Div {
     let tip = target_hint(host, guest);
     // 포인터가 고정돼 있어도 이전 대상의 툴팁을 새 대상에 재사용하지 않는다.
@@ -1358,19 +1371,12 @@ impl Dashboard {
             content = content.child(bold("도메인 · DNS", 21.));
             body = body.child(self.dns_page(m, cx));
         } else {
-            let ssh_error = node && !m.paused && p.error.is_none() && p.node.error.is_some();
             let status = if node {
                 p.node_status(m.paused)
             } else {
                 p.status(m.paused)
             };
-            let color = if p.error.is_some() || m.paused || ssh_error {
-                ORANGE
-            } else if p.updated.is_some() {
-                GREEN
-            } else {
-                MUTED
-            };
+            let color = target_status_color(p, node, m.paused);
             content =
                 content.child(
                     row()
@@ -1764,6 +1770,35 @@ impl Dashboard {
 #[cfg(test)]
 mod target_tests {
     use super::*;
+
+    #[test]
+    fn overview_waits_for_first_node_measurement_after_inventory_connects() {
+        let mut p = State::default();
+        assert_eq!(target_status_color(&p, true, false), MUTED);
+        p.updated = Some("09:15".into());
+        assert_eq!(p.node_status(false), "측정 중");
+        assert_eq!(target_status_color(&p, true, false), CPU);
+        assert_eq!(target_status_color(&p, false, false), GREEN);
+        assert_eq!(target_status_color(&p, true, true), ORANGE);
+
+        p.node.error = Some("SSH");
+        assert_eq!(target_status_color(&p, true, false), ORANGE);
+        assert_eq!(target_status_color(&p, false, false), GREEN);
+        p.node.accept(
+            serde_json::from_value(serde_json::json!({
+                "node":"lab","uptime":60,"cores":4,"load":[0.1,0.2,0.3],
+                "ram":8192,"available":4096,"swap":0,"swap_free":0,
+                "disks":[],"stores":[],"filesystems":[],
+                "counters":{"at":1.0,"ticks":1200,"idle":700,"network":{}}
+            }))
+            .unwrap(),
+        );
+        assert_eq!(p.node_status(false), "연결됨");
+        assert_eq!(target_status_color(&p, true, false), GREEN);
+        p.error = Some("API");
+        assert_eq!(target_status_color(&p, true, false), ORANGE);
+        assert_eq!(target_status_color(&p, false, false), ORANGE);
+    }
 
     fn sample(kind: &str, name: &str) -> Guest {
         serde_json::from_value(serde_json::json!({
