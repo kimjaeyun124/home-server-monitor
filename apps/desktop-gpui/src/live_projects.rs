@@ -5,6 +5,8 @@ use crate::ubuntu::{Container, Snapshot};
 #[path = "project_editor.rs"]
 mod editor;
 use editor::Editor;
+#[path = "project_delete_preview.rs"]
+mod project_delete_preview;
 #[path = "project_history.rs"]
 mod project_history;
 #[path = "project_list.rs"]
@@ -48,6 +50,7 @@ pub(super) struct State {
     busy: bool,
     unconfirmed: bool,
     delete_warnings: Vec<DeleteAttempt>,
+    delete_preview: Option<deploy_client::DeletePreview>,
     error: String,
     message: String,
     check: Option<project_update::Check>,
@@ -85,6 +88,7 @@ impl State {
             busy: false,
             unconfirmed: false,
             delete_warnings: Vec::new(),
+            delete_preview: None,
             error: String::new(),
             message: String::new(),
             check: None,
@@ -150,6 +154,7 @@ impl State {
 
     fn reset_info(&mut self) {
         self.copied_endpoint = None;
+        self.delete_preview = None;
         self.error.clear();
         self.close_check();
         self.log = None;
@@ -165,6 +170,7 @@ impl State {
         cx: &mut Context<Dashboard>,
     ) {
         self.error = result.error;
+        self.delete_preview = result.delete_preview;
         if self.unconfirmed && !self.error.is_empty() {
             return;
         }
@@ -448,7 +454,27 @@ impl Dashboard {
         }
         let history = self.projects.history_link(&req);
         let deletion = DeleteAttempt::for_request(&req);
-        self.projects.reset_info();
+        if let Request::DeletePreview {
+            name,
+            generation,
+            last_event,
+        } = &req
+        {
+            // 확인 화면과 사용자가 고른 옵션은 유지하되 이전 조회값은 즉시 지운다.
+            if !self.monitor.read(cx).pve.active
+                || self.projects.selected.as_ref() != Some(name)
+                || !matches!(&self.projects.pending, Some(Request::Delete {
+                    name: project, generation: version, last_event: event, ..
+                }) if (project, version, event) == (name, generation, last_event))
+            {
+                return;
+            }
+            self.projects.delete_preview = None;
+            self.projects.error.clear();
+            self.projects.scroll.set_offset(Default::default());
+        } else {
+            self.projects.reset_info();
+        }
         self.projects.check = project_update::Check::for_request(&req);
         let model = self.monitor.read(cx);
         let change = req.change().map(|(name, _)| name.to_owned());
@@ -583,8 +609,12 @@ impl Dashboard {
 
     fn back_from_project_review(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let p = &mut self.projects;
-        if p.pending.take().is_none() {
+        let Some(request) = p.pending.take() else {
             return;
+        };
+        if matches!(request, Request::Delete { .. }) {
+            p.delete_preview = None;
+            p.error.clear();
         }
         let origin = p.review_origin.take();
         if let Some(place) = &origin {
@@ -651,6 +681,22 @@ impl Dashboard {
     ) -> Div {
         let p = &self.projects;
         let mut area = col().w_full().gap(px(12.)).flex_shrink_0();
+        if p.busy && matches!(p.pending, Some(Request::Delete { .. })) {
+            return area.child(
+                card()
+                    .p(px(22.))
+                    .gap(px(9.))
+                    .child(bold(
+                        format!("{}  ·  삭제 대상 조회 중", self.project_target(cx)),
+                        15.,
+                    ))
+                    .child(label(
+                        "컨테이너와 저장된 자원을 확인하고 있습니다. 삭제는 실행하지 않습니다.",
+                        12.,
+                        MUTED,
+                    )),
+            );
+        }
         if p.busy {
             return area.child(card().p(px(22.)).gap(px(9.))
                 .child(bold(format!("{}  ·  요청 처리 중", self.project_target(cx)), 15.))
@@ -1137,10 +1183,31 @@ impl Dashboard {
                             ORANGE,
                         ))
                     })
+                    .when_some(project_delete_preview::request(req), |v, preview| {
+                        v.child(self.deletion_inventory(preview, cx))
+                    })
                     .child(bold("추가 삭제 항목", 13.))
                     .child(DeleteResource::Volumes.checkbox(*delete_volumes, cx))
                     .child(DeleteResource::Images.checkbox(*delete_images, cx))
                     .child(label("레지스트리의 이미지와 외부 DNS 레코드는 두 옵션에 관계없이 유지합니다.", 12., MUTED));
+                if !self.projects.error.is_empty() {
+                    can_confirm = false;
+                    view = view.child(label(
+                        "조회에 실패했습니다. 다시 조회하거나 취소한 뒤 목록을 새로고침하세요.",
+                        12.,
+                        ORANGE,
+                    ));
+                } else if !project_delete_preview::allows(
+                    self.projects.delete_preview.as_ref(),
+                    req,
+                ) {
+                    can_confirm = false;
+                    view = view.child(label(
+                        "확인할 수 없는 항목은 보존으로 바꾸거나 다시 조회하세요.",
+                        12.,
+                        ORANGE,
+                    ));
+                }
             } else {
                 view = view.child(label(
                     "삭제 대상이나 배포 상태가 바뀌었습니다. 목록을 다시 조회하세요.",

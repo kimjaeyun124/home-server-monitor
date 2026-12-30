@@ -1,4 +1,7 @@
 """게스트 전용 검사와 상태 제어. SSH 실행과 자동 배포 모두 deploy_g10.py 앞에 결합한다."""
+import stat
+
+
 OWNER = "io.hsp.owner"
 RELEASE = "io.hsp.release"
 CONTROLS = {"start": "시작", "stop": "중지", "redeploy": "재배포"}
@@ -106,7 +109,8 @@ def guest_start():
     if req["op"] in ("publish", "update", "pause", "rollback", "delete") or req["op"] in CONTROLS:
         print("CONFIRM", flush=True)
         require(sys.stdin.buffer.readline(4) == b"OK\n", "대상 게스트가 변경되었습니다.")
-    if VM_SUDO is not None and req["op"] in ("list", "publish", "update", "rollback", "delete", *CONTROLS):
+    if VM_SUDO is not None and req["op"] in ("list", "publish", "update", "rollback", "delete",
+                                           "deletepreview", *CONTROLS):
         vm_deploy_check(listing=req["op"] == "list")
     result = handle(req)
     if "projects" in result:
@@ -373,6 +377,62 @@ def guest_remove_sources(sources):
         run(["docker", "image", "rm", "--no-prune", tag], "로컬 원본 이미지 삭제", cleanup=("image", tag))
         removed += 1
     return removed
+
+
+def guest_preview_names(names):
+    require(all(1 <= len(name) <= 255 and name.isascii() for name in names), CONFLICT)
+    return dict(total=len(names), names=sorted(names)[:12])
+
+
+def guest_delete_preview_data(req, base):
+    name = base.name
+    current = guest_delete_files(base, req)
+    owner = read(base / "owner.json")
+    require(re.fullmatch("[0-9a-f]{32}", owner)
+            and (not current or current.get("owner") == owner), CONFLICT)
+    containers, networks = guest_delete_resources(name, owner, current["release"] if current else None)
+    tags = guest_delete_tags(name, base)
+
+    # 선택 항목의 검사 실패는 대상이 0개인 경우와 구분하고, 부분 목록은 보내지 않는다.
+    try:
+        volumes = guest_delete_volumes(base, owner, containers)
+        require(all(re.fullmatch(f"hsp-{name}_[a-zA-Z0-9._-]+", volume) for volume in volumes), CONFLICT)
+        volumes = guest_preview_names(volumes)
+    except (Failure, OSError, ValueError, LookupError, TypeError, AttributeError):
+        volumes = None
+    try:
+        # 사용 중이거나 다른 태그와 공유하는 이미지는 실제 삭제 단계에서 다시 확인한다.
+        sources = guest_source_images(base, owner)
+        require(all(re.fullmatch(IMAGE, tag, re.ASCII) for tag in sources), CONFLICT)
+        images = guest_preview_names([tag for tag in sources if guest_local_tag(tag) == tag])
+    except (Failure, OSError, ValueError, LookupError, TypeError, AttributeError):
+        images = None
+
+    require(guest_delete_files(base, req) == current and read(base / "owner.json") == owner, CONFLICT)
+    return dict(delete_preview=dict(name=name, generation=req["generation"], last_event=req["last_event"],
+                containers=len(containers), networks=len(networks), tags=len(tags), volumes=volumes, images=images))
+
+
+def guest_delete_preview(req, base):
+    guest_delete_path(base)
+    # 기존 배포 잠금만 공유한다. 잠금이 없던 프로젝트는 조회 중 배포가 시작되면 결과를 버린다.
+    path = ROOT / "deploy.lock"
+    try:
+        before = path.lstat()
+    except FileNotFoundError:
+        result = guest_delete_preview_data(req, base)
+        require(not os.path.lexists(path), CONFLICT)
+        return result
+    require(stat.S_ISREG(before.st_mode) and before.st_uid == os.getuid(), CONFLICT)
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as lock:
+        require(os.path.samestat(before, os.fstat(lock.fileno())), CONFLICT)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Failure("다른 배포가 진행 중입니다. 완료 후 다시 시도하세요.")
+        result = guest_delete_preview_data(req, base)
+        require(os.path.samestat(before, path.lstat()), CONFLICT)
+        return result
 
 
 def guest_delete(req, base):

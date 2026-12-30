@@ -108,6 +108,35 @@ fn exchange(
         drop(input);
         let bytes = line(&mut output, 4 * 1024 * 1024)?;
         let result: Response = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+        // 조회 결과에 다른 작업의 응답이 섞이면 현재 프로젝트 목록과 옵션을 유지한다.
+        if let Request::DeletePreview {
+            name,
+            generation,
+            last_event,
+        } = &req
+        {
+            if result.projects.is_some()
+                || result.branches.is_some()
+                || result.docker_sudo
+                || !result.message.is_empty()
+                || !result.log.is_empty()
+            {
+                return Err(INVALID);
+            }
+            return match &result.delete_preview {
+                Some(preview)
+                    if result.error.is_empty()
+                        && preview.valid_for(name, generation, last_event) =>
+                {
+                    Ok(result)
+                }
+                None if !result.error.is_empty() => Ok(result),
+                _ => Err(INVALID),
+            };
+        }
+        if result.delete_preview.is_some() {
+            return Err(INVALID);
+        }
         if !result.error.is_empty() {
             return Ok(result);
         }
@@ -304,6 +333,55 @@ assert request == dict(op="stop", name="web", generation="current")
         assert_eq!(project.deletion_ids(), None);
         project.history.clear();
         assert_eq!(project.deletion_ids(), None);
+    }
+
+    #[test]
+    fn preview_never_sends_mutation_fields_or_permission_and_only_accepts_the_same_target() {
+        let session = Arc::new(());
+        let target = Arc::downgrade(&session);
+        let request = Request::DeletePreview {
+            name: "web".into(),
+            generation: "current".into(),
+            last_event: "latest".into(),
+        };
+        assert!(request.change().is_none());
+        let run = |reply: serde_json::Value| {
+            let script = format!(
+                r#"import sys,json
+print("HSM-DEPLOY/1", flush=True)
+assert json.loads(input()) == dict(op="deletepreview", name="web", generation="current", last_event="latest")
+assert sys.stdin.read() == ""
+print(r'{}')
+"#,
+                reply
+            );
+            exchange(&mut python(&script), &target, "unused", request.clone())
+        };
+        let reply = serde_json::json!({"delete_preview":{
+            "name":"web", "generation":"current", "last_event":"latest",
+            "containers":2, "networks":1, "tags":3, "volumes":null,
+            "images":{"total":1,"names":["registry.example:5050/app:rc"]}
+        }});
+        let preview = run(reply.clone()).unwrap().delete_preview.unwrap();
+        assert!(preview.volumes.is_none());
+        assert_eq!(
+            preview.images.unwrap().names,
+            ["registry.example:5050/app:rc"]
+        );
+        let failure = run(serde_json::json!({"error":"다시 조회하세요."})).unwrap();
+        assert_eq!(failure.error, "다시 조회하세요.");
+        assert!(failure.delete_preview.is_none());
+        for key in ["name", "generation", "last_event"] {
+            let mut wrong = reply.clone();
+            wrong["delete_preview"][key] = "other".into();
+            assert_eq!(run(wrong).err(), Some(INVALID));
+        }
+        let mut mixed = reply.clone();
+        mixed["projects"] = serde_json::json!([]);
+        assert_eq!(run(mixed).err(), Some(INVALID));
+        assert_eq!(run(serde_json::json!({})).err(), Some(INVALID));
+        drop(session);
+        assert_eq!(run(reply).err(), Some(CHANGED));
     }
 
     #[test]
