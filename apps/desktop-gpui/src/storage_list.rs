@@ -1210,6 +1210,85 @@ mod tests {
     use super::*;
 
     #[test]
+    fn page_target_uses_one_based_numbers_through_the_partial_last_page() {
+        for (count, last) in [(31usize, 2), (60, 2), (61, 3), (20_000, 667)] {
+            let pages = count.div_ceil(PAGE);
+            assert_eq!(page_target("1", false, pages), Some(0));
+            let target = page_target(&last.to_string(), false, pages).unwrap();
+            assert_eq!(target, last - 1);
+            assert_eq!(file_page_range(target, count).end, count);
+            assert_eq!(page_target(&(last + 1).to_string(), false, pages), None);
+        }
+        assert_eq!(page_target("1", false, 0), None);
+        assert_eq!(page_target("1", false, 1), None);
+    }
+
+    #[test]
+    fn page_target_rejects_uncommitted_text_whitespace_signs_and_overflow() {
+        assert_eq!(page_target("2", true, 3), None);
+        assert_eq!(page_target("2", false, 3), Some(1));
+        for text in [
+            "",
+            " ",
+            "0",
+            "00",
+            " 2",
+            "2 ",
+            "1 2",
+            "2\n",
+            "-1",
+            "+2",
+            "2.0",
+            "２",
+            "둘",
+            "2쪽",
+            "18446744073709551616",
+        ] {
+            assert_eq!(page_target(text, false, 12), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn page_target_uses_search_size_and_extension_results_before_pagination() {
+        let entries = (0..96)
+            .map(|i| {
+                let group = if i < 64 { "match" } else { "skip" };
+                let ext = if i < 32 { "txt" } else { "zip" };
+                let bytes = if i == 32 { 32 } else { 33 };
+                serde_json::json!({
+                    "name": format!("{group}-{i}.{ext}"), "kind": "file", "size": bytes,
+                    "modified": 0, "version": "fixture"
+                })
+            })
+            .collect::<Vec<_>>();
+        let list: Listing = serde_json::from_value(serde_json::json!({
+            "folder": {"root": "/fixture", "root_id": "r", "path": [], "id": "r"},
+            "entries": entries, "skipped": 0
+        }))
+        .unwrap();
+        let view = View {
+            scope: Scope::Files,
+            min_bytes: 33,
+            ..View::default()
+        };
+        let mut items = view.items(&list, &Mode::Browse, "match");
+        assert_eq!(items.len(), 63);
+        usage::Panel {
+            selected: Some("zip".into()),
+            ..Default::default()
+        }
+        .filter(&mut items);
+        assert_eq!(items.len(), 31);
+        let pages = items.len().div_ceil(PAGE);
+        assert_eq!(page_target("2", false, pages), Some(1));
+        assert_eq!(page_target("3", false, pages), None);
+        assert_eq!(
+            page_target("3", false, list.entries.len().div_ceil(PAGE)),
+            Some(2)
+        );
+    }
+
+    #[test]
     fn file_pages_clamp_after_filtering_or_removing_the_last_file() {
         for (count, page, expected) in [
             (0, 0, 0..0),
