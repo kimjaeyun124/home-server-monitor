@@ -533,11 +533,13 @@ impl Dashboard {
         {
             return;
         }
-        // 순위가 바뀌어도 클릭한 번호만 찾는다. 실제 대상 전환은 서버 행을 명시적으로 선택할 때 한다.
-        let query = target.map_or_else(String::new, |g| format!("#{}", g.vmid));
-        self.pve.list = GuestList::default();
-        self.pve.facets = None;
-        self.pve.search.update(cx, |f, cx| f.set(query, cx));
+        if let Some(guest) = target {
+            // 순위가 바뀌어도 클릭한 번호만 찾는다. 실제 대상 전환은 서버 행을 명시적으로 선택할 때 한다.
+            let query = format!("#{}", guest.vmid);
+            self.pve.list = GuestList::default();
+            self.pve.facets = None;
+            self.pve.search.update(cx, |f, cx| f.set(query, cx));
+        }
         self.guest_navigate(Page::Hosts, w, cx);
     }
 
