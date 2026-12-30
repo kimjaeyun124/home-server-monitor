@@ -354,26 +354,9 @@ impl Dashboard {
 
     fn node_guest_card(&self, items: &[Item], node: &Snapshot, cx: &Context<Self>) -> Div {
         let ranking = &self.node_guests;
-        let rows = ranking.for_node(items, &node.node);
-        let count = rows.len();
+        let display = ranking.display(items, &node.node);
         let root = ranking.metric == Metric::Root;
         let vcpu = ranking.metric == Metric::Vcpu;
-        let ranked = if count > 3 && !ranking.expanded {
-            format!("{count}대 중 상위 3대")
-        } else {
-            format!("{count}대")
-        };
-        let caption = if root || vcpu {
-            let running = items.iter().filter(|i| running_on(i, &node.node)).count();
-            let scope = if root {
-                "루트 측정 LXC"
-            } else {
-                "환산 가능"
-            };
-            format!("전체 {running}대  ·  {scope} {ranked}")
-        } else {
-            ranked
-        };
         let anchor = gpui::ScrollAnchor::for_handle(self.node_scroll.clone());
         let mut panel = card().p(px(16.)).gap(px(10.)).child(
             row()
@@ -383,7 +366,7 @@ impl Dashboard {
                 .flex_wrap()
                 .child(icon(BOX, CPU, 17.))
                 .child(bold("실행 중인 게스트", 15.))
-                .child(label(caption, 12., MUTED))
+                .child(label(display.caption, 12., MUTED))
                 .child(
                     button(
                         "node-allocation",
@@ -445,36 +428,21 @@ impl Dashboard {
                                 }))
                         }),
                     )
-                    .when(count > 3, |r| {
+                    .when_some(display.toggle, |r, text| {
                         r.child(
-                            button(
-                                "node-expand",
-                                if ranking.expanded {
-                                    "상위 3대만"
-                                } else {
-                                    "모두 펼치기"
-                                },
-                                false,
-                            )
-                            .ml_auto()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.node_guests.expanded = !this.node_guests.expanded;
-                                cx.notify();
-                            })),
+                            button("node-expand", text, false)
+                                .ml_auto()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.node_guests.expanded = !this.node_guests.expanded;
+                                    cx.notify();
+                                })),
                         )
                     }),
             );
-        if count == 0 {
-            let message = if root {
-                "이 노드에서 루트 사용량과 한도가 확인된 실행 중 LXC가 없습니다."
-            } else if vcpu {
-                "이 노드에서 CPU 사용률과 할당 vCPU 수가 확인된 실행 중인 게스트가 없습니다."
-            } else {
-                "이 노드에서 실행 중인 게스트가 없습니다."
-            };
+        if let Some(message) = display.empty_message {
             return panel.child(label(message, 13., MUTED));
         }
-        for item in rows.iter().take(if ranking.expanded { count } else { 3 }) {
+        for item in display.rows {
             let guest = item.guest.clone();
             let kind = if guest.kind == "qemu" { "VM" } else { "LXC" };
             let name = if guest.name.is_empty() {
@@ -649,12 +617,68 @@ pub(super) struct Ranking {
     allocation: Option<node_allocation::Preview>,
 }
 
+struct RankingDisplay<'a> {
+    rows: Vec<&'a Item>,
+    caption: String,
+    toggle: Option<&'static str>,
+    empty_message: Option<&'static str>,
+}
+
 impl Ranking {
     pub(super) fn sync_allocation(&mut self, m: &Monitor) {
         if let Some(preview) = &mut self.allocation
             && !preview.refresh(m)
         {
             self.allocation = None;
+        }
+    }
+
+    fn display<'a>(&self, items: &'a [Item], node: &str) -> RankingDisplay<'a> {
+        let mut rows = self.for_node(items, node);
+        let (running, measured, scope) = match self.metric {
+            Metric::Root | Metric::Vcpu => {
+                let running = items.iter().filter(|i| running_on(i, node)).count();
+                let scope = if self.metric == Metric::Root {
+                    "루트 측정 LXC"
+                } else {
+                    "환산 가능"
+                };
+                (running, rows.len(), scope)
+            }
+            Metric::Cpu | Metric::Memory | Metric::Ratio => {
+                // 내림차순 정렬에서 실제 0까지 측정값이 먼저 오고 미측정 행은 끝에 모인다.
+                let measured = rows.partition_point(|item| self.metric.read(item).is_some());
+                (rows.len(), measured, "측정")
+            }
+        };
+        let collapsed = measured.min(3);
+        let toggle = (rows.len() > collapsed).then_some(if !self.expanded {
+            "모두 펼치기"
+        } else if measured > collapsed {
+            "상위 3대만"
+        } else {
+            "접기"
+        });
+        if !self.expanded {
+            rows.truncate(collapsed);
+        }
+        let mut caption = format!("전체 {running}대  ·  {scope} {measured}대");
+        if !self.expanded && measured > collapsed {
+            caption.push_str(" 중 상위 3대");
+        }
+        let empty_message = rows.is_empty().then_some(match self.metric {
+            Metric::Root => "이 노드에서 루트 사용량과 한도가 확인된 실행 중 LXC가 없습니다.",
+            Metric::Vcpu => {
+                "이 노드에서 CPU 사용률과 할당 vCPU 수가 확인된 실행 중인 게스트가 없습니다."
+            }
+            _ if running == 0 => "이 노드에서 실행 중인 게스트가 없습니다.",
+            _ => "선택한 항목의 측정값이 없습니다.",
+        });
+        RankingDisplay {
+            rows,
+            caption,
+            toggle,
+            empty_message,
         }
     }
 
@@ -697,6 +721,102 @@ mod tests {
             {"type":"lxc","vmid":8,"status":"running","node":"lab","maxmem":0},
             {"type":"qemu","vmid":14,"status":"running","node":"lab","cpu":0.,"mem":0,"maxmem":800}
         ])).unwrap()
+    }
+
+    fn displayed_ids(display: &RankingDisplay<'_>) -> Vec<u32> {
+        display.rows.iter().map(|item| item.guest.vmid).collect()
+    }
+
+    #[test]
+    fn three_guests_keep_zero_and_expand_missing_values_for_the_selected_metric() {
+        let mut items = fixtures();
+        items.remove(4);
+        items[0].mem = None;
+        items[1].cpu = None;
+        items[1].maxmem = None;
+        for (metric, measured, order) in [
+            (Metric::Cpu, 2, [13, 14, 12]),
+            (Metric::Memory, 2, [12, 14, 13]),
+            (Metric::Ratio, 1, [14, 12, 13]),
+        ] {
+            let mut ranking = Ranking {
+                metric,
+                ..Ranking::default()
+            };
+            let collapsed = ranking.display(&items, "lab");
+            assert_eq!(displayed_ids(&collapsed), &order[..measured]);
+            assert_eq!(collapsed.caption, format!("전체 3대  ·  측정 {measured}대"));
+            assert_eq!(collapsed.toggle, Some("모두 펼치기"));
+            ranking.expanded = true;
+            let expanded = ranking.display(&items, "lab");
+            assert_eq!(displayed_ids(&expanded), order);
+            assert_eq!(expanded.toggle, Some("접기"));
+        }
+    }
+
+    #[test]
+    fn missing_measurements_can_expand_but_an_empty_node_cannot() {
+        let items = fixtures();
+        let mut ranking = Ranking::default();
+        let empty = ranking.display(&items, "missing");
+        assert_eq!(
+            empty.empty_message,
+            Some("이 노드에서 실행 중인 게스트가 없습니다.")
+        );
+        assert_eq!(empty.toggle, None);
+
+        let unmeasured = &items[4..5];
+        let collapsed = ranking.display(unmeasured, "lab");
+        assert!(collapsed.rows.is_empty());
+        assert_eq!(collapsed.caption, "전체 1대  ·  측정 0대");
+        assert_eq!(
+            collapsed.empty_message,
+            Some("선택한 항목의 측정값이 없습니다.")
+        );
+        assert_eq!(collapsed.toggle, Some("모두 펼치기"));
+        ranking.expanded = true;
+        let expanded = ranking.display(unmeasured, "lab");
+        assert_eq!(displayed_ids(&expanded), [8]);
+        assert_eq!(expanded.empty_message, None);
+        assert_eq!(expanded.toggle, Some("접기"));
+    }
+
+    #[test]
+    fn top_three_label_requires_more_than_three_measured_guests() {
+        let mut items = fixtures();
+        let mut ranking = Ranking::default();
+        assert_eq!(
+            ranking.display(&items, "lab").caption,
+            "전체 4대  ·  측정 3대"
+        );
+        items[4].cpu = Some(0.5);
+        let collapsed = ranking.display(&items, "lab");
+        assert_eq!(collapsed.caption, "전체 4대  ·  측정 4대 중 상위 3대");
+        assert_eq!(displayed_ids(&collapsed), [8, 12, 13]);
+        ranking.expanded = true;
+        let expanded = ranking.display(&items, "lab");
+        assert_eq!(displayed_ids(&expanded), [8, 12, 13, 14]);
+        assert_eq!(expanded.toggle, Some("상위 3대만"));
+    }
+
+    #[test]
+    fn expanded_root_and_vcpu_rankings_keep_their_eligibility_filters() {
+        let mut items = fixtures();
+        items[0].disk = Some(0);
+        items[0].maxdisk = Some(100);
+        items[0].maxcpu = Some(2);
+        for (metric, scope) in [(Metric::Root, "루트 측정 LXC"), (Metric::Vcpu, "환산 가능")]
+        {
+            let ranking = Ranking {
+                metric,
+                expanded: true,
+                ..Ranking::default()
+            };
+            let display = ranking.display(&items, "lab");
+            assert_eq!(displayed_ids(&display), [13]);
+            assert_eq!(display.caption, format!("전체 4대  ·  {scope} 1대"));
+            assert_eq!(display.toggle, None);
+        }
     }
 
     #[test]
