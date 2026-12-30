@@ -779,6 +779,60 @@ class GuestDeploy(unittest.TestCase):
         self.assertEqual(self.delete_project(refreshed)["projects"], [])
         self.assertEqual(sum(cmd[1] == "stop" for cmd in self.docker_calls), 1)
 
+    def check_volume_change_during_delete(self, *, recreated):
+        project = self.change("publish", spec=spec())
+        self.configure_delete_resources()
+
+        def change_after_detach(args, *rest, **kwargs):
+            result = self.run_cmd(args, *rest, **kwargs)
+            if args[:3] == ["docker", "network", "rm"]:
+                if recreated:
+                    self.volume_created = "2026-01-02T00:00:00Z"
+                else:
+                    self.volume_users = ["e" * 64]
+            return result
+
+        with patch.dict(self.g, run=change_after_detach), self.assertRaisesRegex(self.failure, "볼륨"):
+            self.delete_project(project, delete_volumes=True, delete_images=True)
+
+        self.assertEqual(self.rows, [])
+        self.assertEqual(self.network_names, [])
+        self.assertTrue((self.base / "current.json").is_file())
+        self.assertEqual(self.volume_names, ["hsp-web_store"])
+        self.assertFalse(self.source_image_removed)
+        self.assertFalse(any(cmd[1:3] == ("volume", "rm") for cmd in self.docker_calls))
+
+    def test_guest_delete_rechecks_creation_time_for_same_name_volume(self):
+        self.check_volume_change_during_delete(recreated=True)
+
+    def test_guest_delete_rechecks_volume_users_after_container_removal(self):
+        self.check_volume_change_during_delete(recreated=False)
+
+    def test_guest_delete_retry_does_not_reuse_image_option_after_volume_removal(self):
+        project = self.change("publish", spec=spec())
+        self.configure_delete_resources()
+
+        def fail_source_removal(args, *rest, **kwargs):
+            if args[:3] == ["docker", "image", "rm"] and args[-1] == self.source_image_tag:
+                raise self.failure("image busy")
+            return self.run_cmd(args, *rest, **kwargs)
+
+        with patch.dict(self.g, run=fail_source_removal), self.assertRaisesRegex(self.failure, "image busy"):
+            self.delete_project(project, delete_volumes=True, delete_images=True)
+
+        self.assertEqual(self.volume_names, [])
+        self.assertFalse(self.source_image_removed)
+        self.assertTrue((self.base / "current.json").is_file())
+        before_retry = self.destructive_docker_calls()
+        refreshed = self.call(dict(op="list"))["projects"][0]
+        result = self.delete_project(refreshed, delete_volumes=False, delete_images=False)
+
+        self.assertEqual(result["projects"], [])
+        self.assertFalse(self.base.exists())
+        self.assertEqual(self.destructive_docker_calls(), before_retry)
+        self.assertFalse(self.source_image_removed)
+        self.assertIn(self.source_image_tag, self.delete_image_tags)
+
     def test_guest_delete_blocks_when_deploy_lock_is_held(self):
         project = self.change("publish", spec=spec())
         self.configure_delete_resources()
