@@ -391,28 +391,37 @@ mod tests {
             );
             Catalog::from_test_snapshot(data.as_bytes())
         };
+        let empty = snapshot(short, &[]);
+        assert!(empty.service_containers(short).is_empty());
+        assert_eq!(empty.unconfirmed_service_container_count(short), 0);
         for service in [short, full.as_str()] {
             // 8열 응답의 축약 라벨도 충돌이 없으면 같은 서비스의 컨테이너로 인정한다.
-            assert_eq!(
-                snapshot(service, &rows[2..])
-                    .service_containers(service)
-                    .len(),
-                1
-            );
+            let confirmed = snapshot(service, &rows[2..]);
+            assert_eq!(confirmed.service_containers(service).len(), 1);
+            assert_eq!(confirmed.unconfirmed_service_container_count(service), 0);
         }
         let ambiguous = snapshot(short, &rows);
         assert!(ambiguous.service_containers(short).is_empty());
-        assert!(
-            ambiguous
-                .service_log_target(short, &"a".repeat(64))
-                .is_none()
-        );
+        assert_eq!(ambiguous.unconfirmed_service_container_count(short), 3);
+        assert!(ambiguous.local.is_empty() && !ambiguous.partial);
+        for id in ["a", "b", "c"] {
+            let id = id.repeat(64);
+            assert!(ambiguous.service_log_target(short, &id).is_none());
+            assert!(ambiguous.log_target(None, &id).is_none());
+        }
+        let foreign = snapshot(&full, &rows[1..2]);
+        assert!(foreign.service_containers(&full).is_empty());
+        assert_eq!(foreign.unconfirmed_service_container_count(&full), 0);
         let exact = snapshot(&full, &rows);
         assert_eq!(exact.service_containers(&full).len(), 1);
+        assert_eq!(exact.unconfirmed_service_container_count(&full), 1);
         assert_eq!(
             exact.service_containers(&full)[0].container.id,
             "a".repeat(64)
         );
+        assert!(exact.service_log_target(&full, &"a".repeat(64)).is_some());
+        assert!(exact.service_log_target(&full, &"b".repeat(64)).is_none());
+        assert!(exact.service_log_target(&full, &"c".repeat(64)).is_none());
         assert!(exact.service_log_target(short, &"a".repeat(64)).is_none());
         let duplicate = format!(
             "\x1emanager\n[\"{full}\",\"web\",\"demo\",\"1/1\"]\n[\"{other}\",\"db\",\"demo\",\"1/1\"]"
@@ -439,14 +448,18 @@ mod tests {
             assert!(current.service_log_target(web, id).is_none());
         }
         assert!(current.service_log_target(db, &new).is_none());
-        for (service, name) in [
-            (db, "db"),
-            (web, "db"),
-            ("", "web"),
-            ("aaaaaaaaaaa!", "web"),
+        for (service, name, unconfirmed) in [
+            (db, "db", 0),
+            (web, "db", 1),
+            ("", "web", 0),
+            ("aaaaaaaaaaa!", "web", 0),
         ] {
             let catalog = snapshot(&old, service, name);
             assert!(catalog.service_containers(web).is_empty());
+            assert_eq!(
+                catalog.unconfirmed_service_container_count(web),
+                unconfirmed
+            );
             assert!(catalog.service_log_target(web, &old).is_none());
         }
     }
