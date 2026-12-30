@@ -1582,6 +1582,16 @@ impl Dashboard {
                     if m.platform && !m.alt && !m.shift && !m.control && k.key == "f" {
                         if let Some(c) = &mut this.pve.compare {
                             c.viewing = false;
+                        } else if this.pve.list.cursor.is_some()
+                            && this
+                                .pve
+                                .list
+                                .select(&this.monitor.read(cx).pve.items, &field.text)
+                                .len()
+                                != 1
+                        {
+                            // 검색창으로 돌아가면 화면 밖에 남은 선택을 Enter로 열지 않는다.
+                            this.pve.list.cursor = None;
                         }
                         this.pve.list_scroll.set_offset(Default::default());
                         w.focus(&field.focus.clone(), cx);
