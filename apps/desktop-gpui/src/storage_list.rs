@@ -8,6 +8,29 @@ const FILE: &str = "M6 3h8l5 5v13H6z M14 3v6h5 M9 13h7 M9 17h5";
 const UPLOAD: &str = "M12 16V3 M6 9l6-6 6 6 M3 15v5h18v-5";
 const PAGE: usize = 30;
 
+#[derive(Clone, Copy, PartialEq)]
+enum PageBar {
+    Top,
+    Bottom,
+    Upload { has_conflicts: bool },
+}
+
+pub(super) struct PageJump {
+    bar: PageBar,
+    input: Entity<Input>,
+    reveal: std::cell::Cell<bool>,
+}
+
+fn page_target(text: &str, composing: bool, pages: usize) -> Option<usize> {
+    if composing || pages < 2 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<usize>()
+        .ok()?
+        .checked_sub(1)
+        .filter(|&page| page < pages)
+}
+
 fn file_page_range(page: usize, count: usize) -> std::ops::Range<usize> {
     let start = page.min(count.saturating_sub(1) / PAGE) * PAGE;
     start..count.min(start.saturating_add(PAGE))
@@ -197,6 +220,7 @@ impl Dashboard {
                     control("change-root", "폴더 변경", false).on_click(cx.listener(
                         |this, _, w, cx| {
                             this.files.clear_messages();
+                            this.files.page_jump = None;
                             this.files.mode = Mode::Open;
                             w.focus(&this.files.root.read(cx).focus.clone(), cx);
                             cx.notify();
@@ -413,7 +437,7 @@ impl Dashboard {
                 MUTED,
             ));
         }
-        let (summary, start) = self.file_pages(summary, count, false, cx);
+        let (summary, start) = self.file_pages(summary, count, PageBar::Top, cx);
         col()
             .gap(px(4.))
             .when(browsing, |v| {
@@ -473,7 +497,7 @@ impl Dashboard {
                     div()
                         .id("file-footer")
                         .pt(px(4.))
-                        .child(self.file_pages(summary_row(), count, false, cx).0),
+                        .child(self.file_pages(summary_row(), count, PageBar::Bottom, cx).0),
                 )
             })
     }
@@ -494,7 +518,7 @@ impl Dashboard {
                     cx.listener(move |this, _, _, cx| {
                         this.files.view.set_scope(scope);
                         this.files.usage = None;
-                        this.files.page = 0;
+                        this.files.reset_page();
                         cx.notify();
                     }),
                 ),
@@ -505,7 +529,7 @@ impl Dashboard {
                 control("file-usage", "확장자별 용량", self.files.usage.is_some()).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.files.usage = this.files.usage.is_none().then(usage::Panel::default);
-                        this.files.page = 0;
+                        this.files.reset_page();
                         cx.notify();
                     }),
                 ),
@@ -538,7 +562,7 @@ impl Dashboard {
             choices = choices.child(control(("file-min-bytes", bytes), title, active).on_click(
                 cx.listener(move |this, _, _, cx| {
                     this.files.view.min_bytes = bytes;
-                    this.files.page = 0;
+                    this.files.reset_page();
                     if let Some(panel) = &mut this.files.usage {
                         panel.page = 0;
                     }
@@ -572,9 +596,129 @@ impl Dashboard {
                     .hover(|s| s.bg(rgb(BLUE_BG)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.files.view.sort_by(column);
-                        this.files.page = 0;
+                        this.files.reset_page();
                         cx.notify();
                     }))
+            })
+    }
+
+    fn open_page_jump(&mut self, bar: PageBar, w: &mut Window, cx: &mut Context<Self>) {
+        if self.files.busy.is_some() || !matches!(self.files.mode, Mode::Browse | Mode::Move { .. })
+        {
+            return;
+        }
+        let input = Input::new(cx, "쪽 번호", "", false);
+        cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        w.focus(&input.read(cx).focus.clone(), cx);
+        self.files.page_jump = Some(PageJump {
+            bar,
+            input,
+            reveal: true.into(),
+        });
+        cx.notify();
+    }
+
+    fn close_page_jump(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(jump) = self.files.page_jump.take() {
+            if jump.input.read(cx).focus.is_focused(w) {
+                w.focus(&self.focus, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn submit_page_jump(&mut self, pages: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(jump) = &self.files.page_jump else {
+            return;
+        };
+        if self.files.busy.is_some() || !matches!(self.files.mode, Mode::Browse | Mode::Move { .. })
+        {
+            return;
+        }
+        let input = jump.input.read(cx);
+        let Some(page) = page_target(&input.text, input.composing(), pages) else {
+            return;
+        };
+        self.close_page_jump(w, cx);
+        self.files.page = page;
+        // ScrollAnchor는 두 축을 모두 정렬하므로 경로의 왼쪽 여백만큼 화면이 밀리지 않게 한다.
+        let scroll = self.files.scroll.clone();
+        let x = scroll.offset().x;
+        self.files.path_anchor.scroll_to(w, cx);
+        w.on_next_frame(move |_, _| scroll.set_offset(gpui::point(x, scroll.offset().y)));
+    }
+
+    fn page_jump_editor(&self, jump: &PageJump, pages: usize, cx: &Context<Self>) -> Div {
+        let input = jump.input.read(cx);
+        let valid = page_target(&input.text, input.composing(), pages).is_some();
+        let invalid = !valid && !input.text.is_empty() && !input.composing();
+        let hint = if invalid {
+            label(format!("1~{pages} 숫자만 입력"), 12., ORANGE)
+        } else {
+            label(format!("페이지 이동  1~{pages}쪽"), 12., MUTED)
+        };
+        let field = jump.input.clone();
+        row()
+            .ml_auto()
+            .max_w_full()
+            .flex_wrap()
+            .gap(px(6.))
+            .on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default())
+            .on_mouse_down_out(cx.listener(|this, _, w, cx| this.close_page_jump(w, cx)))
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
+                let key = e.keystroke.key.as_str();
+                if !matches!(key, "enter" | "escape") {
+                    return;
+                }
+                // 번호 입력 중 Esc가 검색 조건이나 파일 이동 작업까지 취소하지 않게 한다.
+                cx.stop_propagation();
+                if e.is_held
+                    || e.keystroke.modifiers != Default::default()
+                    || field.read(cx).composing()
+                {
+                    return;
+                }
+                if key == "enter" {
+                    this.submit_page_jump(pages, w, cx);
+                } else {
+                    this.close_page_jump(w, cx);
+                }
+            }))
+            .child(hint.w(px(116.)).flex_shrink_0())
+            .child(div().w(px(72.)).flex_shrink_0().child(jump.input.clone()))
+            .child(
+                control("files-jump-go", "이동", valid)
+                    .aria_label("입력한 페이지로 이동")
+                    .when(!valid, |b| b.opacity(0.45).cursor_default())
+                    .when(valid, |b| {
+                        b.on_click(cx.listener(move |this, _, w, cx| {
+                            this.submit_page_jump(pages, w, cx);
+                        }))
+                    }),
+            )
+            .child(
+                control("files-jump-cancel", "취소", false)
+                    .on_click(cx.listener(|this, _, w, cx| this.close_page_jump(w, cx))),
+            )
+            .when(jump.reveal.take(), |r| {
+                // 좁은 창에서 입력란이 다음 줄로 내려간 만큼만 세로 위치를 조정한다.
+                let scroll = self.files.scroll.clone();
+                r.relative().child(
+                    gpui::canvas(
+                        move |bounds, w, _| {
+                            let view = scroll.bounds();
+                            let shift = (view.top() - bounds.top()).max(px(0.))
+                                + (view.bottom() - bounds.bottom()).min(px(0.));
+                            if shift != px(0.) {
+                                scroll.set_offset(scroll.offset() + gpui::point(px(0.), shift));
+                                w.refresh();
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
             })
     }
 
@@ -582,7 +726,7 @@ impl Dashboard {
         &self,
         summary: Div,
         count: usize,
-        has_conflicts: bool,
+        bar: PageBar,
         cx: &Context<Self>,
     ) -> (Div, usize) {
         if count <= PAGE {
@@ -591,6 +735,16 @@ impl Dashboard {
         let range = file_page_range(self.files.page, count);
         let page = range.start / PAGE;
         let pages = count.div_ceil(PAGE);
+        let (can_jump, has_conflicts) = match bar {
+            PageBar::Top | PageBar::Bottom => (self.files.busy.is_none(), false),
+            PageBar::Upload { has_conflicts } => (false, has_conflicts),
+        };
+        if can_jump && let Some(jump) = self.files.page_jump.as_ref().filter(|j| j.bar == bar) {
+            return (
+                summary.child(self.page_jump_editor(jump, pages, cx)),
+                range.start,
+            );
+        }
         let position = if range.len() == 1 {
             format!("{}번째", range.end)
         } else {
@@ -598,11 +752,14 @@ impl Dashboard {
         };
         let go = |id, title, to| {
             control(id, title, false).on_click(cx.listener(move |this, _, w, cx| {
+                this.files.page_jump = None;
                 this.files.path_anchor.scroll_to(w, cx);
                 this.files.page = to;
                 cx.notify();
             }))
         };
+        let open_jump =
+            cx.listener(move |this, _: &ClickEvent, w, cx| this.open_page_jump(bar, w, cx));
         let pager = row()
             .ml_auto()
             .flex_wrap()
@@ -621,6 +778,10 @@ impl Dashboard {
             })
             .when(page + 2 < pages, |r| {
                 r.child(go("files-last", "끝", pages - 1))
+            })
+            .when(can_jump, |r| {
+                r.max_w_full()
+                    .child(control("files-jump", "페이지 이동", false).on_click(open_jump))
             });
         (summary.child(pager), range.start)
     }
@@ -752,7 +913,14 @@ impl Dashboard {
         } else {
             HashSet::new()
         };
-        let (pages, start) = self.file_pages(row(), files.len(), !conflicts.is_empty(), cx);
+        let (pages, start) = self.file_pages(
+            row(),
+            files.len(),
+            PageBar::Upload {
+                has_conflicts: !conflicts.is_empty(),
+            },
+            cx,
+        );
         let (order, issues) =
             upload_order(files.iter().map(|f| f.name.as_str()), &conflicts, start);
         let summary = upload_summary(

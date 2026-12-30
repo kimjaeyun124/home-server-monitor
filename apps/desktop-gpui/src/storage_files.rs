@@ -56,6 +56,7 @@ pub(super) struct State {
     path_anchor: gpui::ScrollAnchor,
     path_expanded: bool,
     page: usize,
+    page_jump: Option<list::PageJump>,
     busy: Option<&'static str>,
     progress: Arc<AtomicU64>,
     error: String,
@@ -66,7 +67,7 @@ impl State {
     pub(super) fn new(cx: &mut Context<Dashboard>) -> Self {
         let search = Input::new(cx, "현재 폴더 검색", "", false);
         cx.observe(&search, |this, _, cx| {
-            this.files.page = 0;
+            this.files.reset_page();
             if let Some(panel) = &mut this.files.usage {
                 panel.page = 0;
             }
@@ -88,6 +89,7 @@ impl State {
             name: Input::new(cx, "이름 입력", "", false),
             search,
             page: 0,
+            page_jump: None,
             busy: None,
             progress: Default::default(),
             error: String::new(),
@@ -158,7 +160,7 @@ impl State {
                 if panel.selected.take().is_none() {
                     self.usage = None;
                 }
-                self.page = 0;
+                self.reset_page();
                 cx.notify();
                 return true;
             }
@@ -171,6 +173,7 @@ impl State {
         if !m.platform || m.alt || m.control || m.shift || k.key != "f" {
             return false;
         }
+        self.page_jump = None;
         self.path_anchor.scroll_to(w, cx);
         w.focus(&self.search.read(cx).focus.clone(), cx);
         cx.notify();
@@ -180,7 +183,7 @@ impl State {
     fn reset_view(&mut self, cx: &mut Context<Dashboard>) {
         self.view = View::default();
         self.usage = None;
-        self.page = 0;
+        self.reset_page();
         self.search.update(cx, |i, cx| i.set(String::new(), cx));
         cx.notify();
     }
@@ -194,10 +197,15 @@ impl State {
         self.notice.clear();
     }
 
+    fn reset_page(&mut self) {
+        self.page_jump = None;
+        self.page = 0;
+    }
+
     fn first_page(&mut self) {
         self.path_expanded = false;
         self.usage = None;
-        self.page = 0;
+        self.reset_page();
         self.scroll.set_offset(Default::default());
     }
 
