@@ -910,4 +910,53 @@ mod tests {
         assert_eq!(status_info("done", true).1, "성공");
         assert_eq!(status_info("done", false).1, "배포 완료");
     }
+
+    fn deployment(id: &str, status: &str) -> Deployment {
+        Deployment {
+            id: id.into(),
+            title: String::new(),
+            status: status.into(),
+            created: String::new(),
+            started: None,
+            finished: None,
+        }
+    }
+
+    #[test]
+    fn latest_deployment_hint_uses_the_first_job_even_when_no_rows_match() {
+        use HistoryStatus::*;
+        let rows = [
+            deployment("latest", "error"),
+            deployment("previous", "done"),
+            deployment("oldest", "queued"),
+        ];
+        assert!(hidden_latest(&[], Some(Success)).is_none());
+        assert!(hidden_latest(&rows, None).is_none());
+        assert!(hidden_latest(&rows, Some(Failed)).is_none());
+        for (filter, count) in [(Success, 1), (Canceled, 0)] {
+            assert_eq!(history_rows(&rows, Some(filter)).count(), count);
+            let job = hidden_latest(&rows, Some(filter)).unwrap();
+            assert_eq!(job.id, "latest");
+            assert_eq!(job.status, "error");
+        }
+    }
+
+    #[test]
+    fn latest_deployment_hint_tracks_status_changes_within_the_same_job() {
+        use HistoryStatus::*;
+        let mut rows = [deployment("one", "queued")];
+        for (state, group, label) in [
+            ("queued", InProgress, "대기열"),
+            ("running", InProgress, "배포 중"),
+            ("cancelled", Canceled, "취소"),
+            ("canceled", Canceled, "취소"),
+            ("unknown", Other, "확인 필요"),
+            ("done", Success, "성공"),
+        ] {
+            rows[0].status = state.into();
+            assert!(hidden_latest(&rows, Some(group)).is_none());
+            let job = hidden_latest(&rows, Some(Failed)).unwrap();
+            assert_eq!(status_info(&job.status, true).1, label);
+        }
+    }
 }
