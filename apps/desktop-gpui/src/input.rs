@@ -241,6 +241,18 @@ impl Input {
     }
 }
 
+// Option+방향키처럼 공백으로 단어를 나누고, 공백을 누르면 연속된 공백만 선택한다.
+fn word_range_at(text: &str, index: usize) -> Range<usize> {
+    let index = text.floor_char_boundary(index);
+    let Some(ch) = text[index..].chars().next() else {
+        return index..index;
+    };
+    let same_group = |c: char| c.is_whitespace() == ch.is_whitespace();
+    let start = text[..index].trim_end_matches(same_group).len();
+    let end = text.len() - text[index..].trim_start_matches(same_group).len();
+    start..end
+}
+
 // 선택 방향이 뒤집혀도 Shift 키와 마우스가 같은 시작점을 사용한다.
 fn extend_selection(current: &Range<usize>, reversed: bool, head: usize) -> (Range<usize>, bool) {
     let anchor = if reversed { current.end } else { current.start };
@@ -368,7 +380,21 @@ impl Render for Input {
                     if editable && this.marked.is_some() {
                         return;
                     }
-                    if e.click_count > 1 {
+                    if editable && e.click_count == 2 {
+                        let layout = this.layout.borrow();
+                        let Some((origin, line)) = layout.as_ref() else {
+                            return;
+                        };
+                        let x = e.position.x - *origin;
+                        this.selection = if x < px(0.) {
+                            0..0
+                        } else {
+                            // 글자 오른쪽을 눌러도 다음 글자로 넘어가지 않도록 한다.
+                            let index = line.index_for_x(x).unwrap_or(this.text.len());
+                            word_range_at(&this.text, index)
+                        };
+                        this.reversed = false;
+                    } else if e.click_count > 1 {
                         this.selection = 0..this.text.len();
                         this.reversed = false;
                     } else if let Some(i) = this.character_index_for_point(e.position, w, cx) {
@@ -507,6 +533,38 @@ impl Render for Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn double_click_selects_one_word_or_gap_without_splitting_utf8() {
+        let mut line = String::new();
+        let parts = [
+            "  ",
+            "서버",
+            "\u{3000} ",
+            "db.example:5432",
+            " ",
+            "검색-2",
+            "  ",
+            "👩‍💻",
+            " ",
+            "한",
+        ];
+        for part in parts {
+            line.push_str(part);
+        }
+        let mut start = 0;
+        for part in parts {
+            let end = start + part.len();
+            for index in start..end {
+                assert_eq!(word_range_at(&line, index), start..end);
+            }
+            start = end;
+        }
+        for index in [line.len(), usize::MAX] {
+            assert_eq!(word_range_at(&line, index), line.len()..line.len());
+        }
+        assert_eq!(word_range_at("", 1), 0..0);
+    }
 
     #[test]
     fn keyboard_and_pointer_selection_share_the_anchor_across_direction_changes() {
