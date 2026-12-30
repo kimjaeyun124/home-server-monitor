@@ -354,26 +354,9 @@ impl Dashboard {
 
     fn node_guest_card(&self, items: &[Item], node: &Snapshot, cx: &Context<Self>) -> Div {
         let ranking = &self.node_guests;
-        let rows = ranking.for_node(items, &node.node);
-        let count = rows.len();
+        let display = ranking.display(items, &node.node);
         let root = ranking.metric == Metric::Root;
         let vcpu = ranking.metric == Metric::Vcpu;
-        let ranked = if count > 3 && !ranking.expanded {
-            format!("{count}대 중 상위 3대")
-        } else {
-            format!("{count}대")
-        };
-        let caption = if root || vcpu {
-            let running = items.iter().filter(|i| running_on(i, &node.node)).count();
-            let scope = if root {
-                "루트 측정 LXC"
-            } else {
-                "환산 가능"
-            };
-            format!("전체 {running}대  ·  {scope} {ranked}")
-        } else {
-            ranked
-        };
         let anchor = gpui::ScrollAnchor::for_handle(self.node_scroll.clone());
         let mut panel = card().p(px(16.)).gap(px(10.)).child(
             row()
@@ -383,7 +366,7 @@ impl Dashboard {
                 .flex_wrap()
                 .child(icon(BOX, CPU, 17.))
                 .child(bold("실행 중인 게스트", 15.))
-                .child(label(caption, 12., MUTED))
+                .child(label(display.caption, 12., MUTED))
                 .child(
                     button(
                         "node-allocation",
@@ -445,36 +428,21 @@ impl Dashboard {
                                 }))
                         }),
                     )
-                    .when(count > 3, |r| {
+                    .when_some(display.toggle, |r, text| {
                         r.child(
-                            button(
-                                "node-expand",
-                                if ranking.expanded {
-                                    "상위 3대만"
-                                } else {
-                                    "모두 펼치기"
-                                },
-                                false,
-                            )
-                            .ml_auto()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.node_guests.expanded = !this.node_guests.expanded;
-                                cx.notify();
-                            })),
+                            button("node-expand", text, false)
+                                .ml_auto()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.node_guests.expanded = !this.node_guests.expanded;
+                                    cx.notify();
+                                })),
                         )
                     }),
             );
-        if count == 0 {
-            let message = if root {
-                "이 노드에서 루트 사용량과 한도가 확인된 실행 중 LXC가 없습니다."
-            } else if vcpu {
-                "이 노드에서 CPU 사용률과 할당 vCPU 수가 확인된 실행 중인 게스트가 없습니다."
-            } else {
-                "이 노드에서 실행 중인 게스트가 없습니다."
-            };
+        if let Some(message) = display.empty_message {
             return panel.child(label(message, 13., MUTED));
         }
-        for item in rows.iter().take(if ranking.expanded { count } else { 3 }) {
+        for item in display.rows {
             let guest = item.guest.clone();
             let kind = if guest.kind == "qemu" { "VM" } else { "LXC" };
             let name = if guest.name.is_empty() {
@@ -649,12 +617,68 @@ pub(super) struct Ranking {
     allocation: Option<node_allocation::Preview>,
 }
 
+struct RankingDisplay<'a> {
+    rows: Vec<&'a Item>,
+    caption: String,
+    toggle: Option<&'static str>,
+    empty_message: Option<&'static str>,
+}
+
 impl Ranking {
     pub(super) fn sync_allocation(&mut self, m: &Monitor) {
         if let Some(preview) = &mut self.allocation
             && !preview.refresh(m)
         {
             self.allocation = None;
+        }
+    }
+
+    fn display<'a>(&self, items: &'a [Item], node: &str) -> RankingDisplay<'a> {
+        let mut rows = self.for_node(items, node);
+        let (running, measured, scope) = match self.metric {
+            Metric::Root | Metric::Vcpu => {
+                let running = items.iter().filter(|i| running_on(i, node)).count();
+                let scope = if self.metric == Metric::Root {
+                    "루트 측정 LXC"
+                } else {
+                    "환산 가능"
+                };
+                (running, rows.len(), scope)
+            }
+            Metric::Cpu | Metric::Memory | Metric::Ratio => {
+                // 내림차순 정렬에서 실제 0까지 측정값이 먼저 오고 미측정 행은 끝에 모인다.
+                let measured = rows.partition_point(|item| self.metric.read(item).is_some());
+                (rows.len(), measured, "측정")
+            }
+        };
+        let collapsed = measured.min(3);
+        let toggle = (rows.len() > collapsed).then_some(if !self.expanded {
+            "모두 펼치기"
+        } else if measured > collapsed {
+            "상위 3대만"
+        } else {
+            "접기"
+        });
+        if !self.expanded {
+            rows.truncate(collapsed);
+        }
+        let mut caption = format!("전체 {running}대  ·  {scope} {measured}대");
+        if !self.expanded && measured > collapsed {
+            caption.push_str(" 중 상위 3대");
+        }
+        let empty_message = rows.is_empty().then_some(match self.metric {
+            Metric::Root => "이 노드에서 루트 사용량과 한도가 확인된 실행 중 LXC가 없습니다.",
+            Metric::Vcpu => {
+                "이 노드에서 CPU 사용률과 할당 vCPU 수가 확인된 실행 중인 게스트가 없습니다."
+            }
+            _ if running == 0 => "이 노드에서 실행 중인 게스트가 없습니다.",
+            _ => "선택한 항목의 측정값이 없습니다.",
+        });
+        RankingDisplay {
+            rows,
+            caption,
+            toggle,
+            empty_message,
         }
     }
 
