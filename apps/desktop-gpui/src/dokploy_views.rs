@@ -80,6 +80,13 @@ fn history_rows(
         .filter(move |job| filter.is_none_or(|kind| status_info(&job.status, true).0 == kind))
 }
 
+fn hidden_latest(history: &[Deployment], filter: Option<HistoryStatus>) -> Option<&Deployment> {
+    let selected = filter?;
+    history
+        .first()
+        .filter(|job| status_info(&job.status, true).0 != selected)
+}
+
 fn timestamp(raw: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(raw, &Rfc3339).ok()
 }
@@ -587,6 +594,9 @@ impl Dashboard {
             );
         }
         content = content.child(filters);
+        if let Some(latest) = hidden_latest(&detail.history, data.history_filter) {
+            content = content.child(self.dokploy_latest_hint(target, rev, latest, cx));
+        }
         let mut jobs = history_rows(&detail.history, data.history_filter).peekable();
         if jobs.peek().is_none() {
             let message = "최근 조회한 이력에 해당 상태의 배포가 없습니다.";
@@ -617,6 +627,62 @@ impl Dashboard {
             );
         }
         content
+    }
+
+    fn dokploy_latest_hint(
+        &self,
+        target: &Target,
+        rev: &Revision,
+        latest: &Deployment,
+        cx: &Context<Self>,
+    ) -> Div {
+        let filter = self.dokploy.data.history_filter;
+        // 누른 채로 조회 결과가 바뀌면 새 버튼이 이전 클릭을 이어받지 않도록 한다.
+        let key = format!(
+            "{:?} {:?} {:?} {:?} {:?} {:?}",
+            (&target.project_id, &target.environment_id),
+            (target.kind.label(), &target.id),
+            (&target.project, &target.environment, &target.name),
+            (&rev.app_name, &rev.created, &rev.status),
+            (rev.local, &rev.latest, rev.in_progress),
+            (&latest.id, &latest.status, filter),
+        );
+        let target = target.clone();
+        let version = rev.clone();
+        let id = latest.id.clone();
+        let state = latest.status.clone();
+        let reveal = control(
+            (gpui::ElementId::from("dk-history-latest"), key),
+            "최신 이력 보기",
+            false,
+        )
+        .role(gpui::Role::Button)
+        .aria_label("최신 이력 보기")
+        .flex_shrink_0()
+        .ml_auto()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let data = &mut this.dokploy.data;
+            if this.page == Page::Deployments
+                && this.delivery.api()
+                && data.selected.as_ref() == Some(&target)
+                && data.history_filter == filter
+                && let Some(detail) = &data.details
+                && detail.revision == version
+                && detail
+                    .history
+                    .first()
+                    .is_some_and(|job| job.id == id && job.status == state)
+            {
+                data.history_filter = None;
+                cx.notify();
+            }
+        }));
+        row()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(label("필터로 숨긴 최신 배포", 12., MUTED).flex_shrink_0())
+            .child(status(&latest.status, true).flex_shrink_0())
+            .child(reveal)
     }
 }
 
@@ -843,5 +909,54 @@ mod tests {
         assert_eq!(history_rows(&[], None).count(), 0);
         assert_eq!(status_info("done", true).1, "성공");
         assert_eq!(status_info("done", false).1, "배포 완료");
+    }
+
+    fn deployment(id: &str, status: &str) -> Deployment {
+        Deployment {
+            id: id.into(),
+            title: String::new(),
+            status: status.into(),
+            created: String::new(),
+            started: None,
+            finished: None,
+        }
+    }
+
+    #[test]
+    fn latest_deployment_hint_uses_the_first_job_even_when_no_rows_match() {
+        use HistoryStatus::*;
+        let rows = [
+            deployment("latest", "error"),
+            deployment("previous", "done"),
+            deployment("oldest", "queued"),
+        ];
+        assert!(hidden_latest(&[], Some(Success)).is_none());
+        assert!(hidden_latest(&rows, None).is_none());
+        assert!(hidden_latest(&rows, Some(Failed)).is_none());
+        for (filter, count) in [(Success, 1), (Canceled, 0)] {
+            assert_eq!(history_rows(&rows, Some(filter)).count(), count);
+            let job = hidden_latest(&rows, Some(filter)).unwrap();
+            assert_eq!(job.id, "latest");
+            assert_eq!(job.status, "error");
+        }
+    }
+
+    #[test]
+    fn latest_deployment_hint_tracks_status_changes_within_the_same_job() {
+        use HistoryStatus::*;
+        let mut rows = [deployment("one", "queued")];
+        for (state, group, label) in [
+            ("queued", InProgress, "대기열"),
+            ("running", InProgress, "배포 중"),
+            ("cancelled", Canceled, "취소"),
+            ("canceled", Canceled, "취소"),
+            ("unknown", Other, "확인 필요"),
+            ("done", Success, "성공"),
+        ] {
+            rows[0].status = state.into();
+            assert!(hidden_latest(&rows, Some(group)).is_none());
+            let job = hidden_latest(&rows, Some(Failed)).unwrap();
+            assert_eq!(status_info(&job.status, true).1, label);
+        }
     }
 }
