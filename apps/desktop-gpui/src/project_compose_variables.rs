@@ -70,7 +70,7 @@ fn reference(body: &str) -> Option<(&str, Expression)> {
     Some((name, expression))
 }
 
-// 표시용 탐색에서만 주석을 제외한다. 인용문이나 블록 안의 #은 값일 수 있다.
+// 표시용 탐색에서만 주석과 블록 매핑 키를 제외한다. 원본 YAML은 그대로 배포한다.
 #[derive(Default)]
 struct CommentContext {
     quote: Option<u8>,
@@ -86,6 +86,15 @@ impl CommentContext {
         }
         self.block_indent = None;
 
+        // 목록의 KEY=VALUE는 한 문자열이다. 흐름형이나 이어진 인용문은
+        // 첫 콜론 앞도 실제 값일 수 있어 줄 단위로 잘라내지 않는다.
+        let item = trimmed
+            .strip_prefix('-')
+            .filter(|rest| rest.starts_with([' ', '\t']))
+            .unwrap_or(trimmed)
+            .trim_start();
+        let block_entry = self.quote.is_none() && !item.starts_with(['[', '{', '?']);
+        let mut value_start = 0;
         let mut content = source;
         let mut bytes = source.bytes().enumerate().peekable();
         while let Some((i, byte)) = bytes.next() {
@@ -109,6 +118,15 @@ impl CommentContext {
                     content = &source[..i];
                     break;
                 }
+                (None, b':')
+                    if block_entry
+                        && value_start == 0
+                        && bytes
+                            .peek()
+                            .is_none_or(|(_, next)| matches!(next, b' ' | b'\t')) =>
+                {
+                    value_start = i + 1;
+                }
                 _ => {}
             }
         }
@@ -123,7 +141,7 @@ impl CommentContext {
         {
             self.block_indent = Some(indent);
         }
-        content
+        &content[value_start..]
     }
 }
 
@@ -511,6 +529,56 @@ mod tests {
                 ("FALLBACK", 4, 1, Expression::Nested),
             ]
         );
+    }
+
+    #[test]
+    fn only_values_contribute_to_a_block_mapping_candidate() {
+        let yaml = r###"labels:
+  "com.example.${ONLY_KEY:?unused}": "${VALUE:-on}"
+  com.example.${VALUE:?unused}: echo
+  'it''s: ${KEY}': ${VALUE}
+  "escaped \"${ANOTHER}\"": ${USER:-${FALLBACK}} # ${IGNORE}
+  ${EMPTY}:
+items:
+  - "${MAPPED}": ${OTHER}"###;
+        let rows = candidates(yaml);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.name.as_str(), r.first, r.count, r.expression))
+                .collect::<Vec<_>>(),
+            [
+                ("VALUE", 2, 2, Expression::Direct),
+                ("OTHER", 8, 1, Expression::Direct),
+                ("USER", 5, 1, Expression::Default),
+                ("FALLBACK", 5, 1, Expression::Nested),
+            ]
+        );
+    }
+
+    #[test]
+    fn list_items_urls_tags_and_colons_in_multiline_values_keep_references() {
+        let yaml = r###"labels:
+  - "com.${PART}=${VALUE}: text"
+  - plain.${NAME}=${HOST:-https://example.invalid:8080}
+image: registry.invalid:5000/api:${TAG:-stable}
+command: |
+  ${LITERAL}: keep ${ALSO}
+note: "start
+  ${WRAPPED}: ${END}"
+links:
+  - ["${ONE}", {"key": "${TWO}"}]"###;
+        let names = candidates(yaml)
+            .into_iter()
+            .map(|r| r.name)
+            .collect::<BTreeSet<_>>();
+        let expected = [
+            "PART", "VALUE", "NAME", "HOST", "TAG", "LITERAL", "ALSO", "WRAPPED", "END", "ONE",
+            "TWO",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<BTreeSet<_>>();
+        assert_eq!(names, expected);
     }
 
     #[test]
