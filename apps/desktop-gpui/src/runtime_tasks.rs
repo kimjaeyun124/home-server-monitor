@@ -1,5 +1,6 @@
 //! Swarm이 보낸 실행 순서와 현재 복제본 현황을 구분한다.
 use super::*;
+use std::collections::BTreeMap;
 
 const ROWS: usize = 5;
 
@@ -69,8 +70,34 @@ fn image_parts(image: &str) -> (&str, Option<&str>) {
 }
 
 #[derive(Default)]
+struct NodeCounts {
+    total: usize,
+    failed: usize,
+}
+
+fn node_counts(tasks: &[Task]) -> BTreeMap<&str, NodeCounts> {
+    let mut nodes = BTreeMap::<_, NodeCounts>::new();
+    for task in tasks {
+        let counts = nodes.entry(task.node.trim()).or_default();
+        counts.total += 1;
+        counts.failed += usize::from(Kind::Failed.matches(task));
+    }
+    nodes
+}
+
+fn node_label(node: &str) -> &str {
+    if node.is_empty() {
+        "노드 미지정"
+    } else {
+        node
+    }
+}
+
+#[derive(Default)]
 pub(super) struct History {
     kind: Kind,
+    // None은 전체 노드, 빈 문자열은 아직 노드가 지정되지 않은 기록이다.
+    node: Option<String>,
     page: usize,
     expanded: Option<usize>,
 }
@@ -82,14 +109,97 @@ impl History {
         self.expanded = None;
     }
 
+    fn select_node(&mut self, node: Option<String>) {
+        self.node = node;
+        self.select(self.kind, 0);
+    }
+
+    fn matching<'a>(
+        &self,
+        tasks: &'a [Task],
+        kind: Kind,
+    ) -> impl Iterator<Item = (usize, &'a Task)> {
+        tasks.iter().enumerate().filter(move |(_, task)| {
+            self.node
+                .as_deref()
+                .is_none_or(|node| node == task.node.trim())
+                && kind.matches(task)
+        })
+    }
+
     fn rows<'a>(&self, tasks: &'a [Task]) -> impl Iterator<Item = (usize, &'a Task)> {
-        let kind = self.kind;
-        tasks
-            .iter()
-            .enumerate()
-            .filter(move |(_, task)| kind.matches(task))
+        self.matching(tasks, self.kind)
             .skip(self.page * ROWS)
             .take(ROWS)
+    }
+
+    fn nodes(&self, tasks: &[Task], cx: &Context<Dashboard>) -> Div {
+        let nodes = node_counts(tasks);
+        let multiple = nodes.len() > 1;
+        let mut choices = row().flex_wrap().gap(px(5.));
+        for (i, (node, counts)) in nodes.into_iter().enumerate() {
+            let selected = self.node.as_deref() == Some(node);
+            let title = node_label(node).to_owned();
+            let key = node.to_owned();
+            let total = format!("{}건", counts.total);
+            let failed = format!("실패·거부 {}건", counts.failed);
+            choices = choices.child(
+                row()
+                    .id(("swarm-node", i))
+                    .h(px(30.))
+                    .max_w_full()
+                    .px(px(8.))
+                    .gap(px(6.))
+                    .rounded(px(7.))
+                    .when(selected, |r| r.bg(rgb(BLUE_BG)))
+                    .when(multiple, |r| {
+                        r.role(gpui::Role::Button)
+                            .aria_label(format!("{title} {total}, {failed}"))
+                            .cursor_pointer()
+                            .hover(|r| r.bg(rgb(0xe2ebff)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.delivery.history.select_node(Some(key.clone()));
+                                cx.notify();
+                            }))
+                    })
+                    .child(
+                        label(title.clone(), 12., if selected { CPU } else { INK })
+                            .min_w_0()
+                            .max_w(px(138.))
+                            .truncate(),
+                    )
+                    .child(label(total, 12., MUTED).flex_shrink_0())
+                    .child(
+                        label(failed, 12., if counts.failed > 0 { ORANGE } else { MUTED })
+                            .flex_shrink_0(),
+                    )
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| console::ToolLabel(title.clone().into())).into()
+                    }),
+            );
+        }
+        row()
+            .items_start()
+            .gap(px(5.))
+            .when(multiple, |r| {
+                r.child(
+                    button("swarm-all-nodes", "전체 노드", self.node.is_none())
+                        .flex_shrink_0()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.delivery.history.select_node(None);
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                div()
+                    .id("swarm-nodes")
+                    .min_w_0()
+                    .flex_1()
+                    .max_h(px(65.))
+                    .overflow_y_scroll()
+                    .child(choices),
+            )
     }
 
     fn filters(&self, tasks: &[Task], cx: &Context<Dashboard>) -> Div {
@@ -102,7 +212,7 @@ impl History {
             (Kind::Finished, "완료·종료"),
             (Kind::Other, "기타·미확인"),
         ] {
-            let count = tasks.iter().filter(|task| kind.matches(task)).count();
+            let count = self.matching(tasks, kind).count();
             bar = bar.child(
                 button(("swarm-state", kind as usize), title, self.kind == kind)
                     .flex_shrink_0()
@@ -121,11 +231,7 @@ impl History {
                     }),
             );
         }
-        let pages = tasks
-            .iter()
-            .filter(|task| self.kind.matches(task))
-            .count()
-            .div_ceil(ROWS);
+        let pages = self.matching(tasks, self.kind).count().div_ceil(ROWS);
         if pages > 1 {
             let page = self.page;
             let turn = |id, title, target: Option<usize>| {
@@ -166,11 +272,7 @@ impl History {
         } else {
             item.status.as_str()
         };
-        let node = if item.node.is_empty() {
-            "노드 미지정"
-        } else {
-            &item.node
-        };
+        let node = node_label(item.node.trim());
         col()
             .id(("swarm-task", index))
             .role(gpui::Role::Button)
@@ -268,13 +370,25 @@ impl History {
             .border_t_1()
             .border_color(rgb(LINE))
             .gap(px(5.))
-            .child(self.filters(tasks, cx))
             .child(label(
-                "실행 기록은 최대 20건입니다. 과거 실패도 포함되니 현재 복제본 수를 함께 확인하세요.",
+                format!(
+                    "조회한 전체 기록 {}건(최대 20건)을 노드별로 집계했습니다. 과거 실패도 포함되니 현재 복제본 수를 함께 확인하세요.",
+                    tasks.len()
+                ),
+                12.,
+                MUTED,
+            ))
+            .child(self.nodes(tasks, cx))
+            .child(self.filters(tasks, cx));
+        let mut rows = self.rows(tasks).peekable();
+        if rows.peek().is_none() {
+            return body.child(label(
+                "선택한 노드와 상태에 맞는 기록이 없습니다. ‘전체 노드’ 또는 상태 ‘전체’를 선택하세요.",
                 12.,
                 MUTED,
             ));
-        for (i, item) in self.rows(tasks) {
+        }
+        for (i, item) in rows {
             body = body.child(self.task(i, item, cx));
         }
         body
@@ -369,6 +483,57 @@ mod tests {
         history.select(Kind::Finished, 0);
         assert!(history.expanded.is_none());
         assert_eq!(rows(&history), [3, 9]);
+    }
+
+    #[test]
+    fn node_totals_include_unassigned_tasks_and_keep_failure_scope_when_switching() {
+        let tasks: Vec<_> = (0..20)
+            .map(|i| {
+                let mut row = task(match i {
+                    0 | 2 | 4 | 6 | 8 | 10 => "Failed 2 minutes ago",
+                    12 | 17 => "rEjEcTeD",
+                    19 => "Pending",
+                    _ => "Running",
+                });
+                row.node = match i {
+                    17 => " ",
+                    19 => "",
+                    n if n % 2 == 0 => " worker-a ",
+                    _ => "worker-b",
+                }
+                .into();
+                row
+            })
+            .collect();
+        let counts = node_counts(&tasks);
+        assert_eq!(counts.len(), 3);
+        assert_eq!(
+            (counts["worker-a"].total, counts["worker-a"].failed),
+            (10, 7)
+        );
+        assert_eq!(
+            (counts["worker-b"].total, counts["worker-b"].failed),
+            (8, 0)
+        );
+        assert_eq!((counts[""].total, counts[""].failed), (2, 1));
+        let mut history = History::default();
+        let indices = |h: &History| h.rows(&tasks).map(|(i, _)| i).collect::<Vec<_>>();
+        history.select_node(Some("worker-a".into()));
+        history.select(Kind::Failed, 1);
+        assert_eq!(indices(&history), [10, 12]);
+        history.expanded = Some(12);
+        history.select_node(Some("worker-b".into()));
+        assert_eq!(history.page, 0);
+        assert!(history.expanded.is_none() && history.kind == Kind::Failed);
+        assert!(indices(&history).is_empty());
+        assert_eq!(history.matching(&tasks, Kind::Running).count(), 8);
+        history.select_node(Some(String::new()));
+        assert_eq!(indices(&history), [17]);
+        history.select(Kind::All, 0);
+        assert_eq!(indices(&history), [17, 19]);
+        history.select_node(None);
+        assert_eq!(indices(&history), [0, 1, 2, 3, 4]);
+        assert_eq!(history.matching(&tasks, Kind::Failed).count(), 8);
     }
 
     #[test]
