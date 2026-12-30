@@ -834,9 +834,18 @@ impl Workspace {
     }
 
     fn close_log(&mut self, slot: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let log_focused = self
+            .logs
+            .iter()
+            .flatten()
+            .any(|pane| pane.read(cx).focus.contains_focused(w, cx));
         self.logs[slot] = None;
         self.tree.slot = self.logs.iter().position(Option::is_some).unwrap_or(0);
         self.select(self.active, w, cx);
+        // 로그에서 연달아 ⌘W를 눌러도 셸보다 남은 로그를 먼저 닫는다.
+        if log_focused && let Some(pane) = &self.logs[self.tree.slot] {
+            w.focus(&pane.read(cx).input_focus(cx), cx);
+        }
     }
 
     fn docker_toolbar(&self, compact: bool, colors: &'static Palette, cx: &Context<Self>) -> Div {
@@ -1315,6 +1324,9 @@ impl Workspace {
                         .child(
                             action(colors, ("log-end", slot), "×", false)
                                 .aria_label(format!("{} 로그 닫기", c.name))
+                                .on_mouse_down(gpui::MouseButton::Left, |_, w, _| {
+                                    w.prevent_default()
+                                })
                                 .on_click(
                                     cx.listener(move |this, _, w, cx| this.close_log(slot, w, cx)),
                                 ),
