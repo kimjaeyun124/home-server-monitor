@@ -263,6 +263,39 @@ struct DeleteAttempt {
     name: String,
     generation: String,
     last_event: String,
+    problem: &'static str,
+    awaiting_list: bool,
+}
+
+// 서버 응답 원문은 보관하지 않고 실행 모듈에서 확인할 수 있는 단계만 남긴다.
+fn delete_problem(error: &str) -> &'static str {
+    let step = error
+        .strip_suffix(" 실패")
+        .or_else(|| error.strip_suffix(" 시간 초과"))
+        .unwrap_or(error);
+    match step {
+        "프로젝트 중지" => "컨테이너 중지 단계에서 문제가 발생했습니다.",
+        "프로젝트 컨테이너 삭제" => "컨테이너 삭제 단계에서 문제가 발생했습니다.",
+        "프로젝트 네트워크 삭제" => "전용 네트워크 삭제 단계에서 문제가 발생했습니다.",
+        "배포 전용 태그 재확인"
+        | "배포 전용 이미지 태그 삭제"
+        | "배포 이미지 태그가 변경됐습니다. Docker에서 확인하세요." => {
+            "배포 전용 태그를 확인하거나 정리하지 못했습니다."
+        }
+        "자동 배포 설정 정리" => "자동 배포 설정 정리 단계에서 문제가 발생했습니다.",
+        "데이터 볼륨 목록 확인"
+        | "데이터 볼륨 소유 확인"
+        | "데이터 볼륨 사용 확인"
+        | "프로젝트 데이터 볼륨 삭제"
+        | "볼륨 상태가 변경되었습니다. 다시 확인하세요." => {
+            "데이터 볼륨을 확인하거나 정리하지 못했습니다."
+        }
+        "원본 이미지 사용 확인"
+        | "다른 컨테이너의 이미지 사용 확인"
+        | "원본 태그 재확인"
+        | "로컬 원본 이미지 삭제" => "원본 이미지 태그를 확인하거나 정리하지 못했습니다.",
+        _ => "게스트가 삭제 오류를 반환했습니다.",
+    }
 }
 
 impl DeleteAttempt {
@@ -280,6 +313,8 @@ impl DeleteAttempt {
             name: name.clone(),
             generation: generation.clone(),
             last_event: last_event.clone(),
+            problem: "응답이 끊겨 삭제 결과를 확인하지 못했습니다.",
+            awaiting_list: true,
         })
     }
 
@@ -305,12 +340,18 @@ fn update_delete_warnings(
     match reply {
         Ok(report) if report.error.is_empty() => {
             if let Some(list) = &report.projects {
-                warnings.retain(|w| list.iter().any(|p| w.matches(p)));
+                warnings.retain_mut(|w| {
+                    w.awaiting_list = false;
+                    list.iter().any(|p| w.matches(p))
+                });
             }
         }
         // 게스트의 오류 응답과 실행 승인 뒤 응답 유실은 부분 삭제 가능성이 있다.
         Ok(_) | Err(crate::ssh::deploy::UNKNOWN) => {
-            if let Some(attempt) = attempt {
+            if let Some(mut attempt) = attempt {
+                if let Ok(report) = reply {
+                    attempt.problem = delete_problem(&report.error);
+                }
                 warnings.retain(|w| w.name != attempt.name);
                 warnings.push(attempt);
                 return true;
@@ -759,16 +800,16 @@ impl Dashboard {
         }
         if p.unconfirmed {
             let name = p.selected.as_deref().unwrap_or("프로젝트");
+            let guidance = match p.delete_warnings.iter().find(|w| w.awaiting_list && w.name == name) {
+                Some(w) => format!("{} 삭제 시도는 배포 이력에 남지 않습니다. 목록을 다시 조회해 프로젝트와 남은 자원을 확인하세요.", w.problem),
+                None => "작업의 일부 또는 전부가 처리됐을 수 있습니다. 다시 실행하기 전에 최근 이력과 컨테이너 상태를 확인하세요.".to_owned(),
+            };
             let notice = card()
                 .p(px(16.))
                 .gap(px(8.))
                 .child(bold(format!("{}  /  {name}", self.project_target(cx)), 14.))
                 .child(bold("작업 후 상태를 다시 확인하세요", 16.).text_color(rgb(ORANGE)))
-                .child(label(
-                    "작업의 일부 또는 전부가 처리됐을 수 있습니다. 다시 실행하기 전에 최근 이력과 컨테이너 상태를 확인하세요.",
-                    13.,
-                    INK,
-                ));
+                .child(label(guidance, 13., INK));
             if p.edit.is_none() {
                 return area.child(notice.child(row().justify_end().child(self.project_button(
                     "check-project-result",
@@ -982,6 +1023,25 @@ impl Dashboard {
                         ))
                     }),
             );
+        if let Some(attempt) = self
+            .projects
+            .delete_warnings
+            .iter()
+            .find(|w| w.matches(project))
+        {
+            let next = if project.deletion_ids().is_some() {
+                "일부 자원이 이미 삭제됐을 수 있습니다. ‘프로젝트 삭제’에서 ‘삭제 대상 조회’로 남은 항목을 확인하세요."
+            } else {
+                "일부 자원이 이미 삭제됐을 수 있습니다. 실행 현황에서 컨테이너 상태를 확인하세요."
+            };
+            detail = detail.child(
+                col()
+                    .gap(px(4.))
+                    .child(bold("이 창의 마지막 삭제 시도", 13.).text_color(rgb(ORANGE)))
+                    .child(label(attempt.problem, 13., INK))
+                    .child(label(next, 12., MUTED)),
+            );
+        }
         if let Some(notice) = self.project_failure_notice(project, cx) {
             detail = detail.child(notice);
         }
@@ -1436,6 +1496,61 @@ mod tests {
             projects: Some(projects),
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn delete_problem_survives_failed_reload_without_becoming_a_deployment_event() {
+        let mut warnings = Vec::new();
+        let project = delete_project("web");
+        let request = project.delete_request().unwrap();
+        let failure = Ok(Response {
+            error: "프로젝트 네트워크 삭제 실패".into(),
+            ..Default::default()
+        });
+        assert!(update_delete_warnings(
+            &mut warnings,
+            DeleteAttempt::for_request(&request),
+            &failure
+        ));
+        let failed_read = Err("조회 시간 초과");
+        assert!(!update_delete_warnings(&mut warnings, None, &failed_read));
+        assert!(warnings[0].awaiting_list);
+        let list = list_reply(vec![project]);
+        for _ in 0..2 {
+            assert!(!update_delete_warnings(&mut warnings, None, &list));
+            assert_eq!(warnings.len(), 1);
+            assert!(warnings[0].problem.contains("네트워크 삭제"));
+            assert!(!warnings[0].awaiting_list);
+        }
+        let lost = Err(crate::ssh::deploy::UNKNOWN);
+        assert!(update_delete_warnings(
+            &mut warnings,
+            DeleteAttempt::for_request(&request),
+            &lost
+        ));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].problem.contains("응답이 끊겨"));
+        let mut replacement = delete_project("web");
+        replacement.config.as_mut().unwrap().generation = "new".into();
+        replacement.history[0].id = "new-event".into();
+        update_delete_warnings(&mut warnings, None, &list_reply(vec![replacement]));
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn only_recognized_delete_steps_are_carried_into_the_project_detail() {
+        for (reason, stage) in [
+            ("프로젝트 데이터 볼륨 삭제 시간 초과", "데이터 볼륨"),
+            ("배포 전용 태그 재확인 실패", "배포 전용 태그"),
+            ("로컬 원본 이미지 삭제 실패", "원본 이미지 태그"),
+            ("프로젝트 컨테이너 삭제 실패", "컨테이너 삭제"),
+        ] {
+            assert!(super::delete_problem(reason).contains(stage));
+        }
+        assert_eq!(
+            super::delete_problem("프로젝트 네트워크 삭제 실패\nexample-sensitive"),
+            "게스트가 삭제 오류를 반환했습니다."
+        );
     }
 
     #[test]
