@@ -1672,7 +1672,7 @@ impl Dashboard {
                 }
                 if this.page == Page::Storage
                     && this.pve.route(this.monitor.read(cx)).is_some()
-                    && this.files.browser_key(e, w, cx)
+                    && this.storage_key(e, w, cx)
                 {
                     cx.stop_propagation();
                     return;

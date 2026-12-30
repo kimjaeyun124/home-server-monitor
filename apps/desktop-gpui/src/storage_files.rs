@@ -382,6 +382,26 @@ impl Dashboard {
         cx.notify();
     }
 
+    pub(super) fn storage_key(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if e.keystroke.key == "escape"
+            && !e.is_held
+            && e.keystroke.modifiers == Default::default()
+            && self.focus.is_focused(w)
+            && matches!(self.files.mode, Mode::Upload { done: 0, .. })
+            && self.files.busy.is_none()
+            && self.files.listing.is_some()
+        {
+            self.cancel_files(w, cx);
+            return true;
+        }
+        self.files.browser_key(e, w, cx)
+    }
+
     fn cancel_files(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.files.busy.is_some() || self.files.listing.is_none() {
             return;
