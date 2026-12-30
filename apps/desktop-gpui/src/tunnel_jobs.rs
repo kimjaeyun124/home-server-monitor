@@ -32,7 +32,7 @@ enum Output {
     List(Vec<Tunnel>),
     Detail(Detail),
     Access(Vec<Value>),
-    Policy(Protection),
+    Policy(PolicyRead),
     Guests(Arc<ReadOnly>, Vec<Guest>),
     Addresses(Guest, Vec<IpAddr>),
     Connector(crate::ssh::ConnectorStatus),
@@ -65,7 +65,11 @@ impl Target {
             Job::List => Output::List(c.tunnels(z)?),
             Job::Detail(id) => Output::Detail(c.tunnel_info(z, &id)?),
             Job::Access => Output::Access(c.access_apps(z)?),
-            Job::Policy(host) => Output::Policy(c.protection(z, &host)?),
+            // 허용 목록 조회 실패는 전체 목록과 분리해 요청한 호스트에만 표시한다.
+            Job::Policy(host) => Output::Policy(match c.protection(z, &host) {
+                Ok(policy) => PolicyRead::Ready(policy),
+                Err(error) => PolicyRead::Failed(host, error),
+            }),
             Job::Connect(session) => {
                 let list = session.guests()?;
                 Output::Guests(session, list)
@@ -202,7 +206,9 @@ impl Dashboard {
                 state.picker = Picker::Off;
                 state.selected = selected;
             }
-            state.protection = None;
+            state.policy = None;
+        } else if let Job::Policy(host) = &job {
+            state.policy = Some(PolicyRead::Loading(host.clone()));
         }
         let write = matches!(job, Job::Apply(_));
         let target = Target {
@@ -250,7 +256,7 @@ impl Dashboard {
             Ok(Output::List(list)) => t.list = list,
             Ok(Output::Detail(d)) => t.detail = Some(Arc::new(d)),
             Ok(Output::Access(list)) => t.apps = list,
-            Ok(Output::Policy(p)) => t.protection = Some(p),
+            Ok(Output::Policy(policy)) => t.policy = Some(policy),
             Ok(Output::Guests(s, list)) => {
                 t.pve = Some(s);
                 t.guests = list;
