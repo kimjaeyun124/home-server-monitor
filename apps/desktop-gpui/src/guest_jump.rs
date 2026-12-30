@@ -567,6 +567,161 @@ mod tests {
         .unwrap()
     }
 
+    fn client() -> Arc<Client> {
+        let profile = Profile::new(
+            "https://lab.invalid:8006",
+            "viewer@pve!sample",
+            "00000000-0000-0000-0000-000000000000",
+        );
+        Arc::new(Client::new(&profile).unwrap())
+    }
+
+    #[test]
+    fn recent_keeps_three_distinct_visits_and_puts_the_current_guest_last_among_them() {
+        let client = client();
+        let mut items = [item(110), item(111), item(112), item(113), item(114)];
+        items[4].guest.kind = "lxc".into();
+        let mut recent = Recent::default();
+        let list = GuestList::default();
+        let mut rows = list.select(&items, "");
+        let ids = |rows: &[&Item]| rows.iter().map(|i| i.guest.vmid).collect::<Vec<_>>();
+        assert_eq!(recent.promote(&mut rows, Some(&items[3])), 0);
+        assert_eq!(ids(&rows), [110, 111, 112, 113, 114]);
+
+        for index in [1, 3, 2, 4, 3, 3] {
+            recent.record(Arc::downgrade(&client), &items[index].guest);
+        }
+        assert_eq!(recent.promote(&mut rows, None), 3);
+        assert_eq!(ids(&rows), [113, 114, 112, 110, 111]);
+        assert_eq!(recent.promote(&mut rows, Some(&items[3])), 3);
+        assert_eq!(ids(&rows), [114, 112, 113, 110, 111]);
+    }
+
+    #[test]
+    fn recent_uses_live_status_but_a_previous_selection_cannot_open_it() {
+        let client = client();
+        let mut state = State::default();
+        state.active = true;
+        state.client = Some(client.clone());
+        state.items = vec![item(110), item(111)];
+        let mut recent = Recent::default();
+        let target = state.items[1].guest.clone();
+        recent.record(Arc::downgrade(&client), &target);
+        let list = GuestList {
+            cursor: Some(target.clone()),
+            ..Default::default()
+        };
+
+        state.items[1].guest.status = "stopped".into();
+        recent.sync(&state);
+        let mut rows = list.select(&state.items, "");
+        assert_eq!(recent.promote(&mut rows, None), 1);
+        assert_eq!(rows[0].guest.status, "stopped");
+        assert_eq!(list.pointed(&rows), None);
+        assert!(!visible(&list, &rows, &target));
+        assert!(visible(&list, &rows, &rows[0].guest));
+    }
+
+    #[test]
+    fn recent_forgets_replaced_or_missing_guests_even_if_the_original_identity_returns() {
+        let client = client();
+        let mut state = State::default();
+        state.active = true;
+        state.client = Some(client.clone());
+        let mut recent = Recent::default();
+        let list = GuestList::default();
+        for change in ["node", "kind", "name", "vmid", "missing"] {
+            recent.record(Arc::downgrade(&client), &item(110).guest);
+            state.items = vec![item(110)];
+            match change {
+                "node" => state.items[0].guest.node = "west".into(),
+                "kind" => state.items[0].guest.kind = "lxc".into(),
+                "name" => state.items[0].guest.name = "other".into(),
+                "vmid" => state.items[0].guest.vmid = 111,
+                _ => state.items.clear(),
+            }
+            assert_eq!(
+                recent.promote(&mut list.select(&state.items, ""), None),
+                0,
+                "{change}"
+            );
+            recent.sync(&state);
+            state.items = vec![item(110)];
+            recent.sync(&state);
+            assert_eq!(
+                recent.promote(&mut list.select(&state.items, ""), None),
+                0,
+                "{change}"
+            );
+        }
+    }
+
+    #[test]
+    fn recent_is_scoped_to_one_active_connection_even_for_the_same_server() {
+        let first = client();
+        let next = client();
+        let mut state = State::default();
+        state.items = vec![item(110), item(111)];
+        state.client = Some(first.clone());
+        let mut recent = Recent::default();
+        recent.record(Arc::downgrade(&first), &state.items[0].guest);
+        recent.sync(&state);
+        assert!(recent.guests.is_empty());
+
+        state.active = true;
+        recent.record(Arc::downgrade(&first), &state.items[0].guest);
+        state.client = Some(next.clone());
+        recent.sync(&state);
+        assert!(recent.guests.is_empty());
+
+        recent.record(Arc::downgrade(&first), &state.items[0].guest);
+        recent.record(Arc::downgrade(&next), &state.items[1].guest);
+        assert_eq!(recent.guests.len(), 1);
+        assert_eq!(recent.guests[0].vmid, 111);
+    }
+
+    #[test]
+    fn search_filters_and_composition_keep_the_normal_order() {
+        let mut list = GuestList::default();
+        assert!(show_recent(&list, "  ", false));
+        assert!(!show_recent(&list, "", true));
+        assert!(!show_recent(&list, "tag:web", false));
+        list.kind = "qemu";
+        assert!(!show_recent(&list, "", false));
+        list.kind = "";
+        list.state = StatusFilter::Running;
+        assert!(!show_recent(&list, "", false));
+    }
+
+    #[test]
+    fn recent_and_displaced_rows_follow_the_same_page_for_arrows_and_clicks() {
+        let client = client();
+        let items: Vec<_> = (100..=100 + PAGE_SIZE as u32).map(item).collect();
+        let promoted = &items[PAGE_SIZE].guest;
+        let displaced = &items[PAGE_SIZE - 1].guest;
+        let mut recent = Recent::default();
+        recent.record(Arc::downgrade(&client), promoted);
+        let mut list = GuestList::default();
+        let mut rows = list.select(&items, "");
+        assert_eq!(recent.promote(&mut rows, None), 1);
+        assert_eq!(list.pointed(&rows), None);
+        list.step(&rows, false);
+        assert!(list.cursor.as_ref() == Some(promoted));
+        assert!(visible(&list, &rows, promoted));
+        assert!(!visible(&list, &rows, displaced));
+
+        for _ in 0..PAGE_SIZE {
+            list.step(&rows, false);
+        }
+        assert_eq!(list.page, 1);
+        assert!(list.cursor.as_ref() == Some(displaced));
+        assert!(visible(&list, &rows, displaced));
+        assert!(!visible(&list, &rows, promoted));
+        list.step(&rows, true);
+        assert_eq!(list.page, 0);
+        assert_eq!(list.pointed(&rows), Some(PAGE_SIZE - 1));
+    }
+
     #[test]
     fn narrowing_with_filters_alone_marks_only_a_unique_guest() {
         let mut items = [item(110), item(111), item(112)];
