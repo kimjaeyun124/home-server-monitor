@@ -244,6 +244,19 @@ fn candidates(yaml: &str) -> Vec<Candidate> {
     rows
 }
 
+fn value_status(saved: bool, has_input: bool, rejection: Option<&str>) -> (&'static str, u32) {
+    // 거부된 붙여넣기는 이전 값을 보존하지만 다시 확인하기 전까지 배포할 수 없다.
+    if rejection.is_some() {
+        ("입력 확인 필요", ORANGE)
+    } else if has_input {
+        ("입력됨", GREEN)
+    } else if saved {
+        ("저장값 유지", MUTED)
+    } else {
+        ("빈 값", ORANGE)
+    }
+}
+
 impl Inspector {
     pub(super) fn open(yaml: &str) -> Self {
         Self {
@@ -400,9 +413,10 @@ impl Inspector {
             let exists = field.is_some();
             let (status, color) = match field {
                 None => ("미작성", ORANGE),
-                Some(v) if !v.value.read(cx).text.is_empty() => ("입력됨", GREEN),
-                Some(v) if v.saved => ("저장값 유지", MUTED),
-                _ => ("빈 값", ORANGE),
+                Some(v) => {
+                    let value = v.value.read(cx);
+                    value_status(v.saved, !value.text.is_empty(), value.rejection())
+                }
             };
             let reserved = validation::variable(&item.name, &mut BTreeSet::new()).is_some();
             let name = item.name.clone();
