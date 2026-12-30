@@ -34,6 +34,43 @@ mod tests;
 const OUTPUT_INTERVAL: Duration = Duration::from_millis(16);
 const MAX_BATCH_EVENTS: usize = 8;
 const BULK_OUTPUT_BYTES: usize = 4096;
+const LOG_PAUSE_LIMIT: usize = 256 * 1024;
+
+#[derive(Default)]
+struct LogPause {
+    pending: Option<Vec<u8>>,
+    auto_resume_reason: Option<&'static str>,
+}
+
+impl LogPause {
+    fn start(&mut self) {
+        self.pending = Some(Vec::with_capacity(LOG_PAUSE_LIMIT));
+        self.auto_resume_reason = None;
+    }
+
+    fn hold(&mut self, data: &[u8]) -> bool {
+        let Some(pending) = &mut self.pending else {
+            return false;
+        };
+        // 한도에 닿은 묶음은 쪼개지 않고 보류분을 먼저 반영한 뒤 평소처럼 처리한다.
+        if data.len() >= LOG_PAUSE_LIMIT - pending.len() {
+            return false;
+        }
+        pending.extend_from_slice(data);
+        true
+    }
+
+    fn resume(&mut self, engine: &mut TerminalEngine, reason: Option<&'static str>) -> bool {
+        let Some(pending) = self.pending.take() else {
+            return false;
+        };
+        self.auto_resume_reason = reason;
+        // 정지 직전에 시작된 UTF-8 문자나 ANSI 명령을 같은 엔진에서 이어서 해석한다.
+        engine.process_output(&pending);
+        LogMove::Latest.apply(engine);
+        true
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Retry {
@@ -101,6 +138,7 @@ pub(super) struct Pane {
     offset: Cell<usize>,
     wheel: f32,
     log_grip: Option<f32>,
+    log_pause: LogPause,
     pump: Option<gpui::Task<()>>,
 }
 
@@ -145,6 +183,7 @@ impl Pane {
                 offset: Cell::new(0),
                 wheel: 0.,
                 log_grip: None,
+                log_pause: LogPause::default(),
                 pump: None,
             };
             pane.pump = Some(cx.spawn(async move |view, cx| {
@@ -237,6 +276,10 @@ impl Pane {
                     }
                     let Ok(Some((pty, was_ready))) = view.update(cx, |this, cx| {
                         let pty = this.pty.take()?;
+                        if this.live_log() {
+                            this.resume_log(Some("수신 종료"));
+                            this.status = "수신 종료";
+                        }
                         let was_ready = std::mem::take(&mut this.ready);
                         this.marked.clear();
                         this.warning = None;
@@ -352,7 +395,44 @@ impl Pane {
         };
     }
 
+    fn live_log(&self) -> bool {
+        self.ready && matches!(&self.target, Target::Logs(c) if c.running())
+    }
+
+    fn set_log_paused(&mut self, paused: bool, w: &mut Window, cx: &mut Context<Self>) {
+        // 재개 버튼을 누르는 사이 한도를 넘었다면 표시를 다시 정지하지 않는다.
+        if !self.live_log() || paused == self.log_pause.pending.is_some() {
+            return;
+        }
+        if paused {
+            self.log_pause.start();
+        } else {
+            self.resume_log(None);
+        }
+        w.focus(&self.input_focus(cx), cx);
+        cx.notify();
+    }
+
+    fn resume_log(&mut self, reason: Option<&'static str>) {
+        if !self.log_pause.resume(self.engine.get_mut(), reason) {
+            return;
+        }
+        self.clear_selection();
+        self.log_grip = None;
+        self.wheel = 0.;
+        self.offset.set(0);
+        if let Some(find) = &mut self.find {
+            find.clear_matches();
+        }
+    }
+
     fn consume(&mut self, data: &[u8]) {
+        if self.log_pause.pending.is_some() {
+            if self.log_pause.hold(data) {
+                return;
+            }
+            self.resume_log(Some("보관 한도"));
+        }
         let output = self.engine.get_mut().process_output(data);
         // OSC 클립보드, 알림, 제목은 호스트로 전달하지 않는다.
         if !self.target.read_only() {
