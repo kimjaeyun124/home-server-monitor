@@ -23,6 +23,12 @@ enum Reading {
     Storage(Vec<Volume>),
 }
 
+fn docker_option_name(group: &str, title: &str, selected: bool) -> String {
+    // macOS의 일반 버튼은 AXSelected를 전달하지 않으므로 이름에도 상태를 표시한다.
+    let state = if selected { " · 선택됨" } else { "" };
+    format!("Docker {group} {title}{state}")
+}
+
 fn headroom_label(bytes: f64) -> String {
     let title = if bytes < 0. { "한도" } else { "여유" };
     format!("{title} {}", headroom_text(bytes))
@@ -326,6 +332,42 @@ impl Dashboard {
         .detach();
     }
 
+    fn guest_tool_button(
+        &self,
+        button: Stateful<Div>,
+        name: impl Into<SharedString>,
+        selected: Option<bool>,
+        route: &crate::ssh::guest::GuestRoute,
+        cx: &Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
+    ) -> Stateful<Div> {
+        if self.dashboard_covered() {
+            return button;
+        }
+        let page = self.page;
+        let session = route.session.clone();
+        // 접근성 클릭을 화면 좌표로 재생하면 스크롤이나 창 전환 뒤 다른 버튼을 누를 수 있다.
+        let activate = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+            if this.page == page
+                && !this.dashboard_covered()
+                && let Some(current) = this.pve.route(this.monitor.read(cx))
+                && session.ptr_eq(&current.session)
+            {
+                action(this, w, cx);
+            }
+        };
+        let click = activate.clone();
+        let press = cx.listener(move |this, _: &(), w, cx| activate(this, w, cx));
+        button
+            .role(gpui::Role::Button)
+            .aria_label(name)
+            .when_some(selected, |b, selected| b.aria_selected(selected))
+            .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+                press(&(), w, cx)
+            })
+            .on_click(cx.listener(move |this, _, w, cx| click(this, w, cx)))
+    }
+
     fn tools_card(&self, title: &'static str, path: &str, cx: &Context<Self>) -> Div {
         let t = &self.guest_tools;
         let read_at = match self.page {
@@ -333,53 +375,59 @@ impl Dashboard {
             Page::Storage => t.volumes_read_at,
             _ => None,
         };
-        let mut panel = card().p(px(16.)).gap(px(12.)).child(
-            row()
-                .gap(px(8.))
-                .min_h(px(30.))
-                .child(icon(path, CPU, 18.).flex_shrink_0())
-                .child(
-                    col()
-                        .flex_shrink_0()
-                        .child(bold(title, 15.))
-                        .when_some(read_at, |c, at| {
+        let mut panel =
+            card().p(px(16.)).gap(px(12.)).child(
+                row()
+                    .gap(px(8.))
+                    .min_h(px(30.))
+                    .child(icon(path, CPU, 18.).flex_shrink_0())
+                    .child(col().flex_shrink_0().child(bold(title, 15.)).when_some(
+                        read_at,
+                        |c, at| {
                             c.child(label(
                                 format!("SSH 조회  {}", crate::ubuntu::clock(at)),
                                 11.,
                                 MUTED,
                             ))
-                        }),
-                )
-                .when(self.page == Page::Docker, |r| {
-                    r.when_some(self.pve.current(self.monitor.read(cx)), |r, item| {
-                        r.child(label(item.guest.label(), 12., MUTED).min_w_0().truncate())
-                            .child(
-                                button("guest-docker-overview", "게스트 개요", false)
-                                    .flex_shrink_0()
-                                    .on_click(cx.listener(|this, _, w, cx| {
-                                        this.guest_navigate(Page::Overview, w, cx)
-                                    })),
-                            )
+                        },
+                    ))
+                    .when(self.page == Page::Docker, |r| {
+                        r.when_some(self.pve.current(self.monitor.read(cx)), |r, item| {
+                            r.child(label(item.guest.label(), 12., MUTED).min_w_0().truncate())
+                                .child(
+                                    button("guest-docker-overview", "게스트 개요", false)
+                                        .flex_shrink_0()
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.guest_navigate(Page::Overview, w, cx)
+                                        })),
+                                )
+                        })
                     })
-                })
-                .when(t.busy.is_some(), |r| {
-                    r.child(
-                        label("조회 및 작업 중…", 12., MUTED)
-                            .flex_shrink_0()
-                            .ml_auto(),
-                    )
-                })
-                .when(t.busy.is_none() && t.pending.is_none(), |r| {
-                    r.child(
-                        button("inside-refresh", "다시 조회", false)
-                            .flex_shrink_0()
-                            .ml_auto()
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.refresh_guest_tools(true, cx)),
+                    .when(t.busy.is_some(), |r| {
+                        r.child(
+                            label("조회 및 작업 중…", 12., MUTED)
+                                .flex_shrink_0()
+                                .ml_auto(),
+                        )
+                    })
+                    .when(t.busy.is_none() && t.pending.is_none(), |r| {
+                        let Some(route) = self.pve.route(self.monitor.read(cx)) else {
+                            return r;
+                        };
+                        r.child(
+                            self.guest_tool_button(
+                                button("inside-refresh", "다시 조회", false)
+                                    .flex_shrink_0()
+                                    .ml_auto(),
+                                format!("{title} 다시 조회"),
+                                None,
+                                &route,
+                                cx,
+                                |this, _, cx| this.refresh_guest_tools(true, cx),
                             ),
-                    )
-                }),
-        );
+                        )
+                    }),
+            );
         if let Some((page, error)) = t.error
             && page == self.page
             && t.busy.is_none()
@@ -393,7 +441,13 @@ impl Dashboard {
         panel
     }
 
-    fn guest_docker_filters(&self, count: usize, narrow: bool, cx: &Context<Self>) -> Div {
+    fn guest_docker_filters(
+        &self,
+        count: usize,
+        narrow: bool,
+        route: &crate::ssh::guest::GuestRoute,
+        cx: &Context<Self>,
+    ) -> Div {
         let t = &self.guest_tools;
         let total = t.docker.items.len();
         let running = t.docker.items.iter().filter(|c| c.running()).count();
@@ -438,20 +492,23 @@ impl Dashboard {
                         )))
                     })
                     .when(active, |r| {
-                        r.child(
-                            button("inside-reset", "초기화", false).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    let t = &mut this.guest_tools;
-                                    t.list = List::default();
-                                    if matches!(t.view, View::Members(_)) {
-                                        t.view = View::Groups;
-                                    }
-                                    t.search.update(cx, |f, cx| f.set(String::new(), cx));
-                                    t.list_changed();
-                                    cx.notify();
-                                },
-                            )),
-                        )
+                        r.child(self.guest_tool_button(
+                            button("inside-reset", "초기화", false),
+                            "Docker 검색 조건과 정렬 초기화",
+                            None,
+                            route,
+                            cx,
+                            |this, _, cx| {
+                                let t = &mut this.guest_tools;
+                                t.list = List::default();
+                                if matches!(t.view, View::Members(_)) {
+                                    t.view = View::Groups;
+                                }
+                                t.search.update(cx, |f, cx| f.set(String::new(), cx));
+                                t.list_changed();
+                                cx.notify();
+                            },
+                        ))
                     }),
             )
             .child(
@@ -463,7 +520,8 @@ impl Dashboard {
                             .into_iter()
                             .enumerate()
                             .map(|(i, (scope, title))| {
-                                button(("inside-scope", i), title, t.list.scope == scope)
+                                let selected = t.list.scope == scope;
+                                let option = button(("inside-scope", i), title, selected)
                                     .when(
                                         scope == Scope::Unhealthy && failed > 0 && !filtering,
                                         |b| {
@@ -473,14 +531,21 @@ impl Dashboard {
                                             )
                                         },
                                     )
-                                    .when(narrow, |b| b.px(px(8.)))
-                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                    .when(narrow, |b| b.px(px(8.)));
+                                self.guest_tool_button(
+                                    option,
+                                    docker_option_name("상태 필터", title, selected),
+                                    Some(selected),
+                                    route,
+                                    cx,
+                                    move |this, w, cx| {
                                         let t = &mut this.guest_tools;
                                         t.list.scope = scope;
                                         t.search_changed(cx);
                                         t.resume_search(w, cx);
                                         cx.notify();
-                                    }))
+                                    },
+                                )
                             }),
                     )
                     .child(
@@ -490,14 +555,21 @@ impl Dashboard {
                             .child(label("정렬", 12., MUTED))
                             .children(Order::OPTIONS.into_iter().enumerate().map(
                                 |(i, (order, title))| {
-                                    button(("inside-order", i), title, t.list.order == order)
-                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                    let selected = t.list.order == order;
+                                    self.guest_tool_button(
+                                        button(("inside-order", i), title, selected),
+                                        docker_option_name("정렬", title, selected),
+                                        Some(selected),
+                                        route,
+                                        cx,
+                                        move |this, w, cx| {
                                             let t = &mut this.guest_tools;
                                             t.list.order = order;
                                             t.search_changed(cx);
                                             t.resume_search(w, cx);
                                             cx.notify();
-                                        }))
+                                        },
+                                    )
                                 },
                             )),
                     ),
@@ -507,38 +579,50 @@ impl Dashboard {
     fn docker_memory_summary(
         &self,
         counts: guest_docker_list::MemoryCounts,
+        route: &crate::ssh::guest::GuestRoute,
         cx: &Context<Self>,
     ) -> Div {
-        let (title, next) = if self.guest_tools.list.scope == Scope::MemoryUnknown {
+        let unknown = self.guest_tools.list.scope == Scope::MemoryUnknown;
+        let (title, next) = if unknown {
             ("‹ 경고 목록", Scope::MemoryPressure)
         } else {
             ("미확인만 보기", Scope::MemoryUnknown)
         };
+        let summary = format!(
+            "메모리 85% 이상 {}개  ·  85% 미만 {}개  ·  비율 미확인 {}개",
+            counts.high, counts.below, counts.unknown
+        );
         row()
             .gap(px(9.))
             .flex_wrap()
-            .child(label(
-                format!(
-                    "메모리 85% 이상 {}개  ·  85% 미만 {}개  ·  비율 미확인 {}개",
-                    counts.high, counts.below, counts.unknown
-                ),
-                12.,
-                INK,
-            ))
             .child(
-                button("inside-memory-switch", title, false)
-                    .role(gpui::Role::Button)
-                    .aria_label(title)
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .flex_shrink_0()
-                    .on_click(cx.listener(move |this, _, w, cx| {
+                label(summary.clone(), 12., INK)
+                    .id("inside-memory-summary")
+                    // 미확인은 상단 필터에 없으므로 돌아가기 버튼과 현재 조건을 구분한다.
+                    .when(unknown && !self.dashboard_covered(), |line| {
+                        let selected = docker_option_name("상태 필터", "메모리 비율 미확인", true);
+                        line.role(gpui::Role::Status)
+                            .aria_label(format!("{selected} · {summary}"))
+                    }),
+            )
+            .child(
+                self.guest_tool_button(
+                    button("inside-memory-switch", title, false)
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .flex_shrink_0(),
+                    title,
+                    None,
+                    route,
+                    cx,
+                    move |this, w, cx| {
                         let tools = &mut this.guest_tools;
                         tools.list.scope = next;
                         tools.search_changed(cx);
                         tools.resume_search(w, cx);
                         cx.notify();
-                    })),
+                    },
+                ),
             )
     }
 
@@ -698,14 +782,14 @@ impl Dashboard {
         let (rows, counts) = t
             .list
             .select_with_counts(&t.docker, &t.search.read(cx).text, |c| t.view.matches(c));
-        panel = panel.child(self.guest_docker_filters(rows.len(), narrow, cx));
+        panel = panel.child(self.guest_docker_filters(rows.len(), narrow, &route, cx));
         if let View::Members(project) = &t.view {
             panel = panel.child(self.member_bar(project.as_deref(), cx));
         }
         let pressure = t.list.scope == Scope::MemoryPressure;
         let unknown = t.list.scope == Scope::MemoryUnknown;
         if pressure || unknown {
-            panel = panel.child(self.docker_memory_summary(counts, cx));
+            panel = panel.child(self.docker_memory_summary(counts, &route, cx));
         }
         if rows.is_empty() {
             if t.busy.is_some() && !t.docker.items.is_empty() {
