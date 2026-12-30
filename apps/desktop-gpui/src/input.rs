@@ -220,7 +220,14 @@ impl Input {
         if self.marked.is_some() {
             return;
         }
-        if !self.secret && self.edit_line(&e.keystroke, w, cx) {
+        // 가려진 환경 변수는 공백 위치를 드러내는 단어 이동을 사용하지 않는다.
+        let variable_navigation = self.strict_ascii
+            && !e.keystroke.modifiers.alt
+            && matches!(
+                e.keystroke.key.as_str(),
+                "left" | "right" | "up" | "down" | "home" | "end"
+            );
+        if (!self.secret || variable_navigation) && self.edit_line(&e.keystroke, w, cx) {
             self.selection_changed(w, cx);
             cx.stop_propagation();
             return;
@@ -446,8 +453,8 @@ impl Render for Input {
                         this.reversed = false;
                     } else if let Some(i) = this.character_index_for_point(e.position, w, cx) {
                         let b = this.byte(i);
-                        this.dragging = editable;
-                        if editable && e.modifiers.shift {
+                        this.dragging = editable || (this.strict_ascii && this.marked.is_none());
+                        if this.dragging && e.modifiers.shift {
                             (this.selection, this.reversed) =
                                 extend_selection(&this.selection, this.reversed, b);
                         } else {
@@ -536,7 +543,7 @@ impl Render for Input {
                         let cursor = line.x_for_index(field.selection.end);
                         let start = line.x_for_index(field.selection.start);
                         let caret = px(1.5);
-                        let offset = if field.terminal || field.secret {
+                        let offset = if field.terminal || (field.secret && !field.strict_ascii) {
                             let head = if field.reversed { start } else { cursor };
                             (head - bounds.size.width + px(4.)).max(px(0.))
                         } else {
