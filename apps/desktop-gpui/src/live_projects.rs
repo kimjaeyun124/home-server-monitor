@@ -1506,9 +1506,41 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::{
-        DeleteAttempt, DeleteResource, Project, Request, Response, Runtime,
+        DeleteAttempt, DeleteResource, ListRead, Project, Request, Response, Runtime, Zone,
         allowed_during_recovery, delete_title, update_delete_warnings,
     };
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+    #[test]
+    fn list_read_caption_uses_the_successful_minute_across_korean_midnight() {
+        for (at, utc, kst) in [
+            (
+                "2024-02-28T15:00:00Z",
+                "2024-02-28 15:00 UTC",
+                "2024-02-29 00:00 KST",
+            ),
+            (
+                "2026-12-31T14:59:59Z",
+                "2026-12-31 14:59 UTC",
+                "2026-12-31 23:59 KST",
+            ),
+            (
+                "2026-12-31T15:00:01Z",
+                "2026-12-31 15:00 UTC",
+                "2027-01-01 00:00 KST",
+            ),
+        ] {
+            let mut read = ListRead {
+                at: OffsetDateTime::parse(at, &Rfc3339).unwrap(),
+                refresh_failed: false,
+            };
+            let original = read.caption(Zone::Utc);
+            assert_eq!(original, format!("마지막 조회  ·  {utc}"));
+            read.refresh_failed = true;
+            assert_eq!(read.caption(Zone::Kst), format!("마지막 조회  ·  {kst}"));
+            assert_eq!(read.caption(Zone::Utc), original);
+        }
+    }
 
     #[test]
     fn recovery_preserves_open_drafts_until_the_form_is_closed() {
