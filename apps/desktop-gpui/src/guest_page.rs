@@ -231,12 +231,33 @@ fn network_card(item: &Item, previous: bool) -> Stateful<Div> {
         .tooltip(move |_, cx| cx.new(|_| ToolLabel(tip.clone().into())).into())
 }
 
-fn resource_cards(item: &Item, narrow: bool, previous: bool) -> Div {
+fn host_available(m: &Monitor, guest: &Guest) -> Option<u64> {
+    let p = &m.pve;
+    if !p.active
+        || p.updated.is_none()
+        || p.previous_inventory(m.paused)
+        || p.node.error.is_some()
+        || p.node.expired()
+    {
+        return None;
+    }
+    let sample = p.node.latest.as_deref()?;
+    (sample.node == guest.node).then_some(sample.available)
+}
+
+fn resource_cards(item: &Item, narrow: bool, previous: bool, available: Option<u64>) -> Div {
     let cpu = guest_list::cpu(item);
     let cores = item
         .maxcpu
         .filter(|n| *n > 0)
         .map_or("할당량 미확인".into(), |n| format!("가상 CPU {n}개"));
+    let memory = capacity(
+        MEMORY_ICON,
+        "게스트 메모리",
+        guest_list::ram(item),
+        item.maxmem,
+    )
+    .child(label(format!("본체 가용 {}", amount(available)), 12., MUTED).truncate());
     let pair = || {
         row()
             .items_stretch()
@@ -256,12 +277,7 @@ fn resource_cards(item: &Item, narrow: bool, previous: bool) -> Div {
                     cpu,
                     None,
                 ))
-                .child(capacity(
-                    MEMORY_ICON,
-                    "메모리",
-                    guest_list::ram(item),
-                    item.maxmem,
-                )),
+                .child(memory),
         )
         .child(
             pair()
@@ -567,7 +583,7 @@ impl Dashboard {
                     )
                     .child(self.guest_neighbors(m, g, narrow, cx)),
             )
-            .child(resource_cards(item, narrow, previous))
+            .child(resource_cards(item, narrow, previous, host_available(m, g)))
             .child(self.pve_detail(m, item, cx))
             .child(self.recovery_card(m, item, cx))
     }
