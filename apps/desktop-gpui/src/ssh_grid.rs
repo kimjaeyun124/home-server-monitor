@@ -21,6 +21,29 @@ fn log_position(height: f32, rows: u16, history: usize, offset: usize) -> Option
     Some((top, thumb))
 }
 
+const SELECTED_MARKER_HEIGHT: f32 = 3.;
+const MARKER_HEIGHT: f32 = 2.;
+
+fn marker_track(height: f32, rows: u16, history: usize) -> (f32, f32, usize) {
+    // 선택 여부가 바뀌어도 같은 줄의 표시 중심과 ⌥ 클릭 위치가 일치해야 한다.
+    let inset = SELECTED_MARKER_HEIGHT.min(height.max(0.)) * 0.5;
+    let travel = (height - SELECTED_MARKER_HEIGHT).max(0.);
+    let extent = history + usize::from(rows.saturating_sub(1));
+    (inset, travel, extent)
+}
+
+fn log_marker(height: f32, rows: u16, history: usize, line: i64, active: bool) -> (f32, f32) {
+    let (inset, travel, extent) = marker_track(height, rows, history);
+    let fraction = ((line + history as i64) as f32 / extent.max(1) as f32).clamp(0., 1.);
+    let size = if active {
+        SELECTED_MARKER_HEIGHT
+    } else {
+        MARKER_HEIGHT
+    }
+    .min(height.max(0.));
+    (inset - size * 0.5 + fraction * travel, size)
+}
+
 // 본문 오른쪽의 기존 여백 안에서만 손잡이를 잡을 수 있다.
 pub(super) fn rail_area(bounds: Bounds<Pixels>, w: &mut Window) -> Hitbox {
     w.insert_hitbox(
@@ -43,8 +66,11 @@ struct Rail {
 
 impl Rail {
     fn line(self, pointer: f32, rows: u16) -> i64 {
-        let fraction = ((pointer - self.start) / self.height).clamp(0., 1.);
-        let extent = self.history + usize::from(rows.saturating_sub(1));
+        let (inset, travel, extent) = marker_track(self.height, rows, self.history);
+        if travel == 0. {
+            return -(self.history as i64);
+        }
+        let fraction = ((pointer - self.start - inset) / travel).clamp(0., 1.);
         (fraction * extent as f32).round() as i64 - self.history as i64
     }
 
@@ -324,8 +350,7 @@ impl Pane {
         }
         if log && let Some(find) = &self.find {
             let height: f32 = b.size.height.into();
-            let extent = frame.history_size + usize::from(rows - 1);
-            let mut last = -2.;
+            let mut last = -MARKER_HEIGHT;
             let mut selected = None;
             let notch = |y: f32, width: f32, height: f32| {
                 Bounds::new(
@@ -336,15 +361,13 @@ impl Pane {
             let top = -(frame.scrollback_offset as i64);
             let bottom = top + i64::from(rows) - 1;
             for (active, range) in find.log_positions(&frame) {
-                let fraction =
-                    (range.start.line + frame.history_size as i64) as f32 / extent as f32;
-                let y = (fraction * (height - 3.).max(0.)).round();
+                let (y, h) = log_marker(height, rows, frame.history_size, range.start.line, active);
                 if active {
-                    selected = Some(y);
+                    selected = Some((y, h));
                 } else {
                     // 겹치는 표시를 줄이고 스크롤 손잡이 옆에 여백을 둔다.
-                    if frame.history_size > 0 && y >= last + 2. {
-                        w.paint_quad(fill(notch(y, 3.5, 2.), rgb(colors.warning).alpha(0.90)));
+                    if frame.history_size > 0 && y >= last + MARKER_HEIGHT {
+                        w.paint_quad(fill(notch(y, 3.5, h), rgb(colors.warning).alpha(0.90)));
                         last = y;
                     }
                     for line in range.start.line.max(top)..=range.end.line.min(bottom) {
@@ -368,9 +391,9 @@ impl Pane {
                 }
             }
             if frame.history_size > 0
-                && let Some(y) = selected
+                && let Some((y, h)) = selected
             {
-                w.paint_quad(fill(notch(y, 8., 3.), rgb(colors.accent)));
+                w.paint_quad(fill(notch(y, 8., h), rgb(colors.accent)));
             }
         }
         let cur = frame.cursor;
@@ -404,6 +427,66 @@ impl Pane {
 #[cfg(test)]
 mod tests {
     use super::{Rail, log_position};
+
+    #[test]
+    fn option_click_picks_the_visible_match_at_either_end_of_a_small_log() {
+        let rail = Rail {
+            start: 42.,
+            height: 114.,
+            top: 96.,
+            thumb: 18.,
+            history: 600,
+        };
+        // 검색 표시는 양 끝에서 안쪽으로 그려진다. 표시의 중심을 클릭해도
+        // 보관 행이 많으면 전체 높이로 환산한 위치는 이웃한 결과에 더 가깝다.
+        for (center, matches, expected) in [
+            (112.5, [-6_i64, 5], 5),
+            (112., [-9, 5], 5),
+            (1.5, [-600, -589], -600),
+        ] {
+            let line = rail.line(rail.start + center, 6);
+            let nearest = matches.into_iter().min_by_key(|m| m.abs_diff(line));
+            assert_eq!(nearest, Some(expected), "{center} -> {line}");
+        }
+    }
+
+    #[test]
+    fn both_search_markers_share_the_clickable_center_across_the_full_log() {
+        for (height, rows, history) in [(114., 6, 600), (237.5, 11, 55), (40., 2, 7)] {
+            let rail = Rail {
+                start: 74.5,
+                height,
+                top: 0.,
+                thumb: 18.,
+                history,
+            };
+            for line in -(history as i64)..i64::from(rows) {
+                for active in [false, true] {
+                    let (y, h) = super::log_marker(height, rows, history, line, active);
+                    assert!(y >= 0. && y + h <= height);
+                    assert_eq!(rail.line(rail.start + y + h / 2., rows), line);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn search_markers_stay_within_a_collapsed_or_single_row_log() {
+        for height in [0., 1., 2.5, 3., 90.] {
+            for active in [false, true] {
+                let (y, h) = super::log_marker(height, 1, 0, 0, active);
+                assert!(y >= 0. && y + h <= height);
+                let rail = Rail {
+                    start: 31.,
+                    height,
+                    top: 0.,
+                    thumb: 0.,
+                    history: 0,
+                };
+                assert_eq!(rail.line(31. + y + h / 2., 1), 0);
+            }
+        }
+    }
 
     #[test]
     fn track_includes_history_at_the_top_and_visible_rows_at_the_bottom() {
