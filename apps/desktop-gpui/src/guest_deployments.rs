@@ -99,7 +99,7 @@ impl Panel {
         self.go_to(0, cx);
     }
 
-    pub(super) fn search_key(
+    fn search_key(
         &mut self,
         e: &KeyDownEvent,
         w: &mut Window,
@@ -183,6 +183,16 @@ impl Panel {
 enum Reading {
     Catalog(Catalog),
     Tasks(String, Vec<Task>),
+}
+
+// 단축키와 안내 모두 현재 검색 페이지에서 이름 상세를 연 서비스에만 적용한다.
+fn selected_service<'a>(
+    rows: &Results<'a>,
+    selection: &runtime_details::Selection,
+) -> Option<&'a str> {
+    rows.services
+        .iter()
+        .find_map(|(_, service)| selection.opened(&service.id).then_some(service.id.as_str()))
 }
 
 fn container_line(
@@ -345,6 +355,49 @@ impl Dashboard {
             Tab::Runtime => self.read_runtime(None, cx),
             Tab::Dokploy => self.reload_dokploy(cx),
         }
+    }
+
+    pub(super) fn runtime_key(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let p = &mut self.delivery;
+        let k = &e.keystroke;
+        let toggle = k.key == "enter" && k.modifiers == gpui::Modifiers::command();
+        let navigate =
+            matches!(k.key.as_str(), "up" | "down") && k.modifiers == gpui::Modifiers::alt();
+        if !toggle && !navigate {
+            return p.search_key(e, w, cx);
+        }
+        if !p.runtime() || p.busy || e.is_held {
+            return false;
+        }
+        let input = p.search.read(cx);
+        let Some(catalog) = &p.catalog else {
+            return false;
+        };
+        if !input.focus.is_focused(w) || input.composing() {
+            return false;
+        }
+        let rows = p.filter.select(catalog, &input.text);
+        let Some(service) = selected_service(&rows, &p.selection) else {
+            return false;
+        };
+        if toggle {
+            let id = service.to_owned();
+            self.read_runtime(Some(id), cx);
+            return true;
+        }
+        if let Some((id, tasks)) = &p.details
+            && id == service
+            && p.history.step(tasks, k.key == "up")
+        {
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     fn read_runtime(&mut self, service: Option<String>, cx: &mut Context<Self>) {
@@ -670,6 +723,7 @@ impl Dashboard {
         }
         area = area.child(header);
         let session = self.pve.route(self.monitor.read(cx)).map(|r| r.session);
+        let selected = selected_service(&results, &p.selection);
         for (name, items) in results.compose {
             let all = &c.compose[name];
             let running = all.iter().filter(|v| v.state == "running").count();
@@ -750,7 +804,17 @@ impl Dashboard {
                         )
                         .child(action),
                 )
-                .child(label(svc.image.clone(), 12., MUTED).truncate());
+                .child(label(svc.image.clone(), 12., MUTED).truncate())
+                .when(!p.busy && selected == Some(svc.id.as_str()), |summary| {
+                    let hint = match tasks {
+                        None => "⌘↩ 실행 기록 열기",
+                        Some((_, rows)) if p.history.has_rows(rows) => {
+                            "⌘↩ 실행 기록 접기  ·  ⌥↑↓ 기록 이동"
+                        }
+                        Some(_) => "⌘↩ 실행 기록 접기",
+                    };
+                    summary.child(label(hint, 11., MUTED))
+                });
             let mut service = card()
                 .p(px(15.))
                 .gap(px(9.))
@@ -759,7 +823,7 @@ impl Dashboard {
                 service = service.child(history_error(error));
             }
             if let Some((_, tasks)) = tasks {
-                service = service.child(p.history.view(tasks, cx));
+                service = service.child(p.history.view(tasks, &p.scroll, cx));
             }
             area = area.child(service);
         }
@@ -805,5 +869,49 @@ impl Dashboard {
                     ),
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh::inventory::Service;
+
+    #[test]
+    fn history_requires_the_selected_service_id_on_the_visible_page() {
+        let mut catalog = Catalog::default();
+        for i in 0..=PAGE {
+            catalog.services.push(Service {
+                id: format!("{i:012x}"),
+                name: format!("worker-{i}"),
+                image: "worker".into(),
+                replicas: "1/1".into(),
+            });
+        }
+        catalog.local.push(Container {
+            id: "a".repeat(64),
+            name: "worker-0".into(),
+            image: "worker".into(),
+            state: "running".into(),
+            created: String::new(),
+        });
+        let mut filter = Filter::default();
+        let mut selection = runtime_details::Selection::default();
+        let rows = filter.select(&catalog, "worker-0");
+        assert!(selected_service(&rows, &selection).is_none());
+        selection.step(&mut filter, &catalog, "worker-0", true);
+        assert!(selection.opened(&catalog.local[0].id));
+        assert!(selected_service(&rows, &selection).is_none());
+        selection.step(&mut filter, &catalog, "worker-0", true);
+        assert_eq!(
+            selected_service(&rows, &selection),
+            Some(catalog.services[0].id.as_str())
+        );
+        assert!(selected_service(&filter.select(&catalog, "worker-1"), &selection).is_none());
+        filter.page = 1;
+        assert!(selected_service(&filter.select(&catalog, ""), &selection).is_none());
+        filter.page = 0;
+        catalog.services[0].id = "b".repeat(12);
+        assert!(selected_service(&filter.select(&catalog, "worker-0"), &selection).is_none());
     }
 }

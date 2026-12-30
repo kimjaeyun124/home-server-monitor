@@ -1665,7 +1665,7 @@ impl Dashboard {
                 }
                 if this.page == Page::Deployments
                     && this.pve.route(this.monitor.read(cx)).is_some()
-                    && this.delivery.search_key(e, w, cx)
+                    && this.runtime_key(e, w, cx)
                 {
                     cx.stop_propagation();
                     return;
