@@ -28,6 +28,8 @@ pub(super) struct Panel {
     selection: runtime_details::Selection,
     pub(super) scroll: gpui::ScrollHandle,
     catalog: Option<Catalog>,
+    // 조회 중이거나 실패한 서비스는 검색·페이지 변경 뒤에도 같은 ID로 찾는다.
+    history_target: Option<String>,
     details: Option<(String, Vec<Task>)>,
     history: runtime_tasks::History,
     busy: bool,
@@ -50,6 +52,7 @@ impl Panel {
             selection: Default::default(),
             scroll: gpui::ScrollHandle::new(),
             catalog: None,
+            history_target: None,
             details: None,
             history: Default::default(),
             busy: false,
@@ -299,6 +302,7 @@ impl Dashboard {
             }
             if p.details.as_ref().is_some_and(|d| d.0 == *id) {
                 p.details = None;
+                p.history = Default::default();
                 cx.notify();
                 return;
             }
@@ -308,6 +312,7 @@ impl Dashboard {
         }
         p.details = None;
         p.history = Default::default();
+        p.history_target = service.clone();
         p.busy = true;
         p.error = None;
         cx.notify();
@@ -327,7 +332,10 @@ impl Dashboard {
                 p.busy = false;
                 match result {
                     Ok(Reading::Catalog(c)) => p.catalog = Some(c),
-                    Ok(Reading::Tasks(id, rows)) => p.details = Some((id, rows)),
+                    Ok(Reading::Tasks(id, rows)) => {
+                        p.history_target = None;
+                        p.details = Some((id, rows));
+                    }
                     Err(error) => p.error = Some(error),
                 }
                 cx.notify();
@@ -548,21 +556,34 @@ impl Dashboard {
                         }),
                 )
                 .child(label(overview, 12., MUTED));
-        if let Some(error) = p.error {
-            let title = if p.catalog.is_some() {
-                "서비스 실행 기록을 불러오지 못했습니다"
-            } else {
-                "Docker 실행 현황을 불러오지 못했습니다"
-            };
-            header = header.child(guest_tools::docker_read_error(title, error));
-        }
-        if p.busy {
-            header = header.child(label("실행 정보를 조회하고 있습니다.", 13., CPU));
-        }
         let Some(c) = &p.catalog else {
+            if let Some(error) = p.error {
+                header = header.child(guest_tools::docker_read_error(
+                    "Docker 실행 현황을 불러오지 못했습니다",
+                    error,
+                ));
+            }
+            if p.busy {
+                header = header.child(label("실행 정보를 조회하고 있습니다.", 13., CPU));
+            }
             return area.child(header);
         };
         let results = p.filter.select(c, &p.search.read(cx).text);
+        let history_error =
+            |error| guest_tools::docker_read_error("서비스 실행 기록을 불러오지 못했습니다", error);
+        if let Some(id) = &p.history_target
+            && !results.services.iter().any(|(_, svc)| svc.id == *id)
+        {
+            if let Some(svc) = c.services.iter().find(|svc| svc.id == *id) {
+                header =
+                    header.child(label(format!("Swarm  ·  {}", svc.name), 12., CPU).truncate());
+            }
+            if let Some(error) = p.error {
+                header = header.child(history_error(error));
+            } else if p.busy {
+                header = header.child(label("서비스 실행 기록을 조회하고 있습니다.", 13., CPU));
+            }
+        }
         header = header.child(self.runtime_filters(&results, cx));
         if c.partial {
             header = header.child(label(
@@ -606,6 +627,31 @@ impl Dashboard {
         for (index, svc) in results.services {
             let id = svc.id.clone();
             let tasks = p.details.as_ref().filter(|d| d.0 == id);
+            let target = p.history_target.as_ref() == Some(&id);
+            let error = p.error.filter(|_| target);
+            let title = if target && p.busy {
+                "조회 중"
+            } else if error.is_some() {
+                "다시 조회"
+            } else if tasks.is_some() {
+                "접기"
+            } else {
+                "실행 기록"
+            };
+            let action = button(("task-history", index), title, !p.busy || target)
+                .flex_shrink_0()
+                .role(gpui::Role::Button)
+                .aria_label(format!("{} {title}", svc.name));
+            let action = if p.busy {
+                action
+                    .cursor_default()
+                    .opacity(if target { 0.8 } else { 0.45 })
+                    .aria_description("실행 기록 조회가 끝나면 사용할 수 있습니다.")
+            } else {
+                action.on_click(
+                    cx.listener(move |this, _, _, cx| this.read_runtime(Some(id.clone()), cx)),
+                )
+            };
             let summary = col()
                 .gap(px(9.))
                 .child(
@@ -626,26 +672,16 @@ impl Dashboard {
                             .max_w(px(180.))
                             .truncate(),
                         )
-                        .child(
-                            button(
-                                ("task-history", index),
-                                if tasks.is_some() {
-                                    "접기"
-                                } else {
-                                    "실행 기록"
-                                },
-                                true,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| this.read_runtime(Some(id.clone()), cx),
-                            )),
-                        ),
+                        .child(action),
                 )
                 .child(label(svc.image.clone(), 12., MUTED).truncate());
             let mut service = card()
                 .p(px(15.))
                 .gap(px(9.))
                 .child(p.inspected(summary, &svc.id, &svc.name, &svc.image, cx));
+            if let Some(error) = error {
+                service = service.child(history_error(error));
+            }
             if let Some((_, tasks)) = tasks {
                 service = service.child(p.history.view(tasks, cx));
             }
