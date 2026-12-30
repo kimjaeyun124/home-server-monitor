@@ -292,6 +292,15 @@ pub(super) fn memory(bytes: u64) -> String {
         format!("{mib:.0} MiB")
     }
 }
+
+pub(super) fn guest_root(item: &Item) -> Option<(u64, u64)> {
+    guest_list::root(item)
+}
+
+pub(super) fn guest_root_line(item: &Item) -> Div {
+    guest_page::root_line(item, false)
+}
+
 // 새 페이지의 행은 레이아웃 후에 위치가 정해진다. 방향키 입력 때만 잘린 만큼 이동한다.
 pub(super) fn reveal_row(scroll: gpui::ScrollHandle) -> impl IntoElement {
     gpui::canvas(
