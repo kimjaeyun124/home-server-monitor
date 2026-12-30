@@ -80,6 +80,13 @@ fn history_rows(
         .filter(move |job| filter.is_none_or(|kind| status_info(&job.status, true).0 == kind))
 }
 
+fn hidden_latest(history: &[Deployment], filter: Option<HistoryStatus>) -> Option<&Deployment> {
+    let selected = filter?;
+    history
+        .first()
+        .filter(|job| status_info(&job.status, true).0 != selected)
+}
+
 fn timestamp(raw: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(raw, &Rfc3339).ok()
 }
@@ -587,6 +594,9 @@ impl Dashboard {
             );
         }
         content = content.child(filters);
+        if let Some(latest) = hidden_latest(&detail.history, data.history_filter) {
+            content = content.child(self.dokploy_latest_hint(target, rev, latest, cx));
+        }
         let mut jobs = history_rows(&detail.history, data.history_filter).peekable();
         if jobs.peek().is_none() {
             let message = "최근 조회한 이력에 해당 상태의 배포가 없습니다.";
@@ -617,6 +627,62 @@ impl Dashboard {
             );
         }
         content
+    }
+
+    fn dokploy_latest_hint(
+        &self,
+        target: &Target,
+        rev: &Revision,
+        latest: &Deployment,
+        cx: &Context<Self>,
+    ) -> Div {
+        let filter = self.dokploy.data.history_filter;
+        // 누른 채로 조회 결과가 바뀌면 새 버튼이 이전 클릭을 이어받지 않도록 한다.
+        let key = format!(
+            "{:?} {:?} {:?} {:?} {:?} {:?}",
+            (&target.project_id, &target.environment_id),
+            (target.kind.label(), &target.id),
+            (&target.project, &target.environment, &target.name),
+            (&rev.app_name, &rev.created, &rev.status),
+            (rev.local, &rev.latest, rev.in_progress),
+            (&latest.id, &latest.status, filter),
+        );
+        let target = target.clone();
+        let version = rev.clone();
+        let id = latest.id.clone();
+        let state = latest.status.clone();
+        let reveal = control(
+            (gpui::ElementId::from("dk-history-latest"), key),
+            "최신 이력 보기",
+            false,
+        )
+        .role(gpui::Role::Button)
+        .aria_label("최신 이력 보기")
+        .flex_shrink_0()
+        .ml_auto()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let data = &mut this.dokploy.data;
+            if this.page == Page::Deployments
+                && this.delivery.api()
+                && data.selected.as_ref() == Some(&target)
+                && data.history_filter == filter
+                && let Some(detail) = &data.details
+                && detail.revision == version
+                && detail
+                    .history
+                    .first()
+                    .is_some_and(|job| job.id == id && job.status == state)
+            {
+                data.history_filter = None;
+                cx.notify();
+            }
+        }));
+        row()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(label("필터로 숨긴 최신 배포", 12., MUTED).flex_shrink_0())
+            .child(status(&latest.status, true).flex_shrink_0())
+            .child(reveal)
     }
 }
 
