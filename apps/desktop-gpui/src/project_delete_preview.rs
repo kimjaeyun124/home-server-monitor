@@ -423,6 +423,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn uninspected_resources_show_the_selected_action_without_a_count() {
+        let inspection = Inspection::NotRequested;
+        for (resource, selected, expected) in [
+            (DeleteResource::Volumes, false, "전용 볼륨 · 보존 · 미조회"),
+            (
+                DeleteResource::Volumes,
+                true,
+                "전용 볼륨 · 영구 삭제 · 미조회",
+            ),
+            (DeleteResource::Images, false, "원본 태그 · 보존 · 미조회"),
+            (
+                DeleteResource::Images,
+                true,
+                "원본 태그 · 조건부 정리 · 미조회",
+            ),
+        ] {
+            assert_eq!(inspection.caption(resource, selected), expected);
+        }
+    }
+
+    #[test]
+    fn failed_inspection_keeps_the_selection_without_reporting_zero_candidates() {
+        let inspection = Inspection::Unavailable("조회 실패");
+        assert_eq!(
+            inspection.caption(DeleteResource::Volumes, false),
+            "전용 볼륨 · 보존 · 확인 불가"
+        );
+        assert_eq!(
+            inspection.caption(DeleteResource::Images, true),
+            "원본 태그 · 조건부 정리 · 확인 불가"
+        );
+    }
+
+    #[test]
     fn search_preserves_the_full_list_and_cycles_through_distinct_matching_pages() {
         let group = ResourceNames {
             total: 49,
