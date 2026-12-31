@@ -295,6 +295,7 @@ impl Dashboard {
 
     fn filter_jump(
         &mut self,
+        results: &std::sync::Weak<()>,
         update: impl FnOnce(&mut GuestList),
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -303,7 +304,7 @@ impl Dashboard {
         let Some(jump) = &mut self.pve.jump else {
             return;
         };
-        if !jump.available(m) {
+        if results.upgrade().is_none() || !jump.available(m) {
             return;
         }
         let input = jump.search.read(cx);
@@ -447,6 +448,13 @@ impl Jump {
         true
     }
 
+    fn result_lifetime(&self) -> std::sync::Weak<()> {
+        self.results
+            .as_ref()
+            .map(Arc::downgrade)
+            .unwrap_or_default()
+    }
+
     fn filters(&self, cx: &Context<Dashboard>) -> Div {
         let option = |id: (&'static str, usize), title, active| {
             button(id, title, active)
@@ -457,9 +465,10 @@ impl Jump {
         };
         let kinds = [("", "전체"), ("qemu", "VM"), ("lxc", "LXC")];
         let kind_buttons = kinds.into_iter().enumerate().map(|(i, (kind, title))| {
+            let results = self.result_lifetime();
             option(("jump-kind", i), title, self.list.kind == kind).on_click(cx.listener(
                 move |this, _, w, cx| {
-                    this.filter_jump(|list| list.kind = kind, w, cx);
+                    this.filter_jump(&results, |list| list.kind = kind, w, cx);
                 },
             ))
         });
@@ -468,9 +477,10 @@ impl Jump {
                 .into_iter()
                 .enumerate()
                 .map(|(i, (state, title))| {
+                    let results = self.result_lifetime();
                     option(("jump-state", i), title, self.list.state == state).on_click(
                         cx.listener(move |this, _, w, cx| {
-                            this.filter_jump(|list| list.state = state, w, cx);
+                            this.filter_jump(&results, |list| list.state = state, w, cx);
                         }),
                     )
                 });
@@ -492,11 +502,7 @@ impl Jump {
     ) -> Stateful<Div> {
         let g = &item.guest;
         let target = g.clone();
-        let results = self
-            .results
-            .as_ref()
-            .map(Arc::downgrade)
-            .unwrap_or_default();
+        let results = self.result_lifetime();
         let (status, color) = match g.status.as_str() {
             _ if item.lock.is_some() => ("잠금", ORANGE),
             "running" => ("실행 중", GREEN),
@@ -564,11 +570,7 @@ impl Jump {
     }
 
     fn page(&self, title: &'static str, page: usize, cx: &Context<Dashboard>) -> Stateful<Div> {
-        let results = self
-            .results
-            .as_ref()
-            .map(Arc::downgrade)
-            .unwrap_or_default();
+        let results = self.result_lifetime();
         button(title, title, false).on_click(cx.listener(move |this, _, w, cx| {
             if results.upgrade().is_some()
                 && let Some(jump) = &mut this.pve.jump
