@@ -539,6 +539,44 @@ mod tests {
     }
 
     #[test]
+    fn distinguishes_identical_attempts_by_original_number_across_filtered_pages() {
+        let failed = "Failed 2 minutes ago";
+        let tasks = [failed, "Running", failed, failed, failed, failed, failed].map(task);
+        let first = task_labels(0, &tasks[0], false);
+        assert_eq!(first.number, 1);
+        assert_eq!(
+            first.aria,
+            "demo.1 실행 기록 1번, Failed 2 minutes ago, lab, 펼치기"
+        );
+
+        let mut history = History::default();
+        history.select(Kind::Failed, 1);
+        let (index, item) = history.rows(&tasks).next().unwrap();
+        let last = task_labels(index, item, false);
+        assert_eq!(last.number, 7);
+        assert_eq!(
+            last.aria,
+            "demo.1 실행 기록 7번, Failed 2 minutes ago, lab, 펼치기"
+        );
+        assert_eq!(
+            task_labels(index, item, true).aria,
+            "demo.1 실행 기록 7번, Failed 2 minutes ago, lab, 접기"
+        );
+    }
+
+    #[test]
+    fn announces_the_same_missing_state_and_node_as_the_visible_row() {
+        let mut item = task(" \t ");
+        item.node.clear();
+        let labels = task_labels(0, &item, false);
+        assert_eq!((labels.state, labels.node), ("상태 미확인", "노드 미지정"));
+        assert_eq!(
+            labels.aria,
+            "demo.1 실행 기록 1번, 상태 미확인, 노드 미지정, 펼치기"
+        );
+    }
+
+    #[test]
     fn matches_the_state_word_only_and_distinguishes_stops_from_failure() {
         for status in ["Failed 5 hours ago", " REJECTED ", "rejected"] {
             assert!(Kind::Failed.matches(&task(status)));
