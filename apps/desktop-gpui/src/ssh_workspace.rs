@@ -1758,11 +1758,29 @@ impl Render for Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        Container, GuestRoute, LogAction, Page, Target, exit_summary, exit_targets,
-        guest_return_page, retry_log_target, same_guest_session,
+        Container, GuestRoute, LogAction, Page, Target, adjacent_shell_tab, exit_summary,
+        exit_targets, guest_return_page, retry_log_target, same_guest_session,
     };
     use crate::ssh::guest::Vm;
     use std::sync::{Arc, Weak};
+
+    #[test]
+    fn shell_cycle_enters_from_the_requested_end_and_wraps() {
+        for (active, next, previous) in [
+            (None, 0, 2),
+            (Some(0), 1, 2),
+            (Some(1), 2, 0),
+            (Some(2), 0, 1),
+        ] {
+            assert_eq!(adjacent_shell_tab(active, 3, false), Some(next));
+            assert_eq!(adjacent_shell_tab(active, 3, true), Some(previous));
+        }
+        for reverse in [false, true] {
+            assert_eq!(adjacent_shell_tab(None, 0, reverse), None);
+            assert_eq!(adjacent_shell_tab(None, 1, reverse), Some(0));
+            assert_eq!(adjacent_shell_tab(Some(0), 1, reverse), Some(0));
+        }
+    }
 
     #[test]
     fn reselecting_guest_terminal_keeps_the_latest_entry_menu() {
