@@ -84,8 +84,8 @@ fn metrics(s: &Snapshot, summary: &Overview, trend: &Trend, cx: &Context<Dashboa
         ),
     ];
     let [rx, tx] = summary
-        .traffic
-        .map(|pair| pair.map(speed))
+        .traffic()
+        .map(|pair| pair.map(guest_speed))
         .unwrap_or_else(|| ["—".into(), "—".into()]);
     row()
         .items_stretch()

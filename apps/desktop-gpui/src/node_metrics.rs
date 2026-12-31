@@ -55,7 +55,7 @@ pub struct Overview {
     last: Option<Instant>,
     pub updated: Option<String>,
     pub error: Option<&'static str>,
-    pub traffic: Option<[f64; 2]>,
+    pub traffic_history: VecDeque<[f64; 2]>,
     pub series: [VecDeque<f32>; 3],
 }
 
@@ -69,15 +69,12 @@ impl Overview {
         Some(self.series.each_ref().map(|s| s.back().copied()))
     }
 
+    pub fn traffic(&self) -> Option<[f64; 2]> {
+        self.traffic_history.back().copied()
+    }
+
     pub fn accept(&mut self, sample: Snapshot) {
-        let Rates { cpu, traffic } = sample.rates(self.latest.as_deref());
-        let ram = (sample.ram - sample.available) as f32 / sample.ram as f32 * 100.;
-        let reset = self.should_reset_series(&sample);
-        for (history, reading) in self
-            .series
-            .iter_mut()
-            .zip([cpu, sample.temperature, Some(ram)])
-        {
+        fn record<T>(history: &mut VecDeque<T>, reading: Option<T>, reset: bool) {
             if reset || reading.is_none() {
                 history.clear();
             }
@@ -88,8 +85,28 @@ impl Overview {
                 history.push_back(v);
             }
         }
+        let reset = self.should_reset_series(&sample);
+        let Rates { cpu, traffic } = sample.rates(self.latest.as_deref());
+        let ram = (sample.ram - sample.available) as f32 / sample.ram as f32 * 100.;
+        for (history, reading) in self
+            .series
+            .iter_mut()
+            .zip([cpu, sample.temperature, Some(ram)])
+        {
+            record(history, reading, reset);
+        }
+        // 새 구간의 첫 속도는 그 구간 안에서 직접 읽은 두 카운터로만 계산한다.
+        let traffic = if reset && sample.initial.is_none() {
+            None
+        } else {
+            traffic
+        };
+        record(
+            &mut self.traffic_history,
+            traffic,
+            reset || sample.initial.is_some(),
+        );
         self.latest = Some(Box::new(sample));
-        self.traffic = traffic;
         self.last = Some(Instant::now());
         self.updated = Some(crate::ubuntu::clock(time::OffsetDateTime::now_utc()));
         self.error = None;
