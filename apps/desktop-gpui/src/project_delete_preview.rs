@@ -564,6 +564,7 @@ mod tests {
             containers: 1,
             networks: 0,
             tags: 0,
+            proxy: None,
             volumes: None,
             images: Some(ResourceNames {
                 total: 0,
@@ -604,6 +605,7 @@ mod tests {
             containers: 0,
             networks: 0,
             tags: 0,
+            proxy: None,
             volumes: None,
             images: Some(ResourceNames {
                 total: 4096,
@@ -626,6 +628,7 @@ mod tests {
             containers: 0,
             networks: 0,
             tags: 0,
+            proxy: None,
             volumes: Some(ResourceNames {
                 total: 25,
                 names: (0..25).map(|i| format!("hsp-web_{i:02}")).collect(),
