@@ -772,6 +772,52 @@ impl Dashboard {
         w.focus(&self.focus, cx);
     }
 
+    pub(super) fn vm_target_row(&self, m: &Monitor, cx: &Context<Self>) -> Option<Div> {
+        let route = self.pve.new_ssh_route(m)?;
+        let address = route.vm.as_ref()?.address();
+        let path = format!("{} 경유   →   {address}", route.guest.node);
+        let name = format!("{} SSH 대상 변경", guest_badge(&route.guest));
+        let page = self.page;
+        let activate = std::rc::Rc::new(cx.listener(move |this, _: &(), w, cx| {
+            // 화면을 그린 뒤 다른 VM이나 같은 VM의 새 세션으로 바뀐 경우에는 닫지 않는다.
+            if this.page == page
+                && !this.dashboard_covered()
+                && let Some(now) = this.pve.new_ssh_route(this.monitor.read(cx))
+                && route.session.ptr_eq(&now.session)
+                && route.guest == now.guest
+                && now.vm.is_some_and(|vm| vm.address() == address)
+            {
+                this.review_vm_change(w, cx);
+            }
+        }));
+        let press = activate.clone();
+        let change = button("vm-unbind", "SSH 대상 변경", false)
+            .flex_shrink_0()
+            .ml_auto()
+            .when(!self.dashboard_covered(), |b| {
+                b.role(gpui::Role::Button)
+                    .aria_label(name)
+                    .aria_description(path.clone())
+                    .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+                        press(&(), w, cx)
+                    })
+                    .on_click(move |event, w, cx| {
+                        if event.click_count() == 1 {
+                            activate(&(), w, cx);
+                        }
+                    })
+            });
+        Some(
+            row()
+                .min_w_0()
+                .flex_shrink_0()
+                .gap(px(8.))
+                .child(icon("M4 5l7 7-7 7 M13 18h7", CPU, 16.))
+                .child(vm_address_line(path, 13., INK).flex_1())
+                .child(change),
+        )
+    }
+
     pub(super) fn guest_access(&self, m: &Monitor, item: &Item, cx: &Context<Self>) -> Div {
         let g = &item.guest;
         let mut card = card().p(px(16.)).gap(px(10.)).child(
@@ -830,34 +876,13 @@ impl Dashboard {
                     INK,
                 ));
             }
-            let vm = self.pve.selected.as_ref().and_then(|s| s.vm.as_ref());
-            if let Some(vm) = vm {
-                card = card.child(
-                    row()
-                        .gap(px(8.))
-                        .child(vm_address_line(
-                            format!("{} 경유   →   {}", g.node, vm.address()),
-                            13.,
-                            INK,
-                        ))
-                        .child(
-                            button("vm-unbind", "SSH 대상 변경", false)
-                                .flex_shrink_0()
-                                .ml_auto()
-                                .on_click(cx.listener(|this, event: &ClickEvent, w, cx| {
-                                    if event.click_count() == 1 {
-                                        this.review_vm_change(w, cx);
-                                    }
-                                })),
-                        ),
-                );
-            } else {
-                card = card.child(self.vm_address_form(g, cx));
-            }
+            let target = self.vm_target_row(m, cx);
+            let bound = target.is_some();
+            card = card.child(target.unwrap_or_else(|| self.vm_address_form(g, cx)));
             if let Some(controls) = self.vm_address_controls(m, cx) {
                 card = card.child(controls);
             }
-            if vm.is_none() {
+            if !bound {
                 return card;
             }
         } else {

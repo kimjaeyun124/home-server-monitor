@@ -1579,6 +1579,12 @@ impl Dashboard {
                             })
                         }),
                 );
+            if matches!(self.page, Page::Docker | Page::Deployments)
+                && current.is_some()
+                && let Some(target) = self.vm_target_row(m, cx)
+            {
+                content = content.child(target);
+            }
             if let Some(busy) = p.busy.filter(|s| *s != "목록 갱신 중") {
                 body = body.child(label(busy, 13., CPU))
             }
