@@ -227,6 +227,49 @@ mod tests {
     const JUMP: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 
     #[test]
+    fn a_vm_rechecks_short_name_uniqueness_for_each_fresh_inventory() {
+        let (_session, route, vm) = fixture("qemu");
+        let mut peer = vm.clone();
+        peer.guest.vmid += 1;
+        peer.guest.name = "web2.test".into();
+        assert_eq!(route.check(&[vm.clone(), peer.clone()]), Ok(()));
+        for name in ["web", "web.test", "WEB.other"] {
+            peer.guest.name = name.into();
+            assert_eq!(route.check(&[peer.clone(), vm.clone()]), Err(AMBIGUOUS));
+        }
+        peer.guest.node = "another".into();
+        peer.lock = Some("backup".into());
+        peer.guest.status = "unknown".into();
+        assert_eq!(route.check(&[vm.clone(), peer.clone()]), Err(AMBIGUOUS));
+        peer.guest.status = "stopped".into();
+        assert_eq!(route.check(&[vm, peer]), Ok(()));
+    }
+
+    #[test]
+    fn only_the_ip_based_vm_route_needs_a_unique_guest_name() {
+        let (_vm_owner, vm, vm_item) = fixture("qemu");
+        let (_ct_owner, mut ct, mut ct_item) = fixture("lxc");
+        ct_item.guest.vmid += 1;
+        ct.guest = ct_item.guest.clone();
+        let items = [vm_item, ct_item];
+        assert_eq!(vm.check(&items), Err(AMBIGUOUS));
+        assert_eq!(ct.check(&items), Ok(()));
+    }
+
+    #[test]
+    fn a_missing_or_replaced_target_takes_priority_over_a_name_collision() {
+        let (owner, route, vm) = fixture("qemu");
+        let mut other = vm.clone();
+        other.guest.vmid += 1;
+        assert_eq!(route.check(std::slice::from_ref(&other)), Err(CHANGED));
+        let mut replaced = vm.clone();
+        replaced.guest.name = "replacement".into();
+        assert_eq!(route.check(&[replaced, other.clone()]), Err(CHANGED));
+        drop(owner);
+        assert_eq!(route.check(&[vm, other]), Err(CHANGED));
+    }
+
+    #[test]
     fn node_mismatch_compares_short_names_and_skips_ipv4_hosts() {
         for (host, node, mismatch) in [
             ("pve.test", "pve", false),
