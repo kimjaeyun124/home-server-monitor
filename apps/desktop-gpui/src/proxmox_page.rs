@@ -1675,23 +1675,24 @@ impl Dashboard {
                     body = body.child(self.node_overview(m, cx));
                 }
             } else if let Some(item) = current {
+                let ssh_ready = self.pve.new_ssh_route(m).is_some();
                 body = if self.page == Page::Terminal {
                     body.child(self.guest_access(m, item, cx))
                 } else if self.page == Page::Deployments {
-                    if self.pve.route(m).is_some() {
+                    if ssh_ready {
                         body.child(self.guest_deployments(&item.guest, w, cx))
                     } else {
                         body.child(self.guest_access(m, item, cx))
                     }
                 } else if self.page == Page::Docker {
-                    if self.pve.route(m).is_some() {
+                    if ssh_ready {
                         body.child(self.guest_docker(m, w.viewport_size().width < px(1010.), cx))
                     } else {
                         body.child(self.guest_access(m, item, cx))
                     }
                 } else if self.page == Page::Storage {
                     body.child(self.guest_storage(item))
-                        .when(self.pve.route(m).is_some(), |r| {
+                        .when(ssh_ready, |r| {
                             r.child(self.guest_volumes(cx))
                                 .child(self.storage_files(cx))
                         })

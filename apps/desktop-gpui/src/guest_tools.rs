@@ -290,7 +290,7 @@ impl Dashboard {
         {
             return;
         }
-        let Some(route) = self.pve.route(self.monitor.read(cx)) else {
+        let Some(route) = self.pve.new_ssh_route(self.monitor.read(cx)) else {
             return;
         };
         let session = route.session.clone();
