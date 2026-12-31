@@ -41,6 +41,8 @@ impl State {
             "일시 정지"
         } else if self.error.is_some() {
             "연결 실패"
+        } else if self.previous_inventory(paused) {
+            "목록 재조회 중"
         } else if self.updated.is_some() {
             "연결됨"
         } else if self.busy.is_some() {
@@ -49,19 +51,33 @@ impl State {
             "미연결"
         }
     }
+    pub fn current_inventory(&self, paused: bool) -> bool {
+        // 정지 전 표시 시각은 남지만 이번 세션의 기준 시점은 목록을 새로 받아야 생긴다.
+        !paused && self.error.is_none() && self.updated.is_some() && self.inventory_at.is_some()
+    }
+
     pub fn previous_inventory(&self, paused: bool) -> bool {
-        self.updated.is_some() && (paused || self.error.is_some())
+        self.updated.is_some() && !self.current_inventory(paused)
     }
 
     pub(crate) fn inventory_at(&self) -> Option<Instant> {
         self.inventory_at
     }
 
-    // 목록에 오류가 나면 이전 항목은 남고 본체 수치는 지워진다. 수동 정지와 최초 실패도 구분한다.
+    // 이전 목록을 남긴 채 정지·재개·실패한 경우와 첫 조회를 구분한다.
     pub fn inventory_notice(&self, paused: bool) -> Option<(&'static str, String)> {
         self.client.as_ref()?;
         if !paused && self.error.is_none() {
-            return None;
+            return self
+                .updated
+                .as_ref()
+                .filter(|_| self.inventory_at.is_none())
+                .map(|stamp| {
+                    (
+                        "목록 재조회 중",
+                        format!("{stamp} 기준  ·  새 목록을 확인한 뒤 게스트 작업을 재개합니다."),
+                    )
+                });
         }
         let title = match (paused, self.updated.is_some()) {
             (true, true) => "목록 갱신 일시 정지",
@@ -82,7 +98,7 @@ impl State {
     }
 
     pub fn node_status(&self, paused: bool) -> &'static str {
-        if paused || self.error.is_some() || self.updated.is_none() {
+        if !self.current_inventory(paused) {
             self.status(paused)
         } else if self.node.error.is_some() {
             "SSH 조회 실패"
@@ -105,11 +121,7 @@ impl State {
     }
 
     fn begin_node(&mut self) -> Option<Weak<()>> {
-        if self.node_request.is_some()
-            || !self.active
-            || self.error.is_some()
-            || self.updated.is_none()
-        {
+        if self.node_request.is_some() || !self.active || !self.current_inventory(false) {
             return None;
         }
         let session = Arc::downgrade(&self.node_session);
@@ -157,7 +169,7 @@ impl State {
         self.snapshot_job
             .as_ref()
             .is_none_or(|g| g.vmid != target.vmid)
-            && self.error.is_none()
+            && self.current_inventory(false)
             && self.active
             && self
                 .items
@@ -402,8 +414,7 @@ impl Monitor {
             return;
         };
         if !self.pve.active
-            || self.paused
-            || self.pve.error.is_some()
+            || !self.pve.current_inventory(self.paused)
             || self.pve.busy.is_some()
             || self.pve.snapshot_job.is_some()
             || !self
