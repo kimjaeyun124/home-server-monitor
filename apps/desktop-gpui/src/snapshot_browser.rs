@@ -164,15 +164,12 @@ impl Browser {
 
     pub(super) fn render(&self, tree: &Tree, cx: &Context<Dashboard>) -> Div {
         if tree.points.is_empty() {
-            return if tree.parent.is_some() {
-                label(
-                    "현재 기준이 목록에 없습니다. 다시 조회해 주세요.",
-                    13.,
-                    ORANGE,
-                )
+            let (message, color) = if tree.parent.is_some() {
+                ("현재 기준이 목록에 없습니다. 다시 조회해 주세요.", ORANGE)
             } else {
-                label("저장된 스냅샷이 없습니다.", 13., MUTED)
+                ("저장된 스냅샷이 없습니다.", MUTED)
             };
+            return div().child(recovery_status("snap-empty", message, 13., color));
         }
         let query = &self.search.read(cx).text;
         let current = tree.parent.as_deref();
@@ -328,7 +325,9 @@ impl Browser {
                             })
                     }),
             )
-            .when_some(warning, |v, msg| v.child(label(msg, 12., ORANGE)));
+            .when_some(warning, |v, msg| {
+                v.child(recovery_status("snap-path-warning", msg, 12., ORANGE))
+            });
         if let Some(time) = time {
             list = list.child(self.time_bar(time, cx));
         }
@@ -336,13 +335,23 @@ impl Browser {
             list = list.child(self.branch_tools(layout, current, searching, points.len(), cx));
         }
         if self.scope == Scope::Path && current.is_none() {
-            return list.child(label("현재 기준으로 지정된 스냅샷이 없습니다.", 13., MUTED));
+            return list.child(recovery_status(
+                "snap-no-current",
+                "현재 기준으로 지정된 스냅샷이 없습니다.",
+                13.,
+                MUTED,
+            ));
         }
         if invalid {
             return list;
         }
         if points.is_empty() && (searching || warning.is_none()) {
-            return list.child(label("조건에 맞는 스냅샷이 없습니다.", 13., MUTED));
+            return list.child(recovery_status(
+                "snap-no-matches",
+                "조건에 맞는 스냅샷이 없습니다.",
+                13.,
+                MUTED,
+            ));
         }
         if self.scope == Scope::Path && points.len() > 1 {
             list = list.child(label(
@@ -457,7 +466,8 @@ impl Browser {
             }
             panel = panel.child(dates);
         }
-        panel.child(label(
+        panel.child(recovery_status(
+            "snap-time-notice",
             time.note,
             12.,
             if time.invalid { ORANGE } else { MUTED },
