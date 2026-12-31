@@ -425,9 +425,21 @@ def guest_delete_preview_data(req, base):
     except (Failure, OSError, ValueError, LookupError, TypeError, AttributeError):
         images = None
 
+    preview = dict(name=name, generation=req["generation"], last_event=req["last_event"],
+                   containers=len(containers), networks=len(networks), tags=len(tags), volumes=volumes, images=images)
+    if current and current["domain"]:
+        # 설정 본문과 다른 사이트 이름은 게스트에 두고 조회 시점의 동작만 보낸다.
+        target, _, before, after = guest_proxy_removal(name, current)
+        if target is None:
+            preview["proxy"] = "absent"
+        elif not after:
+            preview["proxy"] = "remove"
+        elif before == after:
+            preview["proxy"] = "reapply"
+        else:
+            preview["proxy"] = "detach"
     require(guest_delete_files(base, req) == current and read(base / "owner.json") == owner, CONFLICT)
-    return dict(delete_preview=dict(name=name, generation=req["generation"], last_event=req["last_event"],
-                containers=len(containers), networks=len(networks), tags=len(tags), volumes=volumes, images=images))
+    return dict(delete_preview=preview)
 
 
 def guest_delete_preview(req, base):
