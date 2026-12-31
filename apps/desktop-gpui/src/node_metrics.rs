@@ -343,6 +343,32 @@ mod tests {
     }
 
     #[test]
+    fn expired_cpu_requires_a_new_interval_but_not_an_extra_poll_for_paired_counters() {
+        for paired in [false, true] {
+            let mut view = Overview::default();
+            view.accept(network_sample(1, [10, 21]));
+            view.last = Some(Instant::now() - std::time::Duration::from_secs(16));
+            assert!(view.expired());
+
+            let mut next = network_sample(17, [170, 300]);
+            next.temperature = Some(51.);
+            if paired {
+                next.initial = Some(counters(16., 160, 12, [167, 295]));
+            }
+            view.accept(next);
+            assert_eq!(
+                view.metrics(),
+                Some([paired.then_some(50.), Some(51.), Some(50.)])
+            );
+            assert_eq!(view.traffic(), paired.then_some([3., 5.]));
+
+            view.accept(network_sample(22, [180, 320]));
+            assert_eq!(view.metrics().unwrap()[0], Some(90.));
+            assert_eq!(view.traffic(), Some([2., 4.]));
+        }
+    }
+
+    #[test]
     fn gaps_never_reuse_previous_bytes_but_fresh_paired_counters_can_restart() {
         for cause in ["error", "expired", "reboot", "node"] {
             let mut overview = Overview::default();
