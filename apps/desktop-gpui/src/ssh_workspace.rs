@@ -241,6 +241,16 @@ struct Exit;
 impl EventEmitter<Exit> for Workspace {}
 impl EventEmitter<Prompt> for Workspace {}
 
+fn adjacent_shell_tab(active: Option<usize>, count: usize, reverse: bool) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    Some(match (active, reverse) {
+        (None, false) => 0,
+        (None, true) => last,
+        (Some(i), false) => (i + 1) % count,
+        (Some(i), true) => (i + last) % count,
+    })
+}
+
 fn guest_return_page(from: Page, previous: Page) -> Page {
     match from {
         Page::Docker | Page::Deployments | Page::Storage => from,
@@ -757,10 +767,11 @@ impl Workspace {
             }
         } else if self.log_list_key(e, w, cx) {
             w.prevent_default();
-        } else if m.control && k.key == "tab" && !self.tabs.is_empty() {
-            let n = self.tabs.len();
-            let step = if m.shift { n - 1 } else { 1 };
-            self.select(Some(self.active.map_or(0, |i| (i + step) % n)), w, cx);
+        } else if m.control
+            && k.key == "tab"
+            && let Some(next) = adjacent_shell_tab(self.active, self.tabs.len(), m.shift)
+        {
+            self.select(Some(next), w, cx);
         } else if m.platform && !m.alt && !m.control {
             match k.key.as_str() {
                 "enter" if !m.shift && !e.is_held => {
@@ -1747,11 +1758,29 @@ impl Render for Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        Container, GuestRoute, LogAction, Page, Target, exit_summary, exit_targets,
-        guest_return_page, retry_log_target, same_guest_session,
+        Container, GuestRoute, LogAction, Page, Target, adjacent_shell_tab, exit_summary,
+        exit_targets, guest_return_page, retry_log_target, same_guest_session,
     };
     use crate::ssh::guest::Vm;
     use std::sync::{Arc, Weak};
+
+    #[test]
+    fn shell_cycle_enters_from_the_requested_end_and_wraps() {
+        for (active, next, previous) in [
+            (None, 0, 2),
+            (Some(0), 1, 2),
+            (Some(1), 2, 0),
+            (Some(2), 0, 1),
+        ] {
+            assert_eq!(adjacent_shell_tab(active, 3, false), Some(next));
+            assert_eq!(adjacent_shell_tab(active, 3, true), Some(previous));
+        }
+        for reverse in [false, true] {
+            assert_eq!(adjacent_shell_tab(None, 0, reverse), None);
+            assert_eq!(adjacent_shell_tab(None, 1, reverse), Some(0));
+            assert_eq!(adjacent_shell_tab(Some(0), 1, reverse), Some(0));
+        }
+    }
 
     #[test]
     fn reselecting_guest_terminal_keeps_the_latest_entry_menu() {
