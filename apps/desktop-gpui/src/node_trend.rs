@@ -784,6 +784,48 @@ mod tests {
     }
 
     #[test]
+    fn traffic_peaks_keep_each_direction_on_its_actual_side_of_the_unit_boundary() {
+        let exact = Transfer {
+            elapsed: 10.,
+            bytes: [10, 10_000],
+        };
+        let below = Transfer {
+            elapsed: 10.0000002,
+            ..exact
+        };
+        let history = VecDeque::from([exact, below]);
+        assert_eq!(
+            traffic_peaks(&history, 2).map(guest_speed),
+            ["1 B/s", "1.0 KB/s"]
+        );
+        assert_eq!(
+            traffic_peaks(&history, 1).map(guest_speed),
+            ["1 B/s 미만", "1000 B/s"]
+        );
+    }
+
+    #[test]
+    fn traffic_peaks_compare_rates_inside_the_selected_window_only() {
+        let mut history = VecDeque::from([Transfer {
+            elapsed: 1.,
+            bytes: [50, 90],
+        }]);
+        history.extend(
+            [Transfer {
+                elapsed: 4.,
+                bytes: [96, 16],
+            }; 11],
+        );
+        history.push_back(Transfer {
+            elapsed: 0.25,
+            bytes: [2, 10],
+        });
+        assert_eq!(traffic_peaks(&history, 12), [24., 40.]);
+        assert_eq!(traffic_peaks(&history, 30), [50., 90.]);
+        assert_eq!(traffic_peaks(&history, 60), [50., 90.]);
+    }
+
+    #[test]
     fn traffic_means_use_elapsed_seconds_and_exclude_older_samples() {
         let mut summary = Overview::default();
         summary.traffic_history.extend([
