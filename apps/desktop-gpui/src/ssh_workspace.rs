@@ -81,6 +81,15 @@ fn keep_log(target: &Target, container: &Container, active: bool) -> bool {
         && matches!(target, Target::Logs(current) if current.running() == container.running())
 }
 
+fn retry_log_target(original: &Container, items: &[Container]) -> Container {
+    // 같은 이름으로 재생성된 컨테이너의 로그로 넘어가지 않도록 전체 ID만 대조한다.
+    items
+        .iter()
+        .find(|item| item.identifier() == original.identifier())
+        .unwrap_or(original)
+        .clone()
+}
+
 struct DockerList {
     search: Entity<Input>,
     filter: log_tree::Filter,
@@ -866,6 +875,29 @@ impl Workspace {
         cx.notify();
     }
 
+    fn retry_log(
+        &mut self,
+        slot: usize,
+        expected: gpui::EntityId,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = &self.logs[slot] else { return };
+        if pane.entity_id() != expected || pane.read(cx).active() {
+            return;
+        }
+        let pane = pane.read(cx);
+        let Target::Logs(original) = &pane.target else {
+            return;
+        };
+        let focused = pane.focus.contains_focused(w, cx);
+        let target = retry_log_target(original, &self.items);
+        self.watch(target, slot, w, cx);
+        if focused && let Some(reopened) = &self.logs[slot] {
+            w.focus(&reopened.read(cx).input_focus(cx), cx);
+        }
+    }
+
     fn no_shell(&self, c: &Container, cx: &Context<Self>) -> bool {
         self.tabs.iter().any(|p| {
             let pane = p.read(cx);
@@ -1268,7 +1300,6 @@ impl Workspace {
             let title = format!("{}  ·  {}", c.name, &c.identifier()[..12]);
             let detail: SharedString = title.clone().into();
             let selected = c.clone();
-            let retry = c.clone();
             let panel = panel
                 .child(
                     row()
@@ -1375,12 +1406,13 @@ impl Workspace {
                             )
                         })
                         .when(!p.read(cx).active(), |r| {
+                            let previous = p.entity_id();
                             r.child(
-                                action(colors, ("logs-retry", slot), "다시", false).on_click(
-                                    cx.listener(move |this, _, w, cx| {
-                                        this.watch(retry.clone(), slot, w, cx)
-                                    }),
-                                ),
+                                action(colors, ("logs-retry", previous), "다시", false)
+                                    .on_mouse_down(gpui::MouseButton::Left, keep_shell_focus)
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.retry_log(slot, previous, w, cx)
+                                    })),
                             )
                         })
                         .when(self.tree.incoming.is_none(), |r| {
