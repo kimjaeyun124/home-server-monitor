@@ -430,7 +430,8 @@ fn guest_size(bytes: u64) -> String {
     if bytes > 0 && bytes < 1 << 20 {
         return "<1 MiB".into();
     }
-    if bytes < 1 << 30 {
+    // 1024 MiB로 반올림되는 구간도 1 GiB와 같은 단위로 비교해야 잔여·초과량을 구분한다.
+    if bytes < (1 << 30) - (1 << 19) {
         return memory(bytes);
     }
     let gib = format!("{:.2}", bytes as f64 / (1u64 << 30) as f64);
