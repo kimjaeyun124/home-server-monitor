@@ -1210,6 +1210,16 @@ class GuestDeploy(unittest.TestCase):
         self.assertFalse(proxy["running"])
         self.assertEqual(caddyfile.read_bytes(), previous)
 
+    def test_guest_redeploy_checks_saved_destination_before_accessing_proxy(self):
+        current = dict(spec(), domain="web.example.invalid", port=8778)
+        edge = MagicMock()
+        with patch.dict(self.g, edge_running=edge):
+            for damaged in ({"domain": "not a domain"}, {"https": "false"},
+                            {"port": 0}, {"port": "8778"}, {"port": 65536}):
+                with self.subTest(damaged=damaged), self.assertRaisesRegex(self.failure, "도메인과 포트"):
+                    self.g["guest_redeploy_proxy"]("web", current | damaged)
+        edge.assert_not_called()
+
     def test_guest_redeploy_records_proxy_reload_failure(self):
         self.publish_with_proxy()
         run = self.g["run"]
