@@ -86,12 +86,14 @@ impl Comparison {
                 MUTED,
             ));
         }
-        for (i, g) in self.guests.iter().enumerate() {
+        for g in &self.guests {
             let target = g.clone();
             let tip = g.label();
             bar = bar.child(
                 row()
-                    .id(("remove-guest", i))
+                    .id(format!("remove-guest-{tip}"))
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("{tip} 비교 대상에서 제외"))
                     .cursor_pointer()
                     .h(px(28.))
                     .px(px(8.))
@@ -99,8 +101,10 @@ impl Comparison {
                     .bg(rgb(BLUE_BG))
                     .child(label(format!("{}   ×", tag(g)), 12., CPU))
                     .tooltip(move |_, cx| cx.new(|_| ToolLabel(tip.clone().into())).into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(c) = &mut this.pve.compare
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        // 연속 클릭 중 같은 자리로 이동한 다음 게스트는 유지한다.
+                        if event.click_count() == 1
+                            && let Some(c) = &mut this.pve.compare
                             && !c.viewing
                             && c.contains(&target)
                         {
