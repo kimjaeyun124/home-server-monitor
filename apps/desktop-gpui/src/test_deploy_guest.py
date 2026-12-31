@@ -243,6 +243,8 @@ class GuestDeploy(unittest.TestCase):
                 return self.run_cmd(args, *rest, **kwargs)
             if proxy["id"] in args:
                 self.assertEqual(kwargs.get("cleanup"), ("proxy", proxy["id"]))
+            else:
+                self.assertEqual(args[1:4], ["run", "--name", router])
             proxy["calls"].append(tuple(args))
             if args[1] == "rm":
                 proxy.update(state=None, loaded=None)
@@ -254,7 +256,7 @@ class GuestDeploy(unittest.TestCase):
                 self.assertEqual(proxy["state"], "running")
                 proxy["loaded"] = caddyfile.read_bytes()
             else:
-                self.assertEqual(args, self.g["caddy_ready"](proxy["id"] if proxy["id"] in args else router))
+                self.assertEqual(args, self.g["caddy_ready"](proxy["id"]))
             return ""
 
         mocked_proxy = patch.dict(self.g, run=run, socket=MagicMock(), certificate=lambda _: "인증서 확인 대기")
@@ -932,7 +934,7 @@ class GuestDeploy(unittest.TestCase):
         reload = ["exec", target, "caddy", "reload", "--config", "/etc/caddy/Caddyfile",
                   "--address", "unix//tmp/hsp-caddy.sock"]
         guard = ("proxy", target)
-        for args in (remove, reload, self.g["caddy_ready"](target)[1:]):
+        for args in (remove, reload, self.g["caddy_ready"](target)[1:], ["start", target]):
             with self.subTest(args=args):
                 self.assertEqual(command(["docker"] + args, None, guard),
                                  (self.g["SUDO_DOCKER"] + args, None))
@@ -948,6 +950,11 @@ class GuestDeploy(unittest.TestCase):
             command(["docker", "exec", target, "caddy", "version"], None, guard)
         with self.assertRaises(self.failure):
             command(self.g["caddy_ready"](target)[:-1] + ["exit 0"], None, guard)
+        router = self.g["ROUTER"]
+        for args in (["docker", "rm", "-f", router], ["docker", "start", router],
+                     self.g["caddy_ready"](router), self.g["caddy_reload"](router)):
+            with self.assertRaises(self.failure):
+                command(args, None)
 
     def test_guest_delete_only_accepts_local_tags_for_original_images(self):
         local = self.g["guest_local_tag"]
@@ -1566,9 +1573,9 @@ class GuestDeploy(unittest.TestCase):
         edge.assert_not_called()
 
     def test_guest_redeploy_records_proxy_reload_failure(self):
-        self.publish_with_proxy()
+        _, _, proxy = self.publish_with_proxy()
         run = self.g["run"]
-        router = self.g["ROUTER"]
+        router = proxy["id"]
         reason = "도메인 및 인증서 설정 반영 실패"
 
         def fail_reload(args, *rest, **kwargs):
@@ -1582,6 +1589,58 @@ class GuestDeploy(unittest.TestCase):
         self.assertEqual(project["runtime"], "running")
         self.assertEqual(event["status"], "실패")
         self.assertIn(reason, self.call(dict(op="log", name="web", target=event["id"]))["log"])
+
+    def test_guest_redeploy_rejects_replacement_even_if_file_and_state_match(self):
+        _, path, proxy = self.publish_with_proxy()
+        previous = path.read_bytes()
+        proxy["calls"].clear()
+        activate = self.g["activate"]
+
+        def replace(*args, **kwargs):
+            activate(*args, **kwargs)
+            proxy["id"] = proxy["id"][:-1] + "f"
+
+        with patch.dict(self.g, activate=replace):
+            event = self.change("redeploy")["history"][0]
+        self.assertEqual(event["status"], "실패")
+        self.assertEqual(proxy["calls"], [])
+        self.assertEqual(path.read_bytes(), previous)
+        self.assertIn("재배포 중 프록시가 변경", self.call(dict(op="log", name="web", target=event["id"]))["log"])
+
+    def test_guest_redeploy_starts_only_the_confirmed_single_router(self):
+        _, path, proxy = self.publish_with_proxy()
+        target, previous = proxy["id"], path.stat().st_ino
+        proxy.update(state="exited", calls=[])
+        self.assertEqual(self.change("redeploy")["history"][0]["status"], "성공")
+        self.assertEqual(proxy["calls"], [("docker", "start", target), tuple(self.g["caddy_ready"](target)),
+                                          tuple(self.g["caddy_reload"](target))])
+        self.assertEqual(path.stat().st_ino, previous)
+        for invalid, state in ((target[:12], "running"), (target, "paused"), (target, "restarting")):
+            proxy.update(id=invalid, state=state, calls=[])
+            before = self.actions.copy()
+            self.assertEqual(self.change("redeploy")["history"][0]["status"], "실패")
+            self.assertEqual(self.actions, before)
+            self.assertEqual(proxy["calls"], [])
+
+    def test_guest_redeploy_restores_neighbor_only_rules_after_failed_reload(self):
+        _, path, proxy = self.publish_with_proxy()
+        self.add_proxy_site("worker", 8779)
+        before = self.g["routes"]("web", None)
+        path.write_bytes(before)
+        proxy.update(loaded=before, calls=[])
+        run = self.g["run"]
+        reload = self.g["caddy_reload"](proxy["id"])
+
+        def first_fails(args, *rest, **kwargs):
+            if args == reload and path.read_bytes() != before:
+                raise self.failure("도메인 및 인증서 설정 반영 실패")
+            return run(args, *rest, **kwargs)
+
+        with patch.dict(self.g, run=first_fails):
+            self.assertEqual(self.change("redeploy")["history"][0]["status"], "실패")
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(proxy["calls"], [tuple(reload)])
+        self.assertEqual(proxy["loaded"], before)
 
     def test_guest_redeploy_preserves_manual_proxy_changes(self):
         _, caddyfile, proxy = self.publish_with_proxy()
