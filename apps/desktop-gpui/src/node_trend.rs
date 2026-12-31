@@ -23,6 +23,23 @@ fn traffic_means(total: Option<Transfer>) -> [String; 2] {
         .unwrap_or_else(|| ["—".into(), "—".into()])
 }
 
+fn traffic_sample(when: &str, sample: &Transfer) -> Stateful<Div> {
+    let [rx, tx] = sample.bytes.map(node_capacity::size_text);
+    let interval = format!("간격 {:.2}초", sample.elapsed);
+    row()
+        .id("node-transfer-sample")
+        .role(gpui::Role::Group)
+        .aria_label(format!("{when}, {interval}, 수신량 {rx}, 송신량 {tx}"))
+        .flex_wrap()
+        .gap(px(16.))
+        .pt(px(8.))
+        .border_t_1()
+        .border_color(rgb(LINE))
+        .child(label(interval, 12., MUTED))
+        .child(bold(format!("수신량 {rx}"), 12.).text_color(rgb(CPU)))
+        .child(bold(format!("송신량 {tx}"), 12.).text_color(rgb(MEMORY)))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Signal {
     Cpu,
@@ -470,6 +487,9 @@ impl Trend {
             0 => "마지막 측정".to_owned(),
             ago => format!("{ago}회 전"),
         };
+        // 그래프는 이력의 마지막 n개만 사용하므로 같은 시작점을 적용한다.
+        let sample = &summary.traffic_history[summary.traffic_history.len() - n + selected];
+        let detail = traffic_sample(&when, sample);
         let speed = |value: f32| guest_speed(f64::from(value));
         let scale = format!("공통 눈금  0 B/s – {}", speed(lines[0].ceiling));
         let mut plots = self.plot(n, cx).flex().flex_col().gap(px(14.));
@@ -528,6 +548,7 @@ impl Trend {
                         MUTED,
                     )),
             )
+            .child(detail)
     }
 
     pub(super) fn view(&self, chart: Chart, summary: &Overview, cx: &Context<Dashboard>) -> Div {
