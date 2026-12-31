@@ -99,6 +99,34 @@ fn node_label(node: &str) -> &str {
     }
 }
 
+struct TaskLabels<'a> {
+    number: usize,
+    state: &'a str,
+    node: &'a str,
+    aria: String,
+}
+
+fn task_labels(index: usize, item: &Task, expanded: bool) -> TaskLabels<'_> {
+    // 같은 복제본의 기록은 필터와 페이지를 적용하기 전의 조회 순서로 구분한다.
+    let number = index + 1;
+    let state = if item.status.trim().is_empty() {
+        "상태 미확인"
+    } else {
+        item.status.as_str()
+    };
+    let node = node_label(item.node.trim());
+    let action = if expanded { "접기" } else { "펼치기" };
+    TaskLabels {
+        number,
+        state,
+        node,
+        aria: format!(
+            "{} 실행 기록 {number}번, {state}, {node}, {action}",
+            item.name
+        ),
+    }
+}
+
 #[derive(Default)]
 pub(super) struct History {
     kind: Kind,
@@ -312,20 +340,16 @@ impl History {
         let expanded = self.expanded == Some(index);
         let color = Kind::of(item).color();
         let (name, hash) = image_parts(&item.image);
-        let state = if item.status.trim().is_empty() {
-            "상태 미확인"
-        } else {
-            item.status.as_str()
-        };
-        let node = node_label(item.node.trim());
+        let TaskLabels {
+            number,
+            state,
+            node,
+            aria,
+        } = task_labels(index, item, expanded);
         col()
             .id(("swarm-task", index))
             .role(gpui::Role::Button)
-            .aria_label(format!(
-                "{} 실행 기록 {}",
-                item.name,
-                if expanded { "접기" } else { "펼치기" }
-            ))
+            .aria_label(aria)
             .gap(px(5.))
             .px(px(9.))
             .py(px(8.))
@@ -337,9 +361,18 @@ impl History {
                 row()
                     .gap(px(8.))
                     .child(dot(color).flex_shrink_0())
+                    .child(
+                        bold(format!("#{number}"), 12.)
+                            .w(px(28.))
+                            .flex_shrink_0()
+                            .text_center()
+                            .rounded(px(4.))
+                            .bg(rgb(BLUE_BG)),
+                    )
                     .child(bold(item.name.clone(), 13.).min_w_0().flex_1().truncate())
                     .child(
                         label(state.to_owned(), 12., color)
+                            .min_w_0()
                             .max_w(px(200.))
                             .truncate(),
                     )
