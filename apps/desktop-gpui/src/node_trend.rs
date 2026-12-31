@@ -40,8 +40,14 @@ impl Signal {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Chart {
+    Metric(Signal),
+    Traffic,
+}
+
 pub(in crate::dashboard) struct Trend {
-    pub(super) signal: Option<Signal>,
+    pub(super) chart: Option<Chart>,
     limit: usize,
     hover: Option<f32>,
     together: bool,
@@ -52,7 +58,7 @@ pub(in crate::dashboard) struct Trend {
 impl Default for Trend {
     fn default() -> Self {
         Self {
-            signal: None,
+            chart: None,
             limit: 60,
             hover: None,
             together: false,
@@ -78,6 +84,31 @@ impl Data {
             .skip(series.len().saturating_sub(limit))
             .copied()
             .collect::<Vec<_>>();
+        Self::from_values(values)
+    }
+
+    fn traffic(series: &VecDeque<[f64; 2]>, limit: usize) -> Option<[Self; 2]> {
+        let start = series.len().saturating_sub(limit);
+        let line = |i: usize| {
+            Self::from_values(
+                series
+                    .iter()
+                    .skip(start)
+                    .map(|pair| pair[i] as f32)
+                    .collect(),
+            )
+        };
+        let mut lines = [line(0)?, line(1)?];
+        // 한 방향의 작은 변동을 다른 방향의 최고 속도처럼 보이지 않게 한다.
+        let ceiling = lines.iter().map(|d| d.values[d.peak]).fold(1., f32::max);
+        for d in &mut lines {
+            d.floor = 0.;
+            d.ceiling = ceiling;
+        }
+        Some(lines)
+    }
+
+    fn from_values(values: Vec<f32>) -> Option<Self> {
         let mut min = *values.first()?;
         let mut peak = 0;
         let mut sum = 0.0f64;
@@ -223,8 +254,8 @@ impl Data {
 }
 
 impl Trend {
-    pub(super) fn choose(&mut self, signal: Signal) {
-        self.signal = (self.signal != Some(signal)).then_some(signal);
+    pub(super) fn choose(&mut self, chart: Chart) {
+        self.chart = (self.chart != Some(chart)).then_some(chart);
         self.hover = None;
     }
 
@@ -382,42 +413,121 @@ impl Trend {
             .children(analysis)
     }
 
-    pub(super) fn view(&self, signal: Signal, summary: &Overview, cx: &Context<Dashboard>) -> Div {
-        let source = &summary.series[signal as usize];
-        let count = if self.together {
-            summary
-                .series
-                .iter()
-                .map(VecDeque::len)
-                .max()
-                .unwrap_or_default()
-        } else {
-            source.len()
+    fn traffic(&self, panel: Div, summary: &Overview, cx: &Context<Dashboard>) -> Div {
+        let Some(lines) = Data::traffic(&summary.traffic_history, self.limit) else {
+            return panel.child(label(
+                "물리 네트워크 속도를 계산할 수 없습니다. 다음 측정을 기다립니다.",
+                13.,
+                MUTED,
+            ));
+        };
+        let n = lines[0].values.len();
+        if n == 1 {
+            return panel.child(label("두 번째 측정부터 추이가 표시됩니다.", 13., MUTED));
         }
-        .min(self.limit);
+        let selected = Data::shared_cursor(None, n, self.hover);
+        let when = match n - 1 - selected {
+            0 => "마지막 측정".to_owned(),
+            ago => format!("{ago}회 전"),
+        };
+        let speed = |value: f32| guest_speed(f64::from(value));
+        let scale = format!("공통 눈금  0 B/s – {}", speed(lines[0].ceiling));
+        let mut plots = self.plot(n, cx).flex().flex_col().gap(px(14.));
+        for ((name, color), data) in [("수신", CPU), ("송신", MEMORY)].into_iter().zip(lines) {
+            let bounds = self.bounds.clone();
+            let stats = col()
+                .w(px(120.))
+                .flex_shrink_0()
+                .gap(px(2.))
+                .child(
+                    row()
+                        .gap(px(6.))
+                        .child(dot(color))
+                        .child(label(name, 12., MUTED)),
+                )
+                .child(bold(speed(data.values[selected]), 16.).text_color(rgb(color)))
+                .child(label(format!("평균 {}", speed(data.mean)), 11., MUTED))
+                .child(label(
+                    format!("최고 {}", speed(data.values[data.peak])),
+                    11.,
+                    MUTED,
+                ));
+            plots = plots.child(
+                row().gap(px(12.)).child(stats).child(
+                    div().flex_1().min_w_0().h(px(68.)).child(
+                        canvas(
+                            move |b, _, _| bounds.set(b),
+                            move |b, _, w, _| data.paint(b, n, selected, color, None, w),
+                        )
+                        .size_full(),
+                    ),
+                ),
+            );
+        }
+        panel
+            .child(
+                row()
+                    .justify_between()
+                    .flex_wrap()
+                    .child(bold(when, 13.))
+                    .child(label(scale, 12., MUTED)),
+            )
+            .child(plots)
+            .child(
+                row()
+                    .pl(px(132.))
+                    .justify_between()
+                    .child(label(format!("{}회 전", n - 1), 11., MUTED))
+                    .child(label(
+                        format!("마지막 측정  {}", summary.updated.as_deref().unwrap_or("—")),
+                        11.,
+                        MUTED,
+                    )),
+            )
+    }
+
+    pub(super) fn view(&self, chart: Chart, summary: &Overview, cx: &Context<Dashboard>) -> Div {
+        let (heading, color, count) = match chart {
+            Chart::Traffic => (
+                "본체 네트워크 추이".to_owned(),
+                CPU,
+                summary.traffic_history.len(),
+            ),
+            Chart::Metric(signal) if self.together => (
+                "본체 지표 비교".to_owned(),
+                signal.color(),
+                summary
+                    .series
+                    .iter()
+                    .map(VecDeque::len)
+                    .max()
+                    .unwrap_or_default(),
+            ),
+            Chart::Metric(signal) => (
+                format!("{} 추이", signal.name()),
+                signal.color(),
+                summary.series[signal as usize].len(),
+            ),
+        };
+        let count = count.min(self.limit);
         let bar = row()
             .gap(px(6.))
             .flex_wrap()
-            .child(dot(signal.color()))
-            .child(bold(
-                if self.together {
-                    "본체 지표 비교".to_owned()
-                } else {
-                    format!("{} 추이", signal.name())
-                },
-                15.,
-            ))
+            .child(dot(color))
+            .child(bold(heading, 15.))
             .child(label(format!("최근 {count}회"), 12., MUTED))
             .child(div().ml_auto())
-            .child(
-                button("node-shared-trends", "함께 보기", self.together).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.node_trend.together = !this.node_trend.together;
-                        this.node_trend.hover = None;
-                        cx.notify();
-                    },
-                )),
-            )
+            .when(chart != Chart::Traffic, |row| {
+                row.child(
+                    button("node-shared-trends", "함께 보기", self.together).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.node_trend.together = !this.node_trend.together;
+                            this.node_trend.hover = None;
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
             .children([(12, "12회"), (30, "30회"), (60, "60회")].into_iter().map(
                 |(limit, title)| {
                     button(title, title, self.limit == limit).on_click(cx.listener(
@@ -432,16 +542,20 @@ impl Trend {
             .child(
                 button("close-node-trend", "접기", false).on_click(cx.listener(
                     |this, _, _, cx| {
-                        this.node_trend.signal = None;
+                        this.node_trend.chart = None;
                         this.node_trend.hover = None;
                         cx.notify();
                     },
                 )),
             );
         let panel = card().p(px(16.)).gap(px(12.)).child(bar);
+        let Chart::Metric(signal) = chart else {
+            return self.traffic(panel, summary, cx);
+        };
         if self.together {
             return self.compare(panel, signal, summary, cx);
         }
+        let source = &summary.series[signal as usize];
         let Some(data) = Data::recent(source, self.limit) else {
             return panel.child(label(
                 "이 항목은 측정값이 없어 추이를 표시할 수 없습니다.",
@@ -593,13 +707,13 @@ mod tests {
             .enumerate()
         {
             trend.hover = Some(0.8);
-            trend.choose(signal);
-            assert!(trend.signal == Some(signal));
+            trend.choose(Chart::Metric(signal));
+            assert!(trend.chart == Some(Chart::Metric(signal)));
             assert_eq!(signal as usize, index);
             assert!(trend.hover.is_none());
         }
-        trend.choose(Signal::Memory);
-        assert!(trend.signal.is_none());
+        trend.choose(Chart::Metric(Signal::Memory));
+        assert!(trend.chart.is_none());
     }
 
     #[test]
