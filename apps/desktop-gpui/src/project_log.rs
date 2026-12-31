@@ -62,6 +62,9 @@ enum Marker {
 }
 
 fn classify(line: &str) -> Marker {
+    if diagnosis::proxy_advice(line).is_some() {
+        return Marker::Error;
+    }
     let line = line.trim_start();
     if line.starts_with("› ") {
         return Marker::Step;

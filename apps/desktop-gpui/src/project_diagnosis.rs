@@ -76,6 +76,43 @@ fn advice(step: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+// 프록시 사전 점검은 명령의 단계 제목을 쓰지 않는다. 빌드 본문의 비슷한 문구는 제외한다.
+pub(super) fn proxy_advice(text: &str) -> Option<(&'static str, &'static str)> {
+    Some(match text {
+        "전용 프록시 설정이 다릅니다. 다른 도메인과 Caddy 설정을 확인하세요." => {
+            (
+                "프록시 설정 확인",
+                "Caddyfile의 도메인·포트를 저장된 설정과 비교하세요.",
+            )
+        }
+        "재배포 중 프록시가 변경됐습니다. Caddy 설정을 확인하세요." => (
+            "재배포 대상 확인",
+            "Docker에서 전용 프록시의 ID와 실행 상태를 확인하세요.",
+        ),
+        "서버의 80·443 포트를 사용할 수 없습니다. 기존 프록시를 유지합니다." => {
+            (
+                "도메인 포트 확인",
+                "80·443 포트를 사용 중인 서비스와 기존 프록시를 확인하세요.",
+            )
+        }
+        "같은 이름의 외부 프록시가 있습니다. 기존 프록시를 유지합니다." => {
+            (
+                "전용 프록시 확인",
+                "같은 이름의 컨테이너와 설정 파일을 이 앱이 관리하는지 확인하세요.",
+            )
+        }
+        "도메인 프록시 확인 실패" | "도메인 프록시 확인 시간 초과" => (
+            "프록시 조회",
+            "대상 서버의 Docker 연결과 컨테이너 조회 권한을 확인하세요.",
+        ),
+        "Caddy 기동 확인 실패" | "Caddy 기동 확인 시간 초과" => (
+            "Caddy 기동 확인",
+            "Docker에서 전용 프록시의 실행 상태와 기동 로그를 확인하세요.",
+        ),
+        _ => return None,
+    })
+}
+
 fn scan(lines: &[Line]) -> Findings {
     let mut findings = Findings::default();
     let mut stage = None;
@@ -92,26 +129,31 @@ fn scan(lines: &[Line]) -> Findings {
             findings.recovery[i] = Some(line);
             continue;
         }
-        // 제목이 잘린 로그나 다른 단계의 같은 문구는 연결하지 않는다.
-        if findings.check.is_none()
-            && let Some(step) = stage
-            && let Some(suffix) = text.strip_prefix(step)
-            && matches!(suffix, " 실패" | " 시간 초과")
-            && let Some((title, detail)) = advice(step)
-        {
-            findings.check = Some(Check {
-                line,
-                title,
-                detail,
-                timeout: suffix == " 시간 초과",
-            });
+        if findings.check.is_some() {
+            continue;
         }
+        let hint = proxy_advice(text).or_else(|| {
+            // 단계별 실패는 제목이 잘린 로그나 다른 단계의 같은 문구와 연결하지 않는다.
+            let step = stage?;
+            match text.strip_prefix(step)? {
+                " 실패" | " 시간 초과" => advice(step),
+                _ => None,
+            }
+        });
+        findings.check = hint.map(|(title, detail)| Check {
+            line,
+            title,
+            detail,
+            timeout: text.ends_with(" 시간 초과"),
+        });
     }
     findings
 }
 
 fn location(title: &'static str, line: usize, cx: &Context<Dashboard>) -> impl IntoElement {
     control(("diagnostic-line", line), title, false)
+        .role(gpui::Role::Button)
+        .aria_label(format!("{title} · {}번째 줄 원문 보기", line + 1))
         .flex_shrink_0()
         .child(label(format!("{}번째 줄 ›", line + 1), 12., CPU))
         .on_click(cx.listener(move |this, _, w, cx| {
@@ -197,6 +239,63 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_preflight_is_searchable_without_a_step_and_keeps_the_original_line() {
+        for (text, title) in [
+            (
+                "전용 프록시 설정이 다릅니다. 다른 도메인과 Caddy 설정을 확인하세요.",
+                "프록시 설정 확인",
+            ),
+            (
+                "재배포 중 프록시가 변경됐습니다. Caddy 설정을 확인하세요.",
+                "재배포 대상 확인",
+            ),
+            (
+                "서버의 80·443 포트를 사용할 수 없습니다. 기존 프록시를 유지합니다.",
+                "도메인 포트 확인",
+            ),
+            (
+                "같은 이름의 외부 프록시가 있습니다. 기존 프록시를 유지합니다.",
+                "전용 프록시 확인",
+            ),
+            ("도메인 프록시 확인 실패", "프록시 조회"),
+            ("도메인 프록시 확인 시간 초과", "프록시 조회"),
+            ("Caddy 기동 확인 실패", "Caddy 기동 확인"),
+            ("Caddy 기동 확인 시간 초과", "Caddy 기동 확인"),
+        ] {
+            let log = [
+                "시작",
+                text,
+                "› 첫 배포 정리",
+                "첫 배포 정리 실패",
+                RECOVERY[1].0,
+            ];
+            let lines = Line::read(&log.join("\r\n"));
+            let result = scan(&lines);
+            let hint = result.check.expect(text);
+            assert_eq!(hint.title, title);
+            assert_eq!(hint.line, 1);
+            assert_eq!(lines[hint.line].text.as_ref(), text);
+            assert_eq!(hint.timeout, text.ends_with(" 시간 초과"));
+            assert_eq!(Line::select(&lines, Some(Marker::Error), ""), [1, 3, 4]);
+            assert_eq!(result.recovery, [None, Some(4), None]);
+            for sample in [format!("예시 {text}"), format!("{text} (참고)")] {
+                assert!(scan(&Line::read(&sample)).check.is_none(), "{sample}");
+            }
+        }
+    }
+
+    #[test]
+    fn proxy_notes_neither_replace_an_earlier_failure_nor_match_fragments() {
+        let conflict = "재배포 중 프록시가 변경됐습니다. Caddy 설정을 확인하세요.";
+        let log = format!("› Docker 이미지 빌드\nDocker 이미지 빌드 실패\n{conflict}");
+        assert_eq!(scan(&Line::read(&log)).check.unwrap().title, "Docker 빌드");
+        let examples = format!("예시 {conflict}\n{conflict} (참고)\nCaddy 설정을 확인하세요.");
+        let lines = Line::read(&examples);
+        assert!(Line::select(&lines, Some(Marker::Error), "").is_empty());
+        assert!(scan(&lines).check.is_none());
+    }
 
     #[test]
     fn stage_and_its_exact_termination_share_a_source_position() {
