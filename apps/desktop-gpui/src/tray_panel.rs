@@ -1363,7 +1363,7 @@ mod tests {
             let mut m = Monitor::demo();
             let p = &mut m.pve;
             p.active = true;
-            p.updated = Some("12:00:00".into());
+            p.set_test_inventory_time("12:00:00");
             p.client = Some(client());
             p.node.accept(
                 serde_json::from_value(serde_json::json!({

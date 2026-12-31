@@ -1899,7 +1899,7 @@ mod target_tests {
     fn overview_waits_for_first_node_measurement_after_inventory_connects() {
         let mut p = State::default();
         assert_eq!(target_status_color(&p, true, false), MUTED);
-        p.updated = Some("09:15".into());
+        p.set_test_inventory_time("09:15");
         assert_eq!(p.node_status(false), "측정 중");
         assert_eq!(target_status_color(&p, true, false), CPU);
         assert_eq!(target_status_color(&p, false, false), GREEN);

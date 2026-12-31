@@ -284,7 +284,7 @@ mod tests {
     fn a_failed_inventory_never_reports_cached_counts_or_error_contents() {
         let mut m = Monitor::demo();
         m.pve.active = true;
-        m.pve.updated = Some("02:22:03".into());
+        m.pve.set_test_inventory_time("02:22:03");
         m.pve.error = Some("private.example:8006");
         let report = summary(&checks(&m, &dns_page::State::default()));
         assert!(report.contains("연결 실패  ·  이전 목록 02:22:03"));

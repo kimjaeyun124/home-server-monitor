@@ -487,6 +487,11 @@ mod tests {
         pub(crate) fn accept_test_inventory(&mut self, items: Vec<Item>, at: Instant) {
             self.accept_timed(Ok((items, at)));
         }
+
+        pub(crate) fn set_test_inventory_time(&mut self, stamp: &str) {
+            self.updated = Some(stamp.into());
+            self.inventory_at = Some(Instant::now());
+        }
     }
 
     fn connected() -> State {
@@ -494,7 +499,7 @@ mod tests {
             active: true,
             ..Default::default()
         };
-        p.accept(Ok(Vec::new()));
+        p.accept_test_inventory(Vec::new(), Instant::now());
         p
     }
 
@@ -647,16 +652,16 @@ mod tests {
         p.accept(Err("첫 조회 실패"));
         assert!(!p.previous_inventory(false));
         assert_eq!(p.inventory_notice(false).unwrap().0, "서버 목록 조회 실패");
-        p.accept(Ok(vec![]));
+        p.accept_test_inventory(vec![], Instant::now());
         assert!(p.inventory_notice(false).is_none());
-        p.updated = Some("12:00:42".into());
+        p.set_test_inventory_time("12:00:42");
         p.accept(Err("통신 실패"));
         let (title, hint) = p.inventory_notice(false).unwrap();
         assert!(p.previous_inventory(false));
         assert_eq!(title, "목록 갱신 실패");
         assert!(hint.contains("12:00:42") && hint.contains("자동"));
         assert!(!p.inventory_notice(true).unwrap().1.contains("자동"));
-        p.accept(Ok(vec![]));
+        p.accept_test_inventory(vec![], Instant::now());
         assert!(p.inventory_notice(false).is_none());
         assert!(!p.previous_inventory(false));
         assert!(p.previous_inventory(true));
@@ -741,6 +746,37 @@ mod tests {
     }
 
     #[test]
+    fn resume_waits_for_a_new_inventory_without_flickering_on_routine_polls() {
+        let mut p = connected();
+        p.client = Some(demo_client());
+        let mut item = traffic_item(60, 20);
+        item.power = true;
+        let guest = item.guest.clone();
+        p.accept_test_inventory(vec![item.clone()], Instant::now());
+        p.set_test_inventory_time("23:59:58");
+        p.busy = Some("목록 갱신 중");
+        assert_eq!(p.status(false), "연결됨");
+        assert!(p.valid(&guest, Power::Shutdown));
+        assert!(p.inventory_notice(false).is_none());
+        p.stop_node();
+        assert_eq!(p.status(true), "일시 정지");
+        assert_eq!(p.status(false), "목록 재조회 중");
+        assert_eq!(p.node_status(false), "목록 재조회 중");
+        assert!(p.previous_inventory(false));
+        assert!(p.inventory_notice(false).unwrap().1.contains("23:59:58"));
+        assert!(!p.valid(&guest, Power::Shutdown));
+        assert!(p.begin_node().is_none());
+        p.accept(Err("모의 통신 실패"));
+        assert_eq!(p.status(false), "연결 실패");
+        assert!(!p.resuming_inventory(false));
+        assert!(!p.valid(&guest, Power::Shutdown));
+        p.accept_test_inventory(vec![item], Instant::now());
+        assert!(p.current_inventory(false));
+        assert!(p.valid(&guest, Power::Shutdown));
+        assert_eq!(p.node_status(false), "측정 중");
+    }
+
+    #[test]
     fn pause_discards_pending_read_and_replacement_preserves_new_request() {
         let mut p = connected();
         let old = p.begin_node().unwrap();
@@ -749,6 +785,8 @@ mod tests {
         assert!(p.begin_node().is_none());
         assert!(!p.finish_node(&old, Ok(sample(Some(81.)))));
         assert!(p.node.metrics().is_none());
+        assert!(p.begin_node().is_none());
+        p.accept_test_inventory(vec![], Instant::now());
         let previous = p.begin_node().unwrap();
         p = connected();
         let current = p.begin_node().unwrap();
@@ -772,7 +810,7 @@ mod tests {
         assert!(!p.finish_node(&pending, Ok(sample(Some(55.)))));
         assert_eq!(p.node_status(false), "연결 실패");
         assert!(p.begin_node().is_none());
-        p.accept(Ok(Vec::new()));
+        p.accept_test_inventory(Vec::new(), Instant::now());
         let recovered = p.begin_node().unwrap();
         p.finish_node(&recovered, Ok(sample(Some(60.))));
         assert_eq!(p.node.metrics(), Some([Some(10.), Some(60.), Some(25.)]));

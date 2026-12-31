@@ -1039,7 +1039,7 @@ mod tests {
     fn guest_with_node_memory(available: u64) -> (Monitor, Guest) {
         let mut m = Monitor::demo();
         m.pve.active = true;
-        m.pve.updated = Some("12:00:00".into());
+        m.pve.set_test_inventory_time("12:00:00");
         m.pve.node.accept(
             serde_json::from_value(serde_json::json!({
                 "node":"lab","uptime":60,"cores":4,"load":[0.1,0.2,0.3],
