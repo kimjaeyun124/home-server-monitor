@@ -1565,7 +1565,12 @@ impl Dashboard {
                                 r.child(button("pve-refresh", "새로고침", false).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.monitor.update(cx, |m, c| m.pve_refresh(c));
-                                        if this.page == Page::Deployments {
+                                        if this.page == Page::Deployments
+                                            && this
+                                                .pve
+                                                .new_ssh_route(this.monitor.read(cx))
+                                                .is_some()
+                                        {
                                             this.refresh_guest_deployments(cx);
                                         }
                                         this.refresh_guest_tools(true, cx)
@@ -1820,28 +1825,28 @@ impl Dashboard {
                 }
                 if this.page == Page::Deployments
                     && this.delivery.native()
-                    && this.pve.route(this.monitor.read(cx)).is_some()
+                    && this.pve.new_ssh_route(this.monitor.read(cx)).is_some()
                     && this.project_key(e, w, cx)
                 {
                     cx.stop_propagation();
                     return;
                 }
                 if this.page == Page::Deployments
-                    && this.pve.route(this.monitor.read(cx)).is_some()
+                    && this.pve.new_ssh_route(this.monitor.read(cx)).is_some()
                     && this.runtime_key(e, w, cx)
                 {
                     cx.stop_propagation();
                     return;
                 }
                 if this.page == Page::Storage
-                    && this.pve.route(this.monitor.read(cx)).is_some()
+                    && this.pve.new_ssh_route(this.monitor.read(cx)).is_some()
                     && this.storage_key(e, w, cx)
                 {
                     cx.stop_propagation();
                     return;
                 }
                 if this.page == Page::Docker
-                    && this.pve.route(this.monitor.read(cx)).is_some()
+                    && this.pve.new_ssh_route(this.monitor.read(cx)).is_some()
                     && this.guest_tools.search_key(e, w, cx)
                 {
                     cx.stop_propagation();

@@ -247,7 +247,7 @@ impl Dashboard {
         if matches!(self.guest_tools.memory, Memory::Loading) {
             return;
         }
-        let Some(route) = self.pve.route(self.monitor.read(cx)) else {
+        let Some(route) = self.pve.new_ssh_route(self.monitor.read(cx)) else {
             return;
         };
         let session = route.session.clone();
@@ -349,7 +349,7 @@ impl Dashboard {
         {
             return;
         }
-        let Some(route) = self.pve.route(self.monitor.read(cx)) else {
+        let Some(route) = self.pve.new_ssh_route(self.monitor.read(cx)) else {
             return;
         };
         let session = route.session.clone();
@@ -395,7 +395,7 @@ impl Dashboard {
         let activate = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
             if this.page == page
                 && !this.dashboard_covered()
-                && let Some(current) = this.pve.route(this.monitor.read(cx))
+                && let Some(current) = this.pve.new_ssh_route(this.monitor.read(cx))
                 && session.ptr_eq(&current.session)
             {
                 action(this, w, cx);
@@ -990,7 +990,7 @@ impl Dashboard {
                         move |this, event: &ClickEvent, w, cx| {
                             // 그룹을 펼친 두 번째 클릭이 그 자리에 생긴 셸이나 로그를 열지 않게 한다.
                             if event.click_count() == 1
-                                && let Some(route) = this.pve.route(this.monitor.read(cx))
+                                && let Some(route) = this.pve.new_ssh_route(this.monitor.read(cx))
                                 && session.ptr_eq(&route.session)
                             {
                                 this.start_workspace(
