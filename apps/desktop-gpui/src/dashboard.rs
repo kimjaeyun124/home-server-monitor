@@ -311,14 +311,7 @@ impl Dashboard {
                         | Page::Overview
                         | Page::Deployments
                 ) {
-                    this.navigate(
-                        if this.pve.current(model.read(cx)).is_some() {
-                            Page::Overview
-                        } else {
-                            Page::Hosts
-                        },
-                        cx,
-                    );
+                    this.return_from_guest(cx);
                 }
                 cx.notify();
                 return;

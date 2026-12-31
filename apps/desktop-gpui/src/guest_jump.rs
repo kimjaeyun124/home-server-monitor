@@ -168,6 +168,7 @@ impl Recent {
 
 pub(super) struct Jump {
     client: std::sync::Weak<Client>,
+    results: Option<Arc<()>>,
     search: Entity<Input>,
     list: GuestList,
     pub(super) previous: Option<FocusHandle>,
@@ -263,7 +264,10 @@ impl Dashboard {
             if let Some(jump) = &mut this.pve.jump
                 && jump.search == field
             {
-                jump.reset(&this.monitor.read(cx).pve.items, field.read(cx));
+                let m = this.monitor.read(cx);
+                if jump.available(m) {
+                    jump.reset(&m.pve.items, field.read(cx));
+                }
                 cx.notify();
             }
         })
@@ -272,6 +276,7 @@ impl Dashboard {
         w.focus(&search.read(cx).focus.clone(), cx);
         self.pve.jump = Some(Jump {
             client,
+            results: Some(Arc::new(())),
             search,
             previous,
             list: GuestList::default(),
@@ -290,6 +295,7 @@ impl Dashboard {
 
     fn filter_jump(
         &mut self,
+        results: &std::sync::Weak<()>,
         update: impl FnOnce(&mut GuestList),
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -298,7 +304,7 @@ impl Dashboard {
         let Some(jump) = &mut self.pve.jump else {
             return;
         };
-        if !jump.available(m) {
+        if results.upgrade().is_none() || !jump.available(m) {
             return;
         }
         let input = jump.search.read(cx);
@@ -384,10 +390,12 @@ impl Dashboard {
 
 impl Jump {
     fn rows<'a>(&self, m: &'a Monitor, panel: &Panel, input: &Input) -> (Vec<&'a Item>, usize) {
+        if !self.available(m) {
+            return (Vec::new(), 0);
+        }
         let mut rows = self.list.select(&m.pve.items, &input.text);
         let recent = if show_recent(&self.list, &input.text, input.composing())
             && self.client.ptr_eq(&panel.recent.client)
-            && self.available(m)
         {
             panel.recent.promote(&mut rows, panel.current(m))
         } else {
@@ -402,13 +410,49 @@ impl Jump {
         self.reveal.set(false);
     }
 
-    pub(super) fn available(&self, m: &Monitor) -> bool {
+    fn same_connection(&self, m: &Monitor) -> bool {
         m.pve.active
-            && m.pve.current_inventory(m.paused)
+            && !m.paused
             && m.pve
                 .client
                 .as_ref()
                 .is_some_and(|client| self.client.ptr_eq(&Arc::downgrade(client)))
+    }
+
+    fn available(&self, m: &Monitor) -> bool {
+        self.results.is_some() && self.same_connection(m) && m.pve.current_inventory(m.paused)
+    }
+
+    pub(super) fn recovering(&self) -> bool {
+        self.results.is_none()
+    }
+
+    pub(super) fn sync_connection(&mut self, m: &Monitor) -> bool {
+        if !self.same_connection(m) {
+            return false;
+        }
+        if m.pve.current_inventory(m.paused) {
+            self.results.get_or_insert_with(Arc::default);
+            return true;
+        }
+        if m.pve.error != Some(crate::proxmox_targets::management::CONNECTION_ERROR) {
+            return false;
+        }
+        // 주소·번호가 같아도 재연결 전에 선택한 대상과 이전 행의 클릭은 무효다.
+        if self.results.take().is_some() {
+            self.list.cursor = None;
+            self.list.page = 0;
+            self.scroll.set_offset(Default::default());
+            self.reveal.set(false);
+        }
+        true
+    }
+
+    fn result_lifetime(&self) -> std::sync::Weak<()> {
+        self.results
+            .as_ref()
+            .map(Arc::downgrade)
+            .unwrap_or_default()
     }
 
     fn filters(&self, cx: &Context<Dashboard>) -> Div {
@@ -421,9 +465,10 @@ impl Jump {
         };
         let kinds = [("", "전체"), ("qemu", "VM"), ("lxc", "LXC")];
         let kind_buttons = kinds.into_iter().enumerate().map(|(i, (kind, title))| {
+            let results = self.result_lifetime();
             option(("jump-kind", i), title, self.list.kind == kind).on_click(cx.listener(
                 move |this, _, w, cx| {
-                    this.filter_jump(|list| list.kind = kind, w, cx);
+                    this.filter_jump(&results, |list| list.kind = kind, w, cx);
                 },
             ))
         });
@@ -432,9 +477,10 @@ impl Jump {
                 .into_iter()
                 .enumerate()
                 .map(|(i, (state, title))| {
+                    let results = self.result_lifetime();
                     option(("jump-state", i), title, self.list.state == state).on_click(
                         cx.listener(move |this, _, w, cx| {
-                            this.filter_jump(|list| list.state = state, w, cx);
+                            this.filter_jump(&results, |list| list.state = state, w, cx);
                         }),
                     )
                 });
@@ -456,6 +502,7 @@ impl Jump {
     ) -> Stateful<Div> {
         let g = &item.guest;
         let target = g.clone();
+        let results = self.result_lifetime();
         let (status, color) = match g.status.as_str() {
             _ if item.lock.is_some() => ("잠금", ORANGE),
             "running" => ("실행 중", GREEN),
@@ -500,7 +547,7 @@ impl Jump {
             .child(dot(color))
             .child(label(status.to_owned(), 12., color).w(px(52.)).truncate())
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
-                if event.click_count() == 1 {
+                if event.click_count() == 1 && results.upgrade().is_some() {
                     this.jump_to(&target, w, cx);
                 }
             }))
@@ -523,8 +570,11 @@ impl Jump {
     }
 
     fn page(&self, title: &'static str, page: usize, cx: &Context<Dashboard>) -> Stateful<Div> {
+        let results = self.result_lifetime();
         button(title, title, false).on_click(cx.listener(move |this, _, w, cx| {
-            if let Some(jump) = &mut this.pve.jump {
+            if results.upgrade().is_some()
+                && let Some(jump) = &mut this.pve.jump
+            {
                 jump.list.page = page;
                 jump.list.cursor = None;
                 jump.scroll.set_offset(Default::default());
@@ -542,6 +592,7 @@ impl Jump {
         cx: &Context<Dashboard>,
     ) -> Div {
         let current = panel.current(m);
+        let ready = self.available(m);
         let (rows, recent) = self.rows(m, panel, self.search.read(cx));
         let range = self.list.range(rows.len());
         let page = range.start / PAGE_SIZE;
@@ -562,7 +613,17 @@ impl Jump {
                     .gap(px(8.))
                     .flex_shrink_0()
                     .child(bold("게스트 빠른 찾기", 16.))
-                    .child(label(format!("{}대", rows.len()), 12., MUTED))
+                    .when(ready, |r| {
+                        r.child(label(format!("{}대", rows.len()), 12., MUTED))
+                    })
+                    .when(!ready, |r| {
+                        r.child(
+                            label("목록 재조회 중", 12., ORANGE)
+                                .id("guest-jump-recovery")
+                                .role(gpui::Role::Status)
+                                .aria_label("목록 재조회 중"),
+                        )
+                    })
                     .child(
                         label(m.pve.name().to_owned(), 12., MUTED)
                             .min_w_0()
@@ -575,7 +636,7 @@ impl Jump {
                     ),
             )
             .child(self.search.clone())
-            .child(self.filters(cx))
+            .when(ready, |v| v.child(self.filters(cx)))
             .child(
                 col()
                     .id("guest-jump-results")
@@ -585,7 +646,9 @@ impl Jump {
                     .track_scroll(&self.scroll)
                     .gap(px(3.))
                     .when(rows.is_empty(), |r| {
-                        let message = if m.pve.items.is_empty() {
+                        let message = if !ready {
+                            "서버에 다시 연결하면 입력한 검색어와 필터로 새 목록을 표시합니다."
+                        } else if m.pve.items.is_empty() {
                             "조회 가능한 게스트가 없습니다."
                         } else if !self.list.kind.is_empty() || self.list.state != StatusFilter::All
                         {
@@ -613,7 +676,10 @@ impl Jump {
                     .border_color(rgb(LINE))
                     .pt(px(5.))
                     .flex_shrink_0()
-                    .child(label("↑↓ 선택", 12., MUTED).flex_shrink_0())
+                    .child(
+                        label(if ready { "↑↓ 선택" } else { "Esc 닫기" }, 12., MUTED)
+                            .flex_shrink_0(),
+                    )
                     .when_some(pointed, |bar, idx| {
                         let g = &rows[idx].guest;
                         bar.child(
