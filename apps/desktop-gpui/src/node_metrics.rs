@@ -274,6 +274,45 @@ mod tests {
     }
 
     #[test]
+    fn network_totals_use_elapsed_time_and_exact_deltas_in_the_selected_window() {
+        let mut overview = Overview::default();
+        assert!(overview.traffic_total(12).is_none());
+        let mut first = network_sample(1, [101, 310]);
+        first.initial = Some(counters(0.7, 5, 0, [100, 300]));
+        overview.accept(first);
+        overview.accept(network_sample(3, [121, 310]));
+        overview.accept(network_sample(10, [122, 341]));
+        let whole = overview.traffic_total(60).unwrap();
+        assert!((whole.elapsed - 9.3).abs() < 1e-9);
+        assert_eq!(whole.bytes, [22, 41]);
+        let recent = overview.traffic_total(2).unwrap();
+        assert_eq!(recent.elapsed, 9.);
+        assert_eq!(recent.bytes, [21, 31]);
+        assert!(overview.traffic_total(0).is_none());
+        overview.accept(network_sample(11, [0, 350]));
+        assert!(overview.traffic_total(60).is_none());
+        overview.accept(network_sample(13, [0, 350]));
+        assert_eq!(overview.traffic_total(60).unwrap().bytes, [0, 0]);
+    }
+
+    #[test]
+    fn network_totals_do_not_wrap_across_devices_or_intervals() {
+        let mut first = counters(1., 2, 1, [0, 0]);
+        let mut last = counters(3., 4, 2, [0, u64::MAX]);
+        first.network.insert("eth1".into(), [0, 0]);
+        last.network.insert("eth1".into(), [0, 1]);
+        assert!(last.since(&first).traffic.is_none());
+
+        let mut overview = Overview::default();
+        overview
+            .traffic_history
+            .extend([[u64::MAX, 0], [1, 0]].map(|bytes| Transfer { elapsed: 1., bytes }));
+        assert!(overview.traffic_total(2).is_none());
+        assert_eq!(overview.traffic_total(1).unwrap().bytes, [1, 0]);
+        assert_eq!(overview.traffic(), Some([1., 0.]));
+    }
+
+    #[test]
     fn overview_keeps_whole_rate_pairs_and_discards_the_oldest_only() {
         let mut overview = Overview::default();
         for t in 0..=62 {
