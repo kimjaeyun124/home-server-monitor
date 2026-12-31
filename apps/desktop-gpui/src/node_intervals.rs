@@ -115,23 +115,21 @@ impl Analysis {
     }
 
     pub(super) fn toggle(&self, cx: &Context<Dashboard>) -> impl IntoElement {
-        button(
-            "node-intervals",
-            if self.open {
-                "분석 닫기"
-            } else {
-                "구간 분석"
-            },
-            self.open,
-        )
-        .h(px(25.))
-        .px(px(8.))
-        .role(gpui::Role::Button)
-        .on_click(cx.listener(|this, _, _, cx| {
-            let a = &mut this.node_trend.analysis;
-            a.open = !a.open;
-            cx.notify();
-        }))
+        let title = if self.open {
+            "분석 닫기"
+        } else {
+            "구간 분석"
+        };
+        button("node-intervals", title, self.open)
+            .h(px(25.))
+            .px(px(8.))
+            .role(gpui::Role::Button)
+            .aria_label(title)
+            .on_click(cx.listener(|this, _, _, cx| {
+                let a = &mut this.node_trend.analysis;
+                a.open = !a.open;
+                cx.notify();
+            }))
     }
 
     pub(super) fn panel(
@@ -162,6 +160,11 @@ impl Analysis {
                     .h(px(25.))
                     .px(px(8.))
                     .role(gpui::Role::Button)
+                    .aria_label(format!(
+                        "{} 기준 {title}{}",
+                        focus.name(),
+                        selection_suffix(level == selected)
+                    ))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.node_trend.analysis.levels[focus as usize] = level;
                         cx.notify();
