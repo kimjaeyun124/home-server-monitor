@@ -10,6 +10,8 @@ use std::{
 };
 
 const CHANGED: &str = "게스트가 바뀌었거나 실행 중이 아닙니다. 서버에서 다시 선택하세요.";
+const AMBIGUOUS: &str =
+    "다른 게스트와 짧은 호스트 이름이 같습니다. 게스트 개요에서 SSH 대상을 확인하세요.";
 const INVALID: &str = "VM SSH 주소를 사용자@IPv4 또는 사용자@IPv4:포트 형식으로 입력하세요.";
 
 #[derive(Clone)]
@@ -76,6 +78,19 @@ impl GuestRoute {
         Ok(host.parse::<Ipv4Addr>().is_err() && short(host)? != short(node)?)
     }
 
+    pub(crate) fn vm_name_conflict<'a>(guest: &Guest, items: &'a [Item]) -> Option<&'a Guest> {
+        // VM은 입력한 주소로 접속한다. LXC는 노드가 VMID를 지정해 실행한다.
+        if guest.kind != "qemu" {
+            return None;
+        }
+        let name = short(&guest.name).ok()?;
+        items.iter().map(|item| &item.guest).find(|other| {
+            other.vmid != guest.vmid
+                && other.status != "stopped"
+                && short(&other.name).is_ok_and(|part| part.eq_ignore_ascii_case(name))
+        })
+    }
+
     fn check(&self, items: &[Item]) -> Result<()> {
         if self.session.upgrade().is_none()
             || self.guest.status != "running"
@@ -84,6 +99,9 @@ impl GuestRoute {
                 .any(|i| i.guest == self.guest && i.lock.is_none())
         {
             return Err(CHANGED);
+        }
+        if Self::vm_name_conflict(&self.guest, items).is_some() {
+            return Err(AMBIGUOUS);
         }
         Ok(())
     }
