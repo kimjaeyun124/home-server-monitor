@@ -1,4 +1,4 @@
-//! 게스트별 Docker와 파일시스템 조회. 같은 세션에서만 비동기 결과를 반영한다.
+//! 게스트별 내부 자원 조회. 같은 세션에서만 비동기 결과를 반영한다.
 use super::*;
 use crate::ssh::{
     Container, Destination, Health, Target,
@@ -21,6 +21,15 @@ use guest_docker_list::{List, Order, Scope, ratio_text};
 enum Reading {
     Containers(Docker),
     Storage(Vec<Volume>),
+}
+
+// 사용자가 요청한 시점의 값이다. Docker·저장 공간의 자동 갱신과 독립적으로 유지한다.
+#[derive(Clone, Copy)]
+pub(super) enum Memory {
+    Idle,
+    Loading,
+    Ready(ops::memory::Reading, OffsetDateTime),
+    Failed(&'static str),
 }
 
 fn docker_option_name(group: &str, title: &str, selected: bool) -> String {
@@ -61,6 +70,7 @@ pub(super) fn docker_read_error(title: &'static str, message: &'static str) -> D
 }
 
 pub(super) struct Tools {
+    pub(super) memory: Memory,
     docker: Docker,
     docker_read_at: Option<OffsetDateTime>,
     list: List,
@@ -90,6 +100,7 @@ impl Tools {
         })
         .detach();
         Self {
+            memory: Memory::Idle,
             docker: Docker::default(),
             docker_read_at: None,
             list: List::default(),
@@ -232,6 +243,40 @@ impl Tools {
 }
 
 impl Dashboard {
+    pub(super) fn read_guest_memory(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.guest_tools.memory, Memory::Loading) {
+            return;
+        }
+        let Some(route) = self.pve.route(self.monitor.read(cx)) else {
+            return;
+        };
+        let session = route.session.clone();
+        self.guest_tools.memory = Memory::Loading;
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { ops::memory::read(route) });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |this, cx| {
+                // 같은 VM을 다시 선택해도 이전 SSH 대상에서 시작한 응답은 폐기한다.
+                if !this
+                    .pve
+                    .route(this.monitor.read(cx))
+                    .is_some_and(|current| current.session.ptr_eq(&session))
+                {
+                    return;
+                }
+                this.guest_tools.memory = match result {
+                    Ok(reading) => Memory::Ready(reading, OffsetDateTime::now_utc()),
+                    Err(error) => Memory::Failed(error),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn refresh_guest_tools(&mut self, force: bool, cx: &mut Context<Self>) {
         let page = self.page;
         let tools = &mut self.guest_tools;
@@ -332,7 +377,7 @@ impl Dashboard {
         .detach();
     }
 
-    fn guest_tool_button(
+    pub(super) fn guest_tool_button(
         &self,
         button: Stateful<Div>,
         name: impl Into<SharedString>,

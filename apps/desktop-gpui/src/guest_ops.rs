@@ -5,6 +5,9 @@ use super::{
 };
 use std::collections::HashMap;
 
+#[path = "guest_memory.rs"]
+pub mod memory;
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
     Start,
