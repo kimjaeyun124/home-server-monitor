@@ -41,6 +41,8 @@ impl State {
             "일시 정지"
         } else if self.error.is_some() {
             "연결 실패"
+        } else if self.resuming_inventory(paused) {
+            "목록 재조회 중"
         } else if self.updated.is_some() {
             "연결됨"
         } else if self.busy.is_some() {
@@ -49,17 +51,33 @@ impl State {
             "미연결"
         }
     }
+    pub fn current_inventory(&self, paused: bool) -> bool {
+        // 정지 전 표시 시각은 남지만 이번 세션의 기준 시점은 목록을 새로 받아야 생긴다.
+        !paused && self.error.is_none() && self.updated.is_some() && self.inventory_at.is_some()
+    }
+
     pub fn previous_inventory(&self, paused: bool) -> bool {
-        self.updated.is_some() && (paused || self.error.is_some())
+        self.updated.is_some() && !self.current_inventory(paused)
+    }
+
+    pub fn resuming_inventory(&self, paused: bool) -> bool {
+        !paused && self.error.is_none() && self.previous_inventory(paused)
     }
 
     pub(crate) fn inventory_at(&self) -> Option<Instant> {
         self.inventory_at
     }
 
-    // 목록에 오류가 나면 이전 항목은 남고 본체 수치는 지워진다. 수동 정지와 최초 실패도 구분한다.
+    // 이전 목록을 남긴 채 정지·재개·실패한 경우와 첫 조회를 구분한다.
     pub fn inventory_notice(&self, paused: bool) -> Option<(&'static str, String)> {
         self.client.as_ref()?;
+        if self.resuming_inventory(paused) {
+            let stamp = self.updated.as_ref()?;
+            return Some((
+                self.status(paused),
+                format!("마지막 성공 {stamp}  ·  새 목록 확인 중"),
+            ));
+        }
         if !paused && self.error.is_none() {
             return None;
         }
@@ -82,7 +100,7 @@ impl State {
     }
 
     pub fn node_status(&self, paused: bool) -> &'static str {
-        if paused || self.error.is_some() || self.updated.is_none() {
+        if !self.current_inventory(paused) {
             self.status(paused)
         } else if self.node.error.is_some() {
             "SSH 조회 실패"
@@ -105,11 +123,7 @@ impl State {
     }
 
     fn begin_node(&mut self) -> Option<Weak<()>> {
-        if self.node_request.is_some()
-            || !self.active
-            || self.error.is_some()
-            || self.updated.is_none()
-        {
+        if self.node_request.is_some() || !self.active || !self.current_inventory(false) {
             return None;
         }
         let session = Arc::downgrade(&self.node_session);
@@ -157,7 +171,7 @@ impl State {
         self.snapshot_job
             .as_ref()
             .is_none_or(|g| g.vmid != target.vmid)
-            && self.error.is_none()
+            && self.current_inventory(false)
             && self.active
             && self
                 .items
@@ -402,8 +416,7 @@ impl Monitor {
             return;
         };
         if !self.pve.active
-            || self.paused
-            || self.pve.error.is_some()
+            || !self.pve.current_inventory(self.paused)
             || self.pve.busy.is_some()
             || self.pve.snapshot_job.is_some()
             || !self
@@ -474,6 +487,11 @@ mod tests {
         pub(crate) fn accept_test_inventory(&mut self, items: Vec<Item>, at: Instant) {
             self.accept_timed(Ok((items, at)));
         }
+
+        pub(crate) fn set_test_inventory_time(&mut self, stamp: &str) {
+            self.updated = Some(stamp.into());
+            self.inventory_at = Some(Instant::now());
+        }
     }
 
     fn connected() -> State {
@@ -481,7 +499,7 @@ mod tests {
             active: true,
             ..Default::default()
         };
-        p.accept(Ok(Vec::new()));
+        p.accept_test_inventory(Vec::new(), Instant::now());
         p
     }
 
@@ -634,16 +652,16 @@ mod tests {
         p.accept(Err("첫 조회 실패"));
         assert!(!p.previous_inventory(false));
         assert_eq!(p.inventory_notice(false).unwrap().0, "서버 목록 조회 실패");
-        p.accept(Ok(vec![]));
+        p.accept_test_inventory(vec![], Instant::now());
         assert!(p.inventory_notice(false).is_none());
-        p.updated = Some("12:00:42".into());
+        p.set_test_inventory_time("12:00:42");
         p.accept(Err("통신 실패"));
         let (title, hint) = p.inventory_notice(false).unwrap();
         assert!(p.previous_inventory(false));
         assert_eq!(title, "목록 갱신 실패");
         assert!(hint.contains("12:00:42") && hint.contains("자동"));
         assert!(!p.inventory_notice(true).unwrap().1.contains("자동"));
-        p.accept(Ok(vec![]));
+        p.accept_test_inventory(vec![], Instant::now());
         assert!(p.inventory_notice(false).is_none());
         assert!(!p.previous_inventory(false));
         assert!(p.previous_inventory(true));
@@ -728,6 +746,37 @@ mod tests {
     }
 
     #[test]
+    fn resume_waits_for_a_new_inventory_without_flickering_on_routine_polls() {
+        let mut p = connected();
+        p.client = Some(demo_client());
+        let mut item = traffic_item(60, 20);
+        item.power = true;
+        let guest = item.guest.clone();
+        p.accept_test_inventory(vec![item.clone()], Instant::now());
+        p.set_test_inventory_time("23:59:58");
+        p.busy = Some("목록 갱신 중");
+        assert_eq!(p.status(false), "연결됨");
+        assert!(p.valid(&guest, Power::Shutdown));
+        assert!(p.inventory_notice(false).is_none());
+        p.stop_node();
+        assert_eq!(p.status(true), "일시 정지");
+        assert_eq!(p.status(false), "목록 재조회 중");
+        assert_eq!(p.node_status(false), "목록 재조회 중");
+        assert!(p.previous_inventory(false));
+        assert!(p.inventory_notice(false).unwrap().1.contains("23:59:58"));
+        assert!(!p.valid(&guest, Power::Shutdown));
+        assert!(p.begin_node().is_none());
+        p.accept(Err("모의 통신 실패"));
+        assert_eq!(p.status(false), "연결 실패");
+        assert!(!p.resuming_inventory(false));
+        assert!(!p.valid(&guest, Power::Shutdown));
+        p.accept_test_inventory(vec![item], Instant::now());
+        assert!(p.current_inventory(false));
+        assert!(p.valid(&guest, Power::Shutdown));
+        assert_eq!(p.node_status(false), "측정 중");
+    }
+
+    #[test]
     fn pause_discards_pending_read_and_replacement_preserves_new_request() {
         let mut p = connected();
         let old = p.begin_node().unwrap();
@@ -736,6 +785,8 @@ mod tests {
         assert!(p.begin_node().is_none());
         assert!(!p.finish_node(&old, Ok(sample(Some(81.)))));
         assert!(p.node.metrics().is_none());
+        assert!(p.begin_node().is_none());
+        p.accept_test_inventory(vec![], Instant::now());
         let previous = p.begin_node().unwrap();
         p = connected();
         let current = p.begin_node().unwrap();
@@ -759,7 +810,7 @@ mod tests {
         assert!(!p.finish_node(&pending, Ok(sample(Some(55.)))));
         assert_eq!(p.node_status(false), "연결 실패");
         assert!(p.begin_node().is_none());
-        p.accept(Ok(Vec::new()));
+        p.accept_test_inventory(Vec::new(), Instant::now());
         let recovered = p.begin_node().unwrap();
         p.finish_node(&recovered, Ok(sample(Some(60.))));
         assert_eq!(p.node.metrics(), Some([Some(10.), Some(60.), Some(25.)]));

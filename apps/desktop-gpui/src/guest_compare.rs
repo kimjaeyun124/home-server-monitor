@@ -630,7 +630,7 @@ mod tests {
     #[test]
     fn last_inventory_keeps_guest_values_but_loses_live_state_until_refresh() {
         let mut pve = crate::proxmox::State::default();
-        pve.updated = Some("14:21:02".into());
+        pve.set_test_inventory_time("14:21:02");
         for kind in ["qemu", "lxc"] {
             let mut i = item(110);
             i.guest.kind = kind.into();

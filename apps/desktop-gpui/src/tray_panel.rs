@@ -66,7 +66,7 @@ impl GuestTarget {
         if m.paused {
             return Err("갱신을 재개해 주세요.");
         }
-        if p.error.is_some() || p.updated.is_none() {
+        if !p.current_inventory(m.paused) {
             return Err("서버 목록을 확인할 수 없습니다.");
         }
         if p.node.error.is_some()
@@ -1363,7 +1363,7 @@ mod tests {
             let mut m = Monitor::demo();
             let p = &mut m.pve;
             p.active = true;
-            p.updated = Some("12:00:00".into());
+            p.set_test_inventory_time("12:00:00");
             p.client = Some(client());
             p.node.accept(
                 serde_json::from_value(serde_json::json!({

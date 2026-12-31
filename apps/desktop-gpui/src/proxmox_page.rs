@@ -158,7 +158,7 @@ impl Panel {
 
     pub fn sync_list_pages(&mut self, m: &Monitor, cx: &gpui::App) {
         let p = &m.pve;
-        if !p.active || m.paused || p.client.is_none() || p.updated.is_none() || p.error.is_some() {
+        if !p.active || p.client.is_none() || !p.current_inventory(m.paused) {
             return;
         }
         let input = self.search.read(cx);
@@ -290,7 +290,7 @@ fn target_status_color(p: &State, node: bool, paused: bool) -> u32 {
         ORANGE
     } else if p.updated.is_none() {
         MUTED
-    } else if node && p.node.latest.is_none() {
+    } else if p.previous_inventory(paused) || (node && p.node.latest.is_none()) {
         // 서버 목록을 먼저 받아도 본체의 첫 SSH 측정은 아직 진행 중일 수 있다.
         CPU
     } else {
@@ -1261,7 +1261,7 @@ impl Dashboard {
         if !item.power {
             return body.child(label("조회 전용 · 전원 관리 권한이 없습니다.", 12., MUTED));
         }
-        if p.error.is_some() || m.paused {
+        if !p.current_inventory(m.paused) {
             return body.child(label(
                 "실시간 조회가 정상일 때 전원을 관리할 수 있습니다.",
                 12.,
@@ -1588,15 +1588,16 @@ impl Dashboard {
                 )
             }
             if let Some((title, detail)) = p.inventory_notice(m.paused) {
+                let resuming = p.resuming_inventory(m.paused);
                 let mut warning = card()
                     .p(px(14.))
                     .gap(px(6.))
-                    .border_color(rgb(0xf3dab8))
+                    .border_color(rgb(if resuming { LINE } else { 0xf3dab8 }))
                     .child(
                         row()
                             .gap(px(8.))
                             .flex_wrap()
-                            .child(icon(TIMER, ORANGE, 16.))
+                            .child(icon(TIMER, if resuming { CPU } else { ORANGE }, 16.))
                             .child(bold(title, 14.))
                             .child(label(detail, 12., MUTED))
                             .when(node && p.updated.is_some(), |r| {
@@ -1609,7 +1610,10 @@ impl Dashboard {
                                 )
                             })
                             .when(
-                                !m.paused && !settings && (node || self.page == Page::Hosts),
+                                !m.paused
+                                    && p.error.is_some()
+                                    && !settings
+                                    && (node || self.page == Page::Hosts),
                                 |r| {
                                     r.child(
                                         button("pve-check-settings", "연결 설정", true)
@@ -1667,7 +1671,7 @@ impl Dashboard {
                     ),
                 );
             } else if node {
-                if !m.paused && p.error.is_none() {
+                if !m.paused && p.error.is_none() && !p.resuming_inventory(m.paused) {
                     body = body.child(self.node_overview(m, cx));
                 }
             } else if let Some(item) = current {
@@ -1895,7 +1899,7 @@ mod target_tests {
     fn overview_waits_for_first_node_measurement_after_inventory_connects() {
         let mut p = State::default();
         assert_eq!(target_status_color(&p, true, false), MUTED);
-        p.updated = Some("09:15".into());
+        p.set_test_inventory_time("09:15");
         assert_eq!(p.node_status(false), "측정 중");
         assert_eq!(target_status_color(&p, true, false), CPU);
         assert_eq!(target_status_color(&p, false, false), GREEN);

@@ -36,8 +36,7 @@ impl TitleSettings {
 
 pub(crate) fn node_title(m: &Monitor) -> String {
     let p = &m.pve;
-    let readings = if m.paused || p.error.is_some() || p.updated.is_none() || p.node.error.is_some()
-    {
+    let readings = if !p.current_inventory(m.paused) || p.node.error.is_some() {
         None
     } else {
         p.node.metrics()
@@ -344,7 +343,7 @@ impl StatusBar {
             self.memory
                 .set_text(format!("메모리   {}", value(ram, "%")));
             self.traffic
-                .set_text(if pve.updated.is_some() && pve.error.is_none() {
+                .set_text(if pve.current_inventory(monitor.paused) {
                     format!("전체 노드   ·   {}", pve.summary())
                 } else {
                     "게스트 · —".into()

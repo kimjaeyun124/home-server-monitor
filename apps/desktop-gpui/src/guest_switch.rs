@@ -269,8 +269,7 @@ impl Panel {
             if !review.invalid
                 && let Some(browse) = review.browse()
             {
-                review.invalid = m.paused
-                    || m.pve.updated.is_none()
+                review.invalid = !m.pve.current_inventory(m.paused)
                     || !browse.matches(&self.list, &m.pve.items, &review.source, &review.target);
             }
         }
@@ -402,9 +401,7 @@ impl Dashboard {
         let m = self.monitor.read(cx);
         if let Some(browse) = browse {
             if !self.can_browse(browse, cx)
-                || m.paused
-                || m.pve.error.is_some()
-                || m.pve.updated.is_none()
+                || !m.pve.current_inventory(m.paused)
                 || self.pve.current(m).is_none_or(|item| {
                     !browse.matches(&self.pve.list, &m.pve.items, &item.guest, target)
                 })

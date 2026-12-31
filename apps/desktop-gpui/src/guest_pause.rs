@@ -23,7 +23,7 @@ impl Review {
         let current = panel
             .current(m)
             .zip(panel.selected.as_ref())
-            .filter(|_| !m.paused && m.pve.error.is_none())
+            .filter(|_| m.pve.current_inventory(m.paused))
             .map(|(item, selected)| (&item.guest, &selected.session));
         same_guest(&self.guest, &self.session, current)
     }
