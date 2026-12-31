@@ -171,10 +171,8 @@ impl Tools {
             && !k.modifiers.control
         {
             self.scroll.set_offset(Default::default());
+            // 자동 갱신으로 같은 이름의 컨테이너가 교체돼도 포커스 복귀는 선택을 바꾸지 않는다.
             w.focus(&search.focus.clone(), cx);
-            if self.pending.is_none() {
-                self.mark_only_result(cx);
-            }
             cx.notify();
             return true;
         }
