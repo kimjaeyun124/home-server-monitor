@@ -333,6 +333,24 @@ fn log_navigation_stays_in_retained_history_and_resumes_at_the_end() {
 }
 
 #[test]
+fn individual_find_never_consumes_combined_search_or_shell_keys() {
+    let matches = |key| pane_find_key(&gpui::Keystroke::parse(key).unwrap());
+    assert!(matches("cmd-f"));
+    for key in [
+        "cmd-shift-f",
+        "cmd-alt-f",
+        "cmd-ctrl-f",
+        "cmd-shift-alt-f",
+        "cmd-shift-e",
+        "ctrl-f",
+        "shift-f",
+        "f",
+    ] {
+        assert!(!matches(key), "{key}");
+    }
+}
+
+#[test]
 fn only_option_enter_requests_the_last_match_in_a_log() {
     let latest = |key| latest_log_key(&gpui::Keystroke::parse(key).unwrap());
     assert!(latest("alt-enter"));
