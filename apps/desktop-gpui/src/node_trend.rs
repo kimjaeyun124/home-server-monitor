@@ -1,5 +1,6 @@
 //! 노드가 이미 모은 측정 순서로 그린다. 개별 시각이 없는 값에 일정한 시간 간격을 가정하지 않는다.
 use super::*;
+use crate::ssh::node::Transfer;
 use gpui::{
     Bounds, PathBuilder, Pixels, canvas, fill, linear_color_stop, linear_gradient, point, size,
 };
@@ -92,14 +93,14 @@ impl Data {
         Self::from_values(values)
     }
 
-    fn traffic(series: &VecDeque<[f64; 2]>, limit: usize) -> Option<[Self; 2]> {
+    fn traffic(series: &VecDeque<Transfer>, limit: usize) -> Option<[Self; 2]> {
         let start = series.len().saturating_sub(limit);
         let line = |i: usize| {
             Self::from_values(
                 series
                     .iter()
                     .skip(start)
-                    .map(|pair| pair[i] as f32)
+                    .map(|sample| sample.speed()[i] as f32)
                     .collect(),
             )
         };
@@ -427,6 +428,31 @@ impl Trend {
             ));
         };
         let n = lines[0].values.len();
+        let panel = if let Some(total) = summary.traffic_total(n) {
+            let [rx, tx] = total.bytes.map(node_capacity::size_text);
+            let duration = format!("측정 {:.1}초", total.elapsed);
+            panel.child(
+                row()
+                    .id("node-transfer-totals")
+                    .role(gpui::Role::Group)
+                    .aria_label(format!("{duration}, 총 수신 {rx}, 총 송신 {tx}"))
+                    .flex_wrap()
+                    .gap(px(16.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .bg(rgb(0xf5f8ff))
+                    .rounded(px(7.))
+                    .child(label(duration, 12., MUTED))
+                    .child(bold(format!("총 수신 {rx}"), 12.).text_color(rgb(CPU)))
+                    .child(bold(format!("총 송신 {tx}"), 12.).text_color(rgb(MEMORY))),
+            )
+        } else {
+            panel.child(label(
+                "이 구간의 총 전송량이 표시 범위를 넘었습니다.",
+                12.,
+                MUTED,
+            ))
+        };
         if n == 1 {
             return panel.child(label("두 번째 측정부터 추이가 표시됩니다.", 13., MUTED));
         }
@@ -710,7 +736,9 @@ mod tests {
 
     #[test]
     fn traffic_shares_scale_and_only_compares_the_visible_pairs() {
-        let pairs = VecDeque::from([[10_000., 70.], [0.5, 30.], [4., 0.]]);
+        let pairs = VecDeque::from(
+            [[20_000, 140], [1, 60], [8, 0]].map(|bytes| Transfer { elapsed: 2., bytes }),
+        );
         let [rx, tx] = Data::traffic(&pairs, 2).unwrap();
         assert_eq!((rx.floor, tx.floor), (0., 0.));
         assert_eq!((rx.ceiling, tx.ceiling), (30., 30.));
@@ -723,7 +751,12 @@ mod tests {
     #[test]
     fn zero_traffic_has_a_visible_scale_and_missing_traffic_has_no_chart() {
         assert!(Data::traffic(&VecDeque::new(), 12).is_none());
-        let idle = VecDeque::from([[0., 0.]; 2]);
+        let idle = VecDeque::from(
+            [Transfer {
+                elapsed: 1.,
+                bytes: [0, 0],
+            }; 2],
+        );
         for data in Data::traffic(&idle, 12).unwrap() {
             assert_eq!((data.floor, data.ceiling, data.mean), (0., 1., 0.));
         }
