@@ -1430,6 +1430,50 @@ impl Dashboard {
                 self.projects.zone,
             ));
         }
+        if let Request::Redeploy { generation, .. } = req {
+            let saved = project.and_then(|p| p.config.as_ref());
+            match project_review::baseline(saved, generation) {
+                Ok(Some(spec)) if spec.domain.is_empty() => {}
+                Ok(Some(spec))
+                    if spec.domain.contains('.')
+                        && !spec.domain.contains('_')
+                        && crate::dns::domain(&spec.domain)
+                        && spec.port >= 1024 =>
+                {
+                    let scheme = if spec.https { "https" } else { "http" };
+                    let url = format!("{scheme}://{}", spec.domain);
+                    let target = format!("127.0.0.1:{}", spec.port);
+                    let route = format!("{url} → {target}");
+                    view = view
+                        .child(
+                            row()
+                                .id("redeploy-proxy-route")
+                                .min_w_0()
+                                .gap(px(8.))
+                                .role(gpui::Role::Status)
+                                .aria_label(route.clone())
+                                .child(label(url, 13., CPU).min_w_0().truncate())
+                                .child(label(format!("→ {target}"), 13., INK).flex_shrink_0())
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| console::ToolLabel(route.clone().into())).into()
+                                }),
+                        )
+                        .child(label(
+                            "전용 Caddy에 이 경로를 다시 적용합니다. 80·443 포트를 사용하며 DNS 레코드는 유지됩니다.",
+                            13.,
+                            ORANGE,
+                        ));
+                }
+                _ => {
+                    can_confirm = false;
+                    view = view.child(label(
+                        "저장된 배포 설정을 확인할 수 없습니다. 프로젝트 목록을 다시 조회하세요.",
+                        13.,
+                        ORANGE,
+                    ));
+                }
+            }
+        }
         let notice = match req {
             Request::Rollback { target, .. } => {
                 let version = if project.is_some() { "선택한" } else { target.as_str() };
