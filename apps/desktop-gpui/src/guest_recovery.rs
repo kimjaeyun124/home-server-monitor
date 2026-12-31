@@ -7,6 +7,19 @@ mod guest_devices;
 #[path = "snapshot_browser.rs"]
 mod snapshot_browser;
 
+fn recovery_status(
+    id: &'static str,
+    text: impl Into<SharedString>,
+    size: f32,
+    color: u32,
+) -> Stateful<Div> {
+    let text = text.into();
+    label(text.clone(), size, color)
+        .id(id)
+        .role(gpui::Role::Status)
+        .aria_label(text)
+}
+
 pub(super) struct Recovery {
     pub(super) scroll: gpui::ScrollHandle,
     reveal_form: std::cell::Cell<bool>,
@@ -273,25 +286,29 @@ impl Dashboard {
                 ),
         );
         if r.loading {
-            return card.child(label(
+            return card.child(recovery_status(
+                "guest-recovery-loading",
                 "게스트 구성과 스냅샷을 확인하고 있습니다.",
                 13.,
                 MUTED,
             ));
         }
         if r.follow_job {
-            return card.child(label(
+            return card.child(recovery_status(
+                "guest-recovery-pending",
                 "작업이 끝나면 스냅샷 목록을 다시 조회합니다.",
                 13.,
                 CPU,
             ));
         }
         let Some(details) = &r.details else {
+            if let Some(error) = r.error {
+                return card.child(recovery_status("guest-recovery-error", error, 12., ORANGE));
+            }
             return card.child(label(
-                r.error
-                    .unwrap_or("자동 시작, 디스크, 네트워크 구성과 저장된 복구 시점을 확인합니다."),
+                "자동 시작, 디스크, 네트워크 구성과 저장된 복구 시점을 확인합니다.",
                 12.,
-                if r.error.is_some() { ORANGE } else { MUTED },
+                MUTED,
             ));
         };
         match &details.config {
@@ -299,12 +316,27 @@ impl Dashboard {
                 card = card.child(detail_row("부팅", &cfg.startup));
                 card = card.child(r.devices.render(cfg, cx));
             }
-            Err(e) => card = card.child(label(format!("구성 · {e}"), 13., ORANGE)),
+            Err(e) => {
+                card = card.child(recovery_status(
+                    "guest-config-error",
+                    format!("구성 · {e}"),
+                    13.,
+                    ORANGE,
+                ))
+            }
         }
         let snapshots = match &details.snapshots {
             Ok(tree) => tree,
-            Err(e) => return card.child(label(format!("스냅샷 · {e}"), 13., ORANGE)),
+            Err(e) => {
+                return card.child(recovery_status(
+                    "guest-snapshots-error",
+                    format!("스냅샷 · {e}"),
+                    13.,
+                    ORANGE,
+                ));
+            }
         };
+        let count = snapshots.points.len();
         card =
             card.child(
                 row()
@@ -313,7 +345,14 @@ impl Dashboard {
                     .pt(px(12.))
                     .gap(px(8.))
                     .child(bold("스냅샷", 14.))
-                    .child(label(format!("{}개", snapshots.points.len()), 12., MUTED))
+                    .child(
+                        label(format!("{count}개"), 12., MUTED)
+                            .id("guest-snapshot-count")
+                            .when(count > 0, |v| {
+                                v.role(gpui::Role::Status)
+                                    .aria_label(format!("저장된 스냅샷 {count}개"))
+                            }),
+                    )
                     .child(div().ml_auto())
                     .when(!item.snapshot, |v| {
                         v.child(label(
