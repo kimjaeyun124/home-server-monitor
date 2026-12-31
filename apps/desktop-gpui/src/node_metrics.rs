@@ -111,7 +111,9 @@ impl Overview {
             }
         }
         let reset = self.should_reset_series(&sample);
-        let Rates { cpu, traffic } = sample.rates(self.latest.as_deref());
+        // 새 구간에서는 이번 조회가 직접 읽은 두 카운터로만 차이를 계산한다.
+        let previous = self.latest.as_deref().filter(|_| !reset);
+        let Rates { cpu, traffic } = sample.rates(previous);
         let ram = (sample.ram - sample.available) as f32 / sample.ram as f32 * 100.;
         for (history, reading) in self
             .series
@@ -120,12 +122,6 @@ impl Overview {
         {
             record(history, reading, reset);
         }
-        // 새 구간의 첫 속도는 그 구간 안에서 직접 읽은 두 카운터로만 계산한다.
-        let traffic = if reset && sample.initial.is_none() {
-            None
-        } else {
-            traffic
-        };
         record(
             &mut self.traffic_history,
             traffic,
