@@ -632,6 +632,49 @@ mod tests {
     }
 
     #[test]
+    fn names_distinguish_selected_filters_with_no_matching_rows() {
+        assert_eq!(
+            filter_name("상태 전체 7건", true, true),
+            "실행 기록 상태 전체 7건 · 선택됨"
+        );
+        assert_eq!(
+            filter_name("상태 준비 중 0건", false, false),
+            "실행 기록 상태 준비 중 0건 · 사용 불가"
+        );
+        // 노드를 바꾸면서 적용한 상태 조건이 0건이 되어도 현재 선택 자체는 유지된다.
+        assert_eq!(
+            filter_name("상태 준비 중 0건", true, false),
+            "실행 기록 상태 준비 중 0건 · 선택됨 · 사용 불가"
+        );
+        assert_eq!(
+            filter_name("전체 노드 7건", false, true),
+            "실행 기록 전체 노드 7건"
+        );
+    }
+
+    #[test]
+    fn previous_buttons_expire_even_after_returning_to_the_same_filter() {
+        let mut history = History::default();
+        let initial = Arc::downgrade(&history.controls);
+        history.select_node(Some("worker".into()));
+        history.select_node(None);
+        assert!(initial.upgrade().is_none());
+        let all = Arc::downgrade(&history.controls);
+        history.select_image(Some("0".repeat(64)));
+        assert!(all.upgrade().is_none());
+        history.select_image(None);
+        let page = Arc::downgrade(&history.controls);
+        history.select(Kind::Running, 0);
+        assert!(page.upgrade().is_none());
+        let row = Arc::downgrade(&history.controls);
+        assert!(history.step(&[task("Running 2 minutes ago")], false));
+        assert!(row.upgrade().is_none());
+        let reopened = Arc::downgrade(&history.controls);
+        drop(history);
+        assert!(reopened.upgrade().is_none());
+    }
+
+    #[test]
     fn distinguishes_identical_attempts_by_original_number_across_filtered_pages() {
         let failed = "Failed 2 minutes ago";
         let tasks = [failed, "Running", failed, failed, failed, failed, failed].map(task);
