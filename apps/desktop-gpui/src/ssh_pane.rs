@@ -118,6 +118,11 @@ fn latest_log_key(k: &gpui::Keystroke) -> bool {
     k.key == "enter" && m.alt && !m.shift && !m.platform && !m.control
 }
 
+fn pane_find_key(k: &gpui::Keystroke) -> bool {
+    let m = k.modifiers;
+    k.key == "f" && m.platform && !m.shift && !m.alt && !m.control
+}
+
 pub(super) struct Pane {
     pub target: Target,
     pub focus: FocusHandle,
@@ -506,7 +511,8 @@ impl Pane {
             cx.stop_propagation();
             return;
         }
-        if m.platform && key == "f" {
+        // 함께 찾기를 쓸 수 없는 배치에서도 ⇧⌘F가 현재 오류·경고 선택을 지우지 않게 한다.
+        if pane_find_key(k) {
             self.open_find(w, cx);
             cx.stop_propagation();
             return;
