@@ -6,6 +6,7 @@ OWNER = "io.hsp.owner"
 RELEASE = "io.hsp.release"
 CONTROLS = {"start": "시작", "stop": "중지", "redeploy": "재배포"}
 CONFLICT = "같은 이름으로 관리 대상이 아닌 Docker 리소스가 있습니다. 변경하지 않았습니다."
+PROXY_CONFLICT = "전용 프록시 설정이 다릅니다. 다른 도메인과 Caddy 설정을 확인하세요."
 VM_SUDO = globals().get("VM_SUDO")  # None은 LXC, bool은 앱에서 확인한 VM의 실행 방식
 SUDO_DOCKER = ["/usr/bin/sudo", "-n", "/usr/bin/docker", "--context", "default"]
 
@@ -61,6 +62,12 @@ def guest_docker_command(args, model, cleanup=None):
                 "배포 프로젝트와 Compose 경로를 다시 확인하세요.")
         command = SUDO_DOCKER + args[1:6] + ["--env-file", "/dev/null", "-f", "-"] + args[10:]
         return command, model if model is not None else frozen.read_bytes()
+    # 이름이 같은 새 프록시에 작업을 보내지 않도록 검증한 ID와 고정 명령만 허용한다.
+    if cleanup and cleanup[0] == "proxy":
+        target = cleanup[1]
+        require(re.fullmatch("[0-9a-f]{64}", target)
+                and args in (["docker", "rm", "-f", target], caddy_reload(target)), PROXY_CONFLICT)
+        return SUDO_DOCKER + args[1:], None
     # 추가 삭제는 서버에서 다시 확인한 이름 하나만 허용한다. 강제 삭제나 일괄 정리는 하지 않는다.
     if args[1:3] == ["volume", "rm"]:
         require(len(args) == 4 and cleanup == ("volume", args[3])
@@ -470,15 +477,12 @@ def guest_delete(req, base):
                 require(unit.is_file() and unit.read_bytes().startswith(b"# Home Server Preview managed\n"),
                         CONFLICT)
                 units.append(unit)
+    proxy = guest_proxy_removal(name, current) if current and current["domain"] else None
     log = []
     if units:
         timer(name, False, None, log)
-    if current and current["domain"]:
-        try:
-            apply_routes(routes(name, None), log)
-        except Failure:
-            apply_routes(routes(name, current), log)
-            raise
+    if proxy:
+        guest_detach_proxy(name, current, proxy, log)
     # 실패 시 설정과 이력은 남겨 목록을 다시 조회한 뒤 남은 자원만 정리할 수 있다.
     if containers:
         run(["docker", "stop", *containers], "프로젝트 중지", timeout=150)
@@ -516,34 +520,76 @@ def guest_delete(req, base):
     return dict(message=" · ".join(result), projects=projects())
 
 
-def guest_redeploy_proxy(name, current):
+def guest_proxy_config(name, current):
     # 마지막으로 수정한 프로젝트의 블록이 맨 앞에 온다. 순서만 무시하고
     # 사이트·포트의 짝과 전역 설정, 중복 및 추가 지시문은 그대로 비교한다.
     def blocks(data):
         parts = data.split(b"\n}\n")
         return parts[:1], sorted(parts[1:-1]), parts[-1:]
 
-    conflict = "전용 프록시 설정이 다릅니다. 다른 도메인과 Caddy 설정을 확인하세요."
     require(isinstance(current["domain"], str) and len(current["domain"]) <= 253
             and re.fullmatch(DOMAIN, current["domain"]) and type(current["https"]) is bool
             and type(current["port"]) is int and 1024 <= current["port"] <= 65535,
             "저장된 도메인과 포트를 확인하세요.")
     path = EDGE / "Caddyfile"
-    require(not EDGE.is_symlink() and not path.is_symlink(), conflict)
+    require(not EDGE.is_symlink() and not path.is_symlink(), PROXY_CONFLICT)
     wanted = routes(name, current)
     others = routes(name, None)
-    state = edge_running()
+    proxy = edge_container()
     previous = None
     if path.exists():
-        require(path.is_file() and path.stat().st_size in (len(wanted), len(others)), conflict)
+        require(path.is_file() and path.stat().st_size in (len(wanted), len(others)), PROXY_CONFLICT)
         previous = path.read_bytes()
         if blocks(previous) == blocks(wanted):
+            # 대상 블록만 제외해 나머지 사이트의 순서와 원본 바이트를 보존한다.
+            if others:
+                site = wanted.split(b"\n}\n", 2)[1] + b"\n}\n"
+                others = previous.replace(site, b"", 1)
             wanted = previous
         else:
-            require(others and blocks(previous) == blocks(others), conflict)
+            require(others and blocks(previous) == blocks(others), PROXY_CONFLICT)
+            others = previous
+    return proxy, previous, wanted, others
+
+
+def guest_proxy_removal(name, current):
+    (target, state), previous, _, others = guest_proxy_config(name, current)
+    require(not others or state == "running", PROXY_CONFLICT)
+    require(target is None or (state and previous and re.fullmatch("[0-9a-f]{64}", target)), PROXY_CONFLICT)
+    return target, state, previous, others
+
+
+def guest_detach_proxy(name, current, plan, log):
+    target, state, previous, others = plan
+    require(guest_proxy_removal(name, current) == plan, PROXY_CONFLICT)
+    if not state:
+        # 마지막 사이트를 정리한 뒤 Docker 단계에서 실패했다면 프록시는 이미 없다.
+        return
+    cleanup = ("proxy", target)
+    if not others:
+        run(["docker", "rm", "-f", target], "전용 프록시 종료", log, cleanup=cleanup)
+        return
+
+    path = EDGE / "Caddyfile"
+    if others != previous:
+        write(path, others)
+    # 앞선 재적용이 실패했을 수 있어 파일에 경로가 이미 없어도 실행 중인 프록시에 반영한다.
+    try:
+        run(caddy_reload(target), "도메인 및 인증서 설정 반영", log, sensitive=True, cleanup=cleanup)
+    except Failure:
+        if others != previous:
+            # 실패한 사이 다른 사람이 수정한 파일이나 교체된 프록시를 되돌리지 않는다.
+            require(guest_proxy_removal(name, current) == (target, state, others, others), PROXY_CONFLICT)
+            write(path, previous)
+            run(caddy_reload(target), "전용 프록시 설정 복원", log, sensitive=True, cleanup=cleanup)
+        raise
+
+
+def guest_redeploy_proxy(name, current):
+    (_, state), previous, wanted, others = guest_proxy_config(name, current)
     if state != "running":
         # 다른 프로젝트가 정지시킨 프록시까지 함께 시작하지 않는다.
-        require(not others, conflict)
+        require(not others, PROXY_CONFLICT)
         for port in (80, 443):
             try:
                 with socket.socket() as probe:

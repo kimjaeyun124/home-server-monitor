@@ -329,14 +329,24 @@ def routes(name, config):
     return ("{\n\tadmin unix//tmp/hsp-caddy.sock\n}\n" + "\n".join(rules) + "\n").encode()
 
 
-def edge_running():
-    marker = run(["docker", "ps", "-a", "--filter", "name=^/" + ROUTER + "$",
+def edge_container():
+    marker = run(["docker", "ps", "-a", "--no-trunc", "--filter", "name=^/" + ROUTER + "$",
                   "--format", '{{.ID}}|{{.Label "io.hsp.router"}}|{{.State}}'], "도메인 프록시 확인")
     if not marker:
-        return False
-    require("|managed-v1|" in marker and (EDGE / "Caddyfile").is_file(),
+        return None, False
+    parts = marker.split("|")
+    require(len(parts) == 3 and parts[1] == "managed-v1" and (EDGE / "Caddyfile").is_file(),
             "같은 이름의 외부 프록시가 있습니다. 기존 프록시를 유지합니다.")
-    return marker.split("|")[-1]
+    return parts[0], parts[2]
+
+
+def edge_running():
+    return edge_container()[1]
+
+
+def caddy_reload(target):
+    return ["docker", "exec", target, "caddy", "reload", "--config", "/etc/caddy/Caddyfile",
+            "--address", "unix//tmp/hsp-caddy.sock"]
 
 
 def apply_routes(data, log):
@@ -359,9 +369,7 @@ def apply_routes(data, log):
     run(["docker", "exec", ROUTER, "sh", "-c",
          "for i in 1 2 3 4 5; do test -S /tmp/hsp-caddy.sock && exit 0; sleep 1; done; exit 1"],
         "Caddy 기동 확인", timeout=10)
-    run(["docker", "exec", ROUTER, "caddy", "reload", "--config", "/etc/caddy/Caddyfile",
-         "--address", "unix//tmp/hsp-caddy.sock"], "도메인 및 인증서 설정 반영", log,
-        sensitive=True)
+    run(caddy_reload(ROUTER), "도메인 및 인증서 설정 반영", log, sensitive=True)
 
 
 def timer(name, enable, engine, log):
