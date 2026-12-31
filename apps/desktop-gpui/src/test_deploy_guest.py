@@ -231,19 +231,25 @@ class GuestDeploy(unittest.TestCase):
     def publish_with_proxy(self):
         router = self.g["ROUTER"]
         caddyfile = self.g["EDGE"] / "Caddyfile"
-        proxy = dict(running=False, loaded=None)
+        proxy = dict(id="e" * 64, state=None, loaded=None, calls=[])
+        name_filter = f"name=^/{router}$"
 
         def run(args, *rest, **kwargs):
-            if args[:2] == ["docker", "ps"] and f"name=^/{router}$" in args:
-                return "fixture|managed-v1|running" if proxy["running"] else ""
-            if router not in args:
+            if args[:2] == ["docker", "ps"] and name_filter in args:
+                self.assertEqual(args, ["docker", "ps", "-a", "--no-trunc", "--filter", name_filter,
+                                        "--format", '{{.ID}}|{{.Label "io.hsp.router"}}|{{.State}}'])
+                return f"{proxy['id']}|managed-v1|{proxy['state']}" if proxy["state"] else ""
+            if router not in args and proxy["id"] not in args:
                 return self.run_cmd(args, *rest, **kwargs)
+            if proxy["id"] in args:
+                self.assertEqual(kwargs.get("cleanup"), ("proxy", proxy["id"]))
+            proxy["calls"].append(tuple(args))
             if args[1] == "rm":
-                proxy.update(running=False, loaded=None)
+                proxy.update(state=None, loaded=None)
             elif args[1] in ("run", "start"):
-                proxy["running"] = True
+                proxy["state"] = "running"
             elif args[3:5] == ["caddy", "reload"]:
-                self.assertTrue(proxy["running"])
+                self.assertEqual(proxy["state"], "running")
                 proxy["loaded"] = caddyfile.read_bytes()
             else:
                 self.assertEqual(args[1:4], ["exec", router, "sh"])
@@ -255,6 +261,14 @@ class GuestDeploy(unittest.TestCase):
         project = self.change("publish", spec=spec() | {"domain": "web.example.invalid", "port": 8778})
         self.assertEqual(project["history"][0]["status"], "성공")
         return project, caddyfile, proxy
+
+    def add_proxy_site(self, name, port):
+        site = self.g["PROJECTS"] / name
+        current = self.current()
+        release = current["release"]
+        self.g["write"](site / release / "spec.json", dict(current, domain=f"{name}.example.invalid", port=port))
+        self.g["write"](site / "current.json", {"release": release})
+        return self.g["active"](site)
 
     def test_listing_and_branch_query_create_no_project(self):
         self.assertEqual(self.call(dict(op="list")), {"projects": []})
@@ -874,6 +888,28 @@ class GuestDeploy(unittest.TestCase):
                 with self.assertRaises(self.failure):
                     command(["docker"] + args + ["other"], None, target)
 
+    def test_guest_delete_allows_only_fixed_proxy_cleanup_by_full_id_in_vm(self):
+        command = self.g["guest_docker_command"]
+        target = "e" * 64
+        remove = ["rm", "-f", target]
+        reload = ["exec", target, "caddy", "reload", "--config", "/etc/caddy/Caddyfile",
+                  "--address", "unix//tmp/hsp-caddy.sock"]
+        guard = ("proxy", target)
+        for args in (remove, reload):
+            with self.subTest(args=args):
+                self.assertEqual(command(["docker"] + args, None, guard),
+                                 (self.g["SUDO_DOCKER"] + args, None))
+                for invalid_guard in (None, ("proxy", "f" * 64)):
+                    with self.assertRaises(self.failure):
+                        command(["docker"] + args, None, invalid_guard)
+                with self.assertRaises(self.failure):
+                    command(["docker"] + args + ["other"], None, guard)
+        for invalid_id in (target[:12], self.g["ROUTER"]):
+            with self.subTest(target=invalid_id), self.assertRaises(self.failure):
+                command(["docker", "rm", "-f", invalid_id], None, ("proxy", invalid_id))
+        with self.assertRaises(self.failure):
+            command(["docker", "exec", target, "caddy", "version"], None, guard)
+
     def test_guest_delete_only_accepts_local_tags_for_original_images(self):
         local = self.g["guest_local_tag"]
         self.assertEqual(local("docker.io/library/httpd"), "httpd:latest")
@@ -1138,27 +1174,8 @@ class GuestDeploy(unittest.TestCase):
         self.assertEqual(removed, [first, second])
         self.assertFalse(self.source_image_removed)
 
-    def test_guest_delete_after_network_failure_preserves_state_for_explicit_retry(self):
-        project = self.change("publish", spec=spec())
+    def delete_with_network_failure(self, project):
         self.configure_delete_resources()
-
-        def fail_network(args, *rest, **kwargs):
-            if args[:3] == ["docker", "network", "rm"]:
-                raise self.failure("network busy")
-            return self.run_cmd(args, *rest, **kwargs)
-
-        with patch.dict(self.g, run=fail_network), self.assertRaisesRegex(self.failure, "network busy"):
-            self.delete_project(project)
-        self.assertTrue((self.base / "current.json").is_file())
-        self.assertEqual(self.rows, [])
-        refreshed = self.call(dict(op="list"))["projects"][0]
-        self.assertEqual(self.delete_project(refreshed)["projects"], [])
-        self.assertEqual(sum(cmd[1] == "stop" for cmd in self.docker_calls), 1)
-
-    def test_guest_redeploy_restores_last_proxy_site_after_partial_delete(self):
-        project, caddyfile, proxy = self.publish_with_proxy()
-        self.configure_delete_resources()
-        expected = caddyfile.read_bytes()
         run = self.g["run"]
 
         def fail_network(args, *rest, **kwargs):
@@ -1168,23 +1185,171 @@ class GuestDeploy(unittest.TestCase):
 
         with patch.dict(self.g, run=fail_network), self.assertRaisesRegex(self.failure, "network busy"):
             self.delete_project(project)
-        self.assertFalse(proxy["running"])
+
+    def test_guest_delete_after_network_failure_preserves_state_for_explicit_retry(self):
+        project = self.change("publish", spec=spec())
+        self.delete_with_network_failure(project)
+        self.assertTrue((self.base / "current.json").is_file())
+        self.assertEqual(self.rows, [])
+        refreshed = self.call(dict(op="list"))["projects"][0]
+        self.assertEqual(self.delete_project(refreshed)["projects"], [])
+        self.assertEqual(sum(cmd[1] == "stop" for cmd in self.docker_calls), 1)
+
+    def test_guest_delete_protects_unexpected_proxy_configuration_before_mutation(self):
+        project, caddyfile, proxy = self.publish_with_proxy()
+        self.add_proxy_site("worker", 8779)
+        self.configure_delete_resources()
+        original = self.g["routes"]("web", self.current())
+        extra_site = b"http://manual.example.invalid {\n\treverse_proxy 127.0.0.1:8780\n}\n"
+        outside = self.home / "outside-caddyfile"
+        proxy["calls"].clear()
+        self.docker_calls.clear()
+
+        cases = [
+            ("extra site", original + extra_site, "running"),
+            ("changed port", original.replace(b":8779", b":8780"), "running"),
+            ("stopped shared proxy", original, "exited"),
+            ("symlink", original, "running"),
+        ]
+        for case, data, state in cases:
+            with self.subTest(case=case):
+                if case == "symlink":
+                    outside.write_bytes(data)
+                    caddyfile.unlink()
+                    caddyfile.symlink_to(outside)
+                else:
+                    caddyfile.write_bytes(data)
+                proxy.update(state=state, loaded=data if state == "running" else None)
+                write = MagicMock(wraps=self.g["write"])
+                with patch.dict(self.g, write=write), self.assertRaisesRegex(self.failure, self.g["PROXY_CONFLICT"]):
+                    self.delete_project(project)
+                write.assert_not_called()
+                self.assertEqual(caddyfile.read_bytes(), data)
+                self.assertEqual(caddyfile.is_symlink(), case == "symlink")
+                self.assertEqual(proxy["state"], state)
+                self.assertEqual(proxy["calls"], [])
+                self.assertEqual(self.destructive_docker_calls(), [])
+
+    def test_guest_delete_rechecks_full_proxy_id_before_removing_the_last_site(self):
+        project, caddyfile, proxy = self.publish_with_proxy()
+        self.configure_delete_resources()
+        proxy["calls"].clear()
+        before = caddyfile.read_bytes()
+        inspect = self.g["edge_container"]
+
+        def replace_after_read():
+            identity = inspect()
+            proxy["id"] = proxy["id"][:-1] + "f"
+            return identity
+
+        with patch.dict(self.g, edge_container=replace_after_read), self.assertRaisesRegex(
+                self.failure, self.g["PROXY_CONFLICT"]):
+            self.delete_project(project)
+        self.assertEqual(proxy["calls"], [])
+        self.assertEqual(caddyfile.read_bytes(), before)
+        self.assertEqual(self.destructive_docker_calls(), [])
+
+    def test_guest_delete_retry_leaves_the_removed_last_proxy_stopped(self):
+        project, caddyfile, proxy = self.publish_with_proxy()
+        original = caddyfile.read_bytes()
+        proxy["calls"].clear()
+
+        self.delete_with_network_failure(project)
+        self.assertIsNone(proxy["state"])
+        self.assertEqual(proxy["calls"], [("docker", "rm", "-f", proxy["id"])])
+
+        proxy["calls"].clear()
+        refreshed = self.call(dict(op="list"))["projects"][0]
+        self.assertEqual(self.delete_project(refreshed)["projects"], [])
+        self.assertEqual(proxy["calls"], [])
+        self.assertIsNone(proxy["state"])
+        self.assertEqual(caddyfile.read_bytes(), original)
+
+    def test_guest_delete_preserves_other_sites_order_and_reloads_existing_removal_on_retry(self):
+        project, caddyfile, proxy = self.publish_with_proxy()
+        self.add_proxy_site("api", 8780)
+        worker = self.add_proxy_site("worker", 8779)
+        original = self.g["routes"]("worker", worker)
+        header, worker_site, api_site, web_site, end = original.split(b"\n}\n")
+        self.assertIn(b"web.example.invalid", web_site)
+        expected = b"\n}\n".join([header, worker_site, api_site, end])
+        caddyfile.write_bytes(original)
+        proxy.update(loaded=original, calls=[])
+        reload = tuple(self.g["caddy_reload"](proxy["id"]))
+
+        self.delete_with_network_failure(project)
+        self.assertEqual(caddyfile.read_bytes(), expected)
+        self.assertEqual(proxy["loaded"], expected)
+        self.assertEqual(proxy["calls"], [reload])
+
+        # 설정 파일만 새 값일 때도 실행 중인 프록시에 다시 반영한다.
+        proxy.update(loaded=original, calls=[])
+        refreshed = next(p for p in self.call(dict(op="list"))["projects"] if p["name"] == "web")
+        write = MagicMock(wraps=self.g["write"])
+        with patch.dict(self.g, write=write):
+            self.assertEqual({p["name"] for p in self.delete_project(refreshed)["projects"]}, {"api", "worker"})
+        write.assert_not_called()
+        self.assertEqual(caddyfile.read_bytes(), expected)
+        self.assertEqual(proxy["loaded"], expected)
+        self.assertEqual(proxy["calls"], [reload])
+
+    def test_guest_delete_restores_failed_proxy_update_only_if_file_and_container_still_match(self):
+        project, caddyfile, proxy = self.publish_with_proxy()
+        worker = self.add_proxy_site("worker", 8779)
+        self.configure_delete_resources()
+        original = self.g["routes"]("worker", worker)
+        others = self.g["routes"]("web", None)
+        manual = others.replace(b":8779", b":8780")
+        target = proxy["id"]
+        reload = self.g["caddy_reload"](target)
+        run = self.g["run"]
+        self.docker_calls.clear()
+
+        for change, expected in (("none", original), ("file", manual), ("container", others)):
+            with self.subTest(change=change):
+                caddyfile.write_bytes(original)
+                proxy.update(id=target, state="running", loaded=original)
+                attempts = []
+
+                def fail_first_reload(args, *rest, **kwargs):
+                    if args[3:5] == ["caddy", "reload"]:
+                        attempts.append(args)
+                        self.assertEqual(kwargs.get("cleanup"), ("proxy", target))
+                        if len(attempts) == 1:
+                            self.assertEqual(caddyfile.read_bytes(), others)
+                            if change == "file":
+                                caddyfile.write_bytes(manual)
+                            elif change == "container":
+                                proxy["id"] = "f" * 64
+                            raise self.failure("reload failed")
+                    return run(args, *rest, **kwargs)
+
+                error = "reload failed" if change == "none" else self.g["PROXY_CONFLICT"]
+                with patch.dict(self.g, run=fail_first_reload), self.assertRaisesRegex(self.failure, error):
+                    self.delete_project(project)
+                self.assertEqual(attempts, [reload, reload] if change == "none" else [reload])
+                self.assertEqual(caddyfile.read_bytes(), expected)
+                self.assertEqual(proxy["loaded"], original)
+                self.assertEqual(self.destructive_docker_calls(), [])
+
+    def test_guest_redeploy_restores_last_proxy_site_after_partial_delete(self):
+        project, caddyfile, proxy = self.publish_with_proxy()
+        expected = caddyfile.read_bytes()
+        self.delete_with_network_failure(project)
+        self.assertIsNone(proxy["state"])
         self.assertIsNone(proxy["loaded"])
         self.assertEqual(self.call(dict(op="list"))["projects"][0]["runtime"], "missing")
 
         restored = self.change("redeploy")
         self.assertEqual(restored["history"][0]["status"], "성공")
         self.assertEqual(restored["runtime"], "running")
-        self.assertTrue(proxy["running"])
+        self.assertEqual(proxy["state"], "running")
         self.assertEqual(proxy["loaded"], expected)
 
     def test_guest_redeploy_restores_only_missing_site_and_preserves_other_blocks(self):
         _, caddyfile, proxy = self.publish_with_proxy()
-        neighbor = self.g["PROJECTS"] / "worker"
+        neighbor = self.add_proxy_site("worker", 8779)
         active = self.current()
-        spec_path = neighbor / active["release"] / "spec.json"
-        self.g["write"](spec_path, dict(active, domain="worker.example.invalid", port=8779))
-        self.g["write"](neighbor / "current.json", {"release": active["release"]})
         other = self.g["routes"]("web", None)
         caddyfile.write_bytes(other)
         proxy["loaded"] = other
@@ -1192,7 +1357,7 @@ class GuestDeploy(unittest.TestCase):
         self.assertEqual(self.change("redeploy")["history"][0]["status"], "성공")
         self.assertEqual(proxy["loaded"], self.g["routes"]("web", active))
         # 다른 사이트를 나중에 편집하면 블록 순서만 달라질 수 있다.
-        reordered = self.g["routes"]("worker", self.g["active"](neighbor))
+        reordered = self.g["routes"]("worker", neighbor)
         self.assertNotEqual(reordered, proxy["loaded"])
         caddyfile.write_bytes(reordered)
         self.assertEqual(self.change("redeploy")["history"][0]["status"], "성공")
@@ -1200,20 +1365,20 @@ class GuestDeploy(unittest.TestCase):
 
     def test_guest_redeploy_refuses_to_start_a_proxy_on_occupied_ports(self):
         _, caddyfile, proxy = self.publish_with_proxy()
-        proxy.update(running=False, loaded=None)
+        proxy.update(state=None, loaded=None)
         previous = caddyfile.read_bytes()
         before = self.actions.copy()
         probe = self.g["socket"].socket.return_value.__enter__.return_value
         probe.bind.side_effect = [None, OSError("busy")]
         self.assertEqual(self.change("redeploy")["history"][0]["status"], "실패")
         self.assertEqual(self.actions, before)
-        self.assertFalse(proxy["running"])
+        self.assertIsNone(proxy["state"])
         self.assertEqual(caddyfile.read_bytes(), previous)
 
     def test_guest_redeploy_checks_saved_destination_before_accessing_proxy(self):
         current = dict(spec(), domain="web.example.invalid", port=8778)
         edge = MagicMock()
-        with patch.dict(self.g, edge_running=edge):
+        with patch.dict(self.g, edge_container=edge):
             for damaged in ({"domain": "not a domain"}, {"https": "false"},
                             {"port": 0}, {"port": "8778"}, {"port": 65536}):
                 with self.subTest(damaged=damaged), self.assertRaisesRegex(self.failure, "도메인과 포트"):
@@ -1276,7 +1441,7 @@ class GuestDeploy(unittest.TestCase):
             self.assertEqual(self.change("stop")["runtime"], "stopped")
             self.assertEqual(self.change("start")["runtime"], "running")
         prepare_proxy.assert_not_called()
-        self.assertTrue(proxy["running"])
+        self.assertEqual(proxy["state"], "running")
         self.assertEqual(proxy["loaded"], expected)
         self.assertEqual(caddyfile.read_bytes(), expected)
 
