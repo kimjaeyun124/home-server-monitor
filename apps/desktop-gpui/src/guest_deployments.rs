@@ -913,6 +913,11 @@ impl Dashboard {
             );
         }
         for (index, svc) in results.services {
+            let controls = runtime_tasks::Controls {
+                service: &svc.id,
+                session: session.as_ref(),
+                cx,
+            };
             let id = svc.id.clone();
             let tasks = p.details.as_ref().filter(|d| d.0 == id);
             let target = p.history_target.as_ref() == Some(&id);
@@ -936,8 +941,10 @@ impl Dashboard {
                     .opacity(if target { 0.8 } else { 0.45 })
                     .aria_description("실행 기록 조회가 끝나면 사용할 수 있습니다.")
             } else {
-                action.on_click(
-                    cx.listener(move |this, _, _, cx| this.read_runtime(Some(id.clone()), cx)),
+                p.history.bind(
+                    action.aria_expanded(tasks.is_some()),
+                    &controls,
+                    |this, id, cx| this.read_runtime(Some(id.to_owned()), cx),
                 )
             };
             let summary = col()
@@ -984,7 +991,7 @@ impl Dashboard {
                 service = service.child(history_error(error));
             }
             if let Some((_, tasks)) = tasks {
-                service = service.child(p.history.view(tasks, &p.scroll, cx));
+                service = service.child(p.history.view(tasks, &p.scroll, &controls));
             }
             area = area.child(service);
         }
