@@ -208,9 +208,7 @@ impl Dashboard {
         let p = &self.pve;
         m.pve.active
             && m.pve.client.is_some()
-            && m.pve.updated.is_some()
-            && !m.paused
-            && m.pve.error.is_none()
+            && m.pve.current_inventory(m.paused)
             && self.form.is_none()
             && p.compare.is_none()
             && p.switch.is_none()
@@ -406,9 +404,7 @@ impl Jump {
 
     pub(super) fn available(&self, m: &Monitor) -> bool {
         m.pve.active
-            && m.pve.updated.is_some()
-            && !m.paused
-            && m.pve.error.is_none()
+            && m.pve.current_inventory(m.paused)
             && m.pve
                 .client
                 .as_ref()

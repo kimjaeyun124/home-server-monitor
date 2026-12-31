@@ -43,7 +43,7 @@ impl Check {
     fn view(&self) -> Div {
         let color = match self.status {
             "연결됨" | "조회 완료" => GREEN,
-            "연결 중" | "처리 중" | "측정 중" => CPU,
+            "연결 중" | "처리 중" | "측정 중" | "목록 재조회 중" => CPU,
             "미연결" | "일시 정지" => MUTED,
             _ => ORANGE,
         };

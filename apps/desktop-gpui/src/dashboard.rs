@@ -744,7 +744,7 @@ impl Dashboard {
                 "Proxmox VE",
                 if model.paused {
                     "갱신 일시 정지"
-                } else if model.pve.updated.is_some() && model.pve.error.is_none() {
+                } else if model.pve.current_inventory(model.paused) {
                     "5초마다 실시간 갱신"
                 } else {
                     model.pve.status(false)
@@ -857,7 +857,7 @@ impl Dashboard {
                                     .child(dot(if model.pve.active {
                                         match status {
                                             "연결됨" => GREEN,
-                                            "연결 중" => CPU,
+                                            "연결 중" | "목록 재조회 중" => CPU,
                                             _ => ORANGE,
                                         }
                                     } else if live

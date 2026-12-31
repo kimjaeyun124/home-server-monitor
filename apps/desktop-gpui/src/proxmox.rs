@@ -41,7 +41,7 @@ impl State {
             "일시 정지"
         } else if self.error.is_some() {
             "연결 실패"
-        } else if self.previous_inventory(paused) {
+        } else if self.resuming_inventory(paused) {
             "목록 재조회 중"
         } else if self.updated.is_some() {
             "연결됨"
@@ -60,6 +60,10 @@ impl State {
         self.updated.is_some() && !self.current_inventory(paused)
     }
 
+    pub fn resuming_inventory(&self, paused: bool) -> bool {
+        !paused && self.error.is_none() && self.previous_inventory(paused)
+    }
+
     pub(crate) fn inventory_at(&self) -> Option<Instant> {
         self.inventory_at
     }
@@ -67,17 +71,15 @@ impl State {
     // 이전 목록을 남긴 채 정지·재개·실패한 경우와 첫 조회를 구분한다.
     pub fn inventory_notice(&self, paused: bool) -> Option<(&'static str, String)> {
         self.client.as_ref()?;
+        if self.resuming_inventory(paused) {
+            let stamp = self.updated.as_ref()?;
+            return Some((
+                self.status(paused),
+                format!("마지막 성공 {stamp}  ·  새 목록 확인 중"),
+            ));
+        }
         if !paused && self.error.is_none() {
-            return self
-                .updated
-                .as_ref()
-                .filter(|_| self.inventory_at.is_none())
-                .map(|stamp| {
-                    (
-                        "목록 재조회 중",
-                        format!("{stamp} 기준  ·  새 목록을 확인한 뒤 게스트 작업을 재개합니다."),
-                    )
-                });
+            return None;
         }
         let title = match (paused, self.updated.is_some()) {
             (true, true) => "목록 갱신 일시 정지",

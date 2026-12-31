@@ -64,7 +64,7 @@ impl Recovery {
         {
             self.follow_job = true;
         }
-        if changed || m.paused || m.pve.error.is_some() {
+        if changed || !m.pve.current_inventory(m.paused) {
             self.clear();
         } else if !item.snapshot_allowed() {
             if self.follow_job {
@@ -113,7 +113,7 @@ impl Dashboard {
         let Some(client) = m.pve.client.clone() else {
             return;
         };
-        if self.page != Page::Overview || m.paused || m.pve.error.is_some() {
+        if self.page != Page::Overview || !m.pve.current_inventory(m.paused) {
             return;
         }
         let Some(s) = &mut self.pve.selected else {
@@ -165,7 +165,7 @@ impl Dashboard {
         };
         let r = &mut s.recovery;
         let Some(details) = &r.details else { return };
-        if !r.editing || m.paused || m.pve.error.is_some() || self.page != Page::Overview {
+        if !r.editing || !m.pve.current_inventory(m.paused) || self.page != Page::Overview {
             return;
         }
         self.pve.pending = None;
@@ -197,10 +197,9 @@ impl Dashboard {
             return;
         };
         if self.page != Page::Overview
-            || m.paused
+            || !m.pve.current_inventory(m.paused)
             || m.pve.busy.is_some()
             || m.pve.snapshot_job.is_some()
-            || m.pve.error.is_some()
             || !item.snapshot_allowed()
         {
             return;
@@ -237,7 +236,7 @@ impl Dashboard {
                 })
                 .child(div().ml_auto())
                 .when(
-                    !m.paused && m.pve.error.is_none() && !r.loading && !r.follow_job && !r.editing,
+                    m.pve.current_inventory(m.paused) && !r.loading && !r.follow_job && !r.editing,
                     |v| {
                         v.child(
                             button(

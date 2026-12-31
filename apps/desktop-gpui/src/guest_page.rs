@@ -447,7 +447,7 @@ impl Dashboard {
         let p = &self.pve;
         let input = p.search.read(cx);
         let note = |text: &'static str| label(text, 12., MUTED);
-        if m.paused || m.pve.error.is_some() || m.pve.updated.is_none() {
+        if !m.pve.current_inventory(m.paused) {
             return note("서버 목록을 다시 조회한 뒤 이전·다음 결과로 이동할 수 있습니다.");
         }
         if input.composing() || p.editing_snapshot() || p.pending.is_some() {
@@ -635,9 +635,8 @@ impl Dashboard {
 }
 
 fn guest_ready(m: &Monitor, g: &Guest) -> bool {
-    !m.paused
-        && m.pve.active
-        && m.pve.error.is_none()
+    m.pve.active
+        && m.pve.current_inventory(m.paused)
         && g.status == "running"
         && m.pve
             .items
@@ -779,6 +778,8 @@ impl Dashboard {
                     "게스트가 실행 중일 때 배포 관리, Docker, 터미널과 파일 관리를 사용할 수 있습니다."
                 } else if item.lock.is_some() {
                     "진행 중인 작업이 끝나면 다시 선택하세요."
+                } else if m.pve.resuming_inventory(m.paused) {
+                    "새 목록에서 실행 상태를 확인한 뒤 게스트에 연결할 수 있습니다."
                 } else {
                     "서버 연결과 실시간 갱신을 확인하세요."
                 },
