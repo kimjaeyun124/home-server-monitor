@@ -248,17 +248,26 @@ impl Dashboard {
                                 },
                                 true,
                             )
+                            .role(gpui::Role::Button)
+                            .aria_label(if r.details.is_some() {
+                                "게스트 구성 및 스냅샷 다시 조회"
+                            } else {
+                                "게스트 구성 및 스냅샷 조회"
+                            })
                             .on_click(cx.listener(|this, _, _, cx| this.load_guest_details(cx))),
                         )
                         .when(r.details.is_some(), |v| {
-                            v.child(button("hide-config", "접기", false).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    if let Some(s) = &mut this.pve.selected {
-                                        s.recovery.clear();
-                                    }
-                                    cx.notify();
-                                },
-                            )))
+                            v.child(
+                                button("hide-config", "접기", false)
+                                    .role(gpui::Role::Button)
+                                    .aria_label("게스트 구성 및 스냅샷 접기")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(s) = &mut this.pve.selected {
+                                            s.recovery.clear();
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
                         })
                     },
                 ),

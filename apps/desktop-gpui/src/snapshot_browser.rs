@@ -204,25 +204,33 @@ impl Browser {
             if scope == Scope::Ram && self.scope != scope && !tree.points.iter().any(|p| p.ram) {
                 continue;
             }
-            filters = filters.child(button(id, title, self.scope == scope).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    if let Some(s) = &mut this.pve.selected {
-                        let b = &mut s.recovery.browser;
-                        b.scope = scope;
-                        b.reset_page();
-                        cx.notify();
-                    }
-                },
-            )));
+            let selected = self.scope == scope;
+            let status = if selected { " · 선택됨" } else { "" };
+            filters = filters.child(
+                button(id, title, selected)
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("스냅샷 {title}{status}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(s) = &mut this.pve.selected {
+                            let b = &mut s.recovery.browser;
+                            b.scope = scope;
+                            b.reset_page();
+                            cx.notify();
+                        }
+                    })),
+            );
         }
         let turn = |id, title, index| {
-            button(id, title, false).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(s) = &mut this.pve.selected {
-                    s.recovery.browser.page = index;
-                    s.recovery.browser.expanded = None;
-                    cx.notify();
-                }
-            }))
+            button(id, title, false)
+                .role(gpui::Role::Button)
+                .aria_label(format!("스냅샷 {title} 페이지 · {} / {pages}", index + 1))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(s) = &mut this.pve.selected {
+                        s.recovery.browser.page = index;
+                        s.recovery.browser.expanded = None;
+                        cx.notify();
+                    }
+                }))
         };
         let summary = if invalid {
             String::new()
@@ -248,17 +256,20 @@ impl Browser {
                     .when(
                         self.scope != Scope::All || !query.is_empty() || self.time_open,
                         |v| {
-                            v.child(button("snap-reset", "초기화", false).on_click(cx.listener(
-                                |this, _, w, cx| {
-                                    if let Some(s) = &mut this.pve.selected {
-                                        s.recovery.browser.reset(cx);
-                                        w.focus(
-                                            &s.recovery.browser.search.read(cx).focus.clone(),
-                                            cx,
-                                        );
-                                    }
-                                },
-                            )))
+                            v.child(
+                                button("snap-reset", "초기화", false)
+                                    .role(gpui::Role::Button)
+                                    .aria_label("스냅샷 검색 및 필터 초기화")
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        if let Some(s) = &mut this.pve.selected {
+                                            s.recovery.browser.reset(cx);
+                                            w.focus(
+                                                &s.recovery.browser.search.read(cx).focus.clone(),
+                                                cx,
+                                            );
+                                        }
+                                    })),
+                            )
                         },
                     ),
             )
@@ -297,6 +308,12 @@ impl Browser {
                             },
                             self.time_open,
                         )
+                        .role(gpui::Role::Button)
+                        .aria_label(if self.time_open {
+                            "스냅샷 시각 닫기"
+                        } else {
+                            "스냅샷 시각 찾기"
+                        })
                         .on_click(cx.listener(|this, _, w, cx| {
                             if let Some(s) = &mut this.pve.selected {
                                 s.recovery.browser.toggle_time(w, cx);
@@ -391,15 +408,16 @@ impl Browser {
                     .child(field)
                     .when(!self.at.read(cx).text.is_empty(), |r| {
                         r.child(
-                            button("snap-at-clear", "지우기", false).on_click(cx.listener(
-                                |this, _, w, cx| {
+                            button("snap-at-clear", "지우기", false)
+                                .role(gpui::Role::Button)
+                                .aria_label("스냅샷 검색 시각 지우기")
+                                .on_click(cx.listener(|this, _, w, cx| {
                                     if let Some(s) = &mut this.pve.selected {
                                         let input = &s.recovery.browser.at;
                                         input.update(cx, |f, c| f.set(String::new(), c));
                                         w.focus(&input.read(cx).focus.clone(), cx);
                                     }
-                                },
-                            )),
+                                })),
                         )
                     }),
             );
@@ -469,14 +487,15 @@ impl Browser {
             .child(div().ml_auto());
         if !searching && !self.collapsed.is_empty() {
             bar = bar.child(
-                button("snapshot-expand-all", "모두 펼치기", false).on_click(cx.listener(
-                    |this, _, _, cx| {
+                button("snapshot-expand-all", "모두 펼치기", false)
+                    .role(gpui::Role::Button)
+                    .aria_label("스냅샷 분기 모두 펼치기")
+                    .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(s) = &mut this.pve.selected {
                             s.recovery.browser.first_page();
                             cx.notify();
                         }
-                    },
-                )),
+                    })),
             );
         }
         if current.is_some() && view.current_index.is_none() {
@@ -484,17 +503,20 @@ impl Browser {
         }
         if !searching && let (Some(i), Some(name)) = (view.current_index, current) {
             let name = name.to_owned();
-            bar = bar.child(button("snapshot-reveal", "현재 기준 찾기", false).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    if let Some(s) = &mut this.pve.selected {
-                        let b = &mut s.recovery.browser;
-                        b.collapsed.clear();
-                        b.page = i / PAGE_SIZE;
-                        b.expanded = Some(name.clone());
-                        cx.notify();
-                    }
-                }),
-            ));
+            bar = bar.child(
+                button("snapshot-reveal", "현재 기준 찾기", false)
+                    .role(gpui::Role::Button)
+                    .aria_label("스냅샷 현재 기준 찾기")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(s) = &mut this.pve.selected {
+                            let b = &mut s.recovery.browser;
+                            b.collapsed.clear();
+                            b.page = i / PAGE_SIZE;
+                            b.expanded = Some(name.clone());
+                            cx.notify();
+                        }
+                    })),
+            );
         }
         bar
     }
@@ -556,6 +578,7 @@ impl Browser {
                     .bg(rgb(if folded { BLUE_BG } else { 0xf1f5fa }))
                     .hover(|v| v.bg(rgb(0xdce8ff)))
                     .cursor_pointer()
+                    .role(gpui::Role::Button)
                     .aria_label(format!("{name} 바로 아래 {}개 {action}", branch.children))
                     .child(icon(
                         if folded {
@@ -607,12 +630,26 @@ impl Browser {
     ) -> Stateful<Div> {
         let name = point.name.clone();
         let open = self.expanded.as_ref() == Some(&name);
+        let mut details = format!("스냅샷 {name}");
+        if current {
+            details.push_str(" · 현재 기준");
+        }
+        if point.ram {
+            details.push_str(" · 메모리 포함");
+        }
+        details.push_str(if open {
+            " · 상세 접기"
+        } else {
+            " · 상세 보기"
+        });
         let title = bold(name.clone(), 13.)
             .flex_1()
             .min_w_0()
             .when(!open, |v| v.truncate());
         col()
             .id(SharedString::from(format!("snapshot-{}", point.name)))
+            .role(gpui::Role::Button)
+            .aria_label(details)
             .cursor_pointer()
             .border_t_1()
             .border_color(rgb(LINE))
