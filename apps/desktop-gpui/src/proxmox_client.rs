@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 #[path = "guest_snapshots.rs"]
 pub mod snapshots;
 
+pub(crate) const CONNECTION_ERROR: &str =
+    "Proxmox에 연결할 수 없습니다. 주소, 네트워크와 인증서를 확인하세요.";
+
 #[derive(Deserialize, Clone)]
 pub struct Item {
     #[serde(flatten)]
@@ -138,7 +141,7 @@ impl Client {
                     "토큰이 만료되었거나 올바르지 않습니다. 설정에서 다시 등록하세요."
                 }
                 ureq::Error::StatusCode(403) => "Proxmox 조회 권한을 확인하세요.",
-                _ => "Proxmox에 연결할 수 없습니다. 주소, 네트워크와 인증서를 확인하세요.",
+                _ => CONNECTION_ERROR,
             })?;
         decode(response)
     }

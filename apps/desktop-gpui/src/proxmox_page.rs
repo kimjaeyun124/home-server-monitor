@@ -182,7 +182,11 @@ impl Panel {
         {
             self.pause = None;
         }
-        if self.jump.as_ref().is_some_and(|jump| !jump.available(m)) {
+        if self
+            .jump
+            .as_mut()
+            .is_some_and(|jump| !jump.sync_connection(m))
+        {
             self.jump = None;
         }
         if self
@@ -466,6 +470,21 @@ fn network_caption(order: Order, item: &Item, previous: bool) -> Option<String> 
 }
 
 impl Dashboard {
+    pub(super) fn return_from_guest(&mut self, cx: &mut Context<Self>) {
+        let page = if self.pve.current(self.monitor.read(cx)).is_some() {
+            Page::Overview
+        } else {
+            Page::Hosts
+        };
+        // 끊긴 게스트 화면의 입력란으로 포커스를 돌려보내지 않는다.
+        let mut search = self.pve.jump.take().filter(|j| j.recovering());
+        if let Some(jump) = &mut search {
+            jump.previous = None;
+        }
+        self.navigate(page, cx);
+        self.pve.jump = search;
+    }
+
     pub(super) fn pve_entry(&self, cx: &Context<Self>) -> Div {
         let state = &self.monitor.read(cx).pve;
         if !proxmox_keychain::available() {
