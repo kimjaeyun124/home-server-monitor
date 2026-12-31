@@ -796,6 +796,38 @@ mod tests {
     }
 
     #[test]
+    fn recovered_inventory_waits_for_a_late_node_reply_without_adopting_it() {
+        for paused in [true, false] {
+            for reply in [Ok(sample(Some(81.))), Err("이전 조회 실패")] {
+                let mut p = connected();
+                let pending = p.begin_node().unwrap();
+                if paused {
+                    p.stop_node();
+                } else {
+                    p.accept(Err("목록 조회 실패"));
+                }
+
+                // 새 목록이 SSH보다 먼저 도착해도 중단 전 측정이 끝날 때까지 기다린다.
+                let at = Instant::now();
+                observe(&mut p, at, traffic_item(60, 20));
+                assert!(p.current_inventory(false));
+                assert!(p.begin_node().is_none());
+                assert!(!p.finish_node(&pending, reply));
+                assert_eq!(p.node_status(false), "측정 중");
+                assert!(p.node.metrics().is_none() && p.node.updated.is_none());
+                assert_eq!(p.counts(), (1, 0, 1));
+
+                let rates = observe(&mut p, at + Duration::from_secs(5), traffic_item(65, 70));
+                assert_eq!(rates, (Some(10.), Some(10.)));
+                let current = p.begin_node().unwrap();
+                assert!(p.finish_node(&current, Ok(sample(Some(54.)))));
+                assert_eq!(p.node_status(false), "연결됨");
+                assert_eq!(p.node.metrics(), Some([Some(10.), Some(54.), Some(25.)]));
+            }
+        }
+    }
+
+    #[test]
     fn ssh_failure_keeps_inventory_and_api_failure_invalidates_pending_measurement() {
         let mut p = connected();
         let first = p.begin_node().unwrap();
