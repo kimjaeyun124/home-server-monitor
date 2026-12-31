@@ -349,6 +349,20 @@ def caddy_reload(target):
             "--address", "unix//tmp/hsp-caddy.sock"]
 
 
+def start_proxy(log):
+    volume = "hsp-guest-caddy" if GUEST_HOST else "hsp-caddy"
+    return run(["docker", "run", "--name", ROUTER, "--label", "io.hsp.router=managed-v1",
+                "--network", "host", "--restart", "unless-stopped", "-d",
+                "-v", str(EDGE) + ":/etc/caddy:ro", "-v", volume + "-data:/data",
+                "-v", volume + "-config:/config", "caddy:2-alpine"],
+               "Caddy 프록시 시작", log, 150, sensitive=bool(GUEST_HOST))
+
+
+def caddy_ready(target):
+    return ["docker", "exec", target, "sh", "-c",
+            "for i in 1 2 3 4 5; do test -S /tmp/hsp-caddy.sock && exit 0; sleep 1; done; exit 1"]
+
+
 def apply_routes(data, log):
     state = edge_running()
     if not data:
@@ -357,18 +371,11 @@ def apply_routes(data, log):
         return
     write(EDGE / "Caddyfile", data)
     if not state:
-        volume = "hsp-guest-caddy" if GUEST_HOST else "hsp-caddy"
-        run(["docker", "run", "--name", ROUTER, "--label", "io.hsp.router=managed-v1",
-             "--network", "host", "--restart", "unless-stopped", "-d",
-             "-v", str(EDGE) + ":/etc/caddy:ro", "-v", volume + "-data:/data",
-             "-v", volume + "-config:/config", "caddy:2-alpine"],
-            "Caddy 프록시 시작", log, 150)
+        start_proxy(log)
     elif state != "running":
         run(["docker", "start", ROUTER], "Caddy 시작", log)
     # 새 컨테이너의 관리자 소켓이 만들어질 때까지 짧게 기다린다.
-    run(["docker", "exec", ROUTER, "sh", "-c",
-         "for i in 1 2 3 4 5; do test -S /tmp/hsp-caddy.sock && exit 0; sleep 1; done; exit 1"],
-        "Caddy 기동 확인", timeout=10)
+    run(caddy_ready(ROUTER), "Caddy 기동 확인", timeout=10)
     run(caddy_reload(ROUTER), "도메인 및 인증서 설정 반영", log, sensitive=True)
 
 
@@ -470,9 +477,12 @@ def publish(req, prev, engine):
         previous_status = guest_status(guest_guard(name, owner, versions), prev)
     rule_change = (spec["domain"] or (prev and prev["domain"])) and (
         not prev or any(spec[k] != prev[k] for k in ("domain", "https", "port")))
+    proxy_change = None
     if rule_change:
         new_rules, old_rules = routes(name, spec), routes(name, prev)
-        if new_rules and not edge_running():
+        if GUEST_HOST:
+            proxy_change = {"before": guest_publish_proxy(name, old_rules)}
+        if new_rules and not (proxy_change["before"][1] if GUEST_HOST else edge_running()):
             for port in (80, 443):
                 try:
                     with socket.socket() as probe:
@@ -496,16 +506,23 @@ def publish(req, prev, engine):
             event["version"] = ref["image"] + " · " + next(iter(read(target / "ids.json").values()))[7:19]
         if GUEST_HOST:
             guest_guard(name, owner, versions)
+            if proxy_change:
+                require(guest_proxy_snapshot() == proxy_change["before"], PROXY_CONFLICT)
         swapped = True
         activate(name, target, log)
         if GUEST_HOST:
             require(guest_guard(name, owner, {target.name}), "배포한 컨테이너를 확인할 수 없습니다.")
         if rule_change:
             routed = True
-            apply_routes(new_rules, log)
+            if proxy_change:
+                guest_apply_routes(proxy_change, new_rules, log)
+            else:
+                apply_routes(new_rules, log)
         if action != "tick" and (spec["auto"] or (prev and prev["auto"])):
             scheduled = True
             timer(name, spec["auto"], engine, log)
+        if proxy_change and scheduled:
+            require(guest_proxy_snapshot() == proxy_change.get("after", proxy_change["before"]), PROXY_CONFLICT)
         write(base / "current.json", dict(release=target.name, generation=rev, auto=spec["auto"]))
         event["status"] = "성공"
         log.append("완료 · " + event["version"])
@@ -526,7 +543,10 @@ def publish(req, prev, engine):
                 log.append("컨테이너 복구 실패 · 서버에서 상태를 확인하세요.")
             if routed:
                 try:
-                    apply_routes(old_rules, log)
+                    if proxy_change:
+                        guest_restore_routes(proxy_change, log)
+                    else:
+                        apply_routes(old_rules, log)
                 except Exception:
                     log.append("프록시 복구 실패 · Caddy를 확인하세요.")
             if scheduled:
