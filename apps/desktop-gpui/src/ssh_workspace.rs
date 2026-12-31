@@ -81,6 +81,15 @@ fn keep_log(target: &Target, container: &Container, active: bool) -> bool {
         && matches!(target, Target::Logs(current) if current.running() == container.running())
 }
 
+fn retry_log_target(original: &Container, items: &[Container]) -> Container {
+    // 같은 이름으로 재생성된 컨테이너의 로그로 넘어가지 않도록 전체 ID만 대조한다.
+    items
+        .iter()
+        .find(|item| item.identifier() == original.identifier())
+        .unwrap_or(original)
+        .clone()
+}
+
 struct DockerList {
     search: Entity<Input>,
     filter: log_tree::Filter,
@@ -866,6 +875,29 @@ impl Workspace {
         cx.notify();
     }
 
+    fn retry_log(
+        &mut self,
+        slot: usize,
+        expected: gpui::EntityId,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = &self.logs[slot] else { return };
+        if pane.entity_id() != expected || pane.read(cx).active() {
+            return;
+        }
+        let pane = pane.read(cx);
+        let Target::Logs(original) = &pane.target else {
+            return;
+        };
+        let focused = pane.focus.contains_focused(w, cx);
+        let target = retry_log_target(original, &self.items);
+        self.watch(target, slot, w, cx);
+        if focused && let Some(reopened) = &self.logs[slot] {
+            w.focus(&reopened.read(cx).input_focus(cx), cx);
+        }
+    }
+
     fn no_shell(&self, c: &Container, cx: &Context<Self>) -> bool {
         self.tabs.iter().any(|p| {
             let pane = p.read(cx);
@@ -1268,7 +1300,6 @@ impl Workspace {
             let title = format!("{}  ·  {}", c.name, &c.identifier()[..12]);
             let detail: SharedString = title.clone().into();
             let selected = c.clone();
-            let retry = c.clone();
             let panel = panel
                 .child(
                     row()
@@ -1375,12 +1406,13 @@ impl Workspace {
                             )
                         })
                         .when(!p.read(cx).active(), |r| {
+                            let previous = p.entity_id();
                             r.child(
-                                action(colors, ("logs-retry", slot), "다시", false).on_click(
-                                    cx.listener(move |this, _, w, cx| {
-                                        this.watch(retry.clone(), slot, w, cx)
-                                    }),
-                                ),
+                                action(colors, ("logs-retry", previous), "다시", false)
+                                    .on_mouse_down(gpui::MouseButton::Left, keep_shell_focus)
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.retry_log(slot, previous, w, cx)
+                                    })),
                             )
                         })
                         .when(self.tree.incoming.is_none(), |r| {
@@ -1716,7 +1748,7 @@ impl Render for Workspace {
 mod tests {
     use super::{
         Container, GuestRoute, LogAction, Page, Target, exit_summary, exit_targets,
-        guest_return_page, same_guest_session,
+        guest_return_page, retry_log_target, same_guest_session,
     };
     use crate::ssh::guest::Vm;
     use std::sync::{Arc, Weak};
@@ -1773,6 +1805,40 @@ mod tests {
             .unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn retry_log_uses_the_latest_name_and_follow_mode_for_the_same_id() {
+        let mut stopped = named_container('a');
+        stopped.state = "exited".into();
+        let mut running = named_container('a');
+        running.name = "renamed".into();
+        for (original, latest) in [(&stopped, &running), (&running, &stopped)] {
+            let target = retry_log_target(original, std::slice::from_ref(latest));
+            assert_eq!(target.identifier(), original.identifier());
+            assert_eq!(target.name, latest.name);
+            assert_eq!(target.running(), latest.running());
+        }
+    }
+
+    #[test]
+    fn retry_log_keeps_original_when_missing_or_only_name_and_short_id_match() {
+        let mut original = named_container('a');
+        original.state = "exited".into();
+        let replacement = Container::from_snapshot(
+            &serde_json::from_value(serde_json::json!({
+                "id": format!("{}b", "a".repeat(63)), "name": original.name,
+                "state": "running", "image": "worker:current"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        for items in [&[][..], std::slice::from_ref(&replacement)] {
+            let target = retry_log_target(&original, items);
+            assert_eq!(target.identifier(), original.identifier());
+            assert_eq!(target.name, original.name);
+            assert_eq!(target.state, original.state);
+        }
     }
 
     #[test]
