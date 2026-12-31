@@ -524,6 +524,10 @@ def guest_redeploy_proxy(name, current):
         return parts[:1], sorted(parts[1:-1]), parts[-1:]
 
     conflict = "전용 프록시 설정이 다릅니다. 다른 도메인과 Caddy 설정을 확인하세요."
+    require(isinstance(current["domain"], str) and len(current["domain"]) <= 253
+            and re.fullmatch(DOMAIN, current["domain"]) and type(current["https"]) is bool
+            and type(current["port"]) is int and 1024 <= current["port"] <= 65535,
+            "저장된 도메인과 포트를 확인하세요.")
     path = EDGE / "Caddyfile"
     require(not EDGE.is_symlink() and not path.is_symlink(), conflict)
     wanted = routes(name, current)
@@ -546,7 +550,7 @@ def guest_redeploy_proxy(name, current):
                     probe.bind(("0.0.0.0", port))
             except OSError:
                 raise Failure("서버의 80·443 포트를 사용할 수 없습니다. 기존 프록시를 유지합니다.") from None
-    return (state, previous), wanted
+    return state, previous, wanted
 
 
 def guest_control(name, current, action):
@@ -581,7 +585,7 @@ def guest_control(name, current, action):
             # 컨테이너를 다시 만드는 사이에 프록시가 변경되면 기존 경로를 덮어쓰지 않는다.
             require(guest_redeploy_proxy(name, current) == proxy,
                     "재배포 중 프록시가 변경됐습니다. Caddy 설정을 확인하세요.")
-            _, rules = proxy
+            _, _, rules = proxy
             apply_routes(rules, log)
         event["status"] = "성공"
     except Exception as error:
