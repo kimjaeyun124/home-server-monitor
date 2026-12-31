@@ -630,6 +630,10 @@ impl Workspace {
             // 두 셸을 보던 경우에도 탭은 보존하고 현재 셸 옆에 로그를 표시한다.
             self.split = None;
             self.select(self.active, w, cx);
+            // select가 셸로 옮긴 포커스를 되돌려 첫 ⌘F와 ⌘W가 선택한 로그에 적용되게 한다.
+            if let Some(pane) = &self.logs[slot] {
+                w.focus(&pane.read(cx).input_focus(cx), cx);
+            }
         } else {
             w.focus(&self.focus, cx);
         }
