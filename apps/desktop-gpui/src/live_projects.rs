@@ -336,7 +336,21 @@ fn delete_problem(error: &str) -> &'static str {
         | "배포 이미지 태그가 변경됐습니다. Docker에서 확인하세요." => {
             "배포 전용 태그를 확인하거나 정리하지 못했습니다."
         }
+        "자동 배포 중지" => {
+            "자동 배포 타이머를 중지하지 못했습니다. 게스트에서 타이머 상태를 확인하세요."
+        }
         "자동 배포 설정 정리" => "자동 배포 설정 정리 단계에서 문제가 발생했습니다.",
+        "도메인 프록시 확인"
+        | "전용 프록시 설정이 다릅니다. 다른 도메인과 Caddy 설정을 확인하세요."
+        | "같은 이름의 외부 프록시가 있습니다. 기존 프록시를 유지합니다." => {
+            "전용 프록시를 확인하지 못했습니다. Caddy 설정과 다른 사이트를 확인하세요."
+        }
+        "전용 프록시 종료" => {
+            "전용 프록시 삭제 결과를 확인하지 못했습니다. 실행 상태를 확인하세요."
+        }
+        "도메인 및 인증서 설정 반영" | "전용 프록시 설정 복원" => {
+            "프록시 설정 반영 또는 복원에 실패했습니다. 다른 사이트의 연결도 확인하세요."
+        }
         "데이터 볼륨 목록 확인"
         | "데이터 볼륨 소유 확인"
         | "데이터 볼륨 사용 확인"
@@ -1338,7 +1352,15 @@ impl Dashboard {
                     .when_some(project.and_then(|p| p.runtime), |v, state| v.child(runtime_badge(state)))
                     .child(bold("실행 중인 서비스가 있으면 중지합니다. 삭제한 프로젝트는 복구할 수 없습니다.", 14.).text_color(rgb(0xb22e36)))
                     .child(label("서비스 컨테이너, 전용 네트워크와 앱 전용 버전 태그를 삭제합니다.", 13., INK))
-                    .child(label("프로젝트 설정, 환경 변수, 이력과 로그를 영구 삭제합니다. 앱이 만든 프록시 경로가 있으면 함께 삭제합니다.", 13., INK))
+                    .child(label("프로젝트 설정, 환경 변수, 이력과 로그를 영구 삭제합니다.", 13., INK))
+                    .when_some(project.and_then(|p| p.config.as_ref()).filter(|s| !s.domain.is_empty()), |v, spec| {
+                        let domain = spec.domain.clone();
+                        v.child(col().gap(px(4.))
+                            .child(bold(format!("프로젝트 도메인  ·  {domain}"), 13.)
+                                .min_w_0().truncate().id("delete-project-domain")
+                                .tooltip(move |_, cx| cx.new(|_| console::ToolLabel(domain.clone().into())).into()))
+                            .child(label("게스트의 경로를 해제합니다. Cloudflare DNS와 터널은 유지됩니다.", 12., MUTED)))
+                    })
                     .when(retry, |v| {
                         v.child(label(
                             "이전 시도에서 일부 자원이 삭제됐을 수 있습니다. ‘보존’은 남은 볼륨과 이미지 태그에만 적용됩니다. 이미 삭제된 자원은 복원되지 않습니다.",
@@ -1719,6 +1741,15 @@ mod tests {
     #[test]
     fn only_recognized_delete_steps_are_carried_into_the_project_detail() {
         for (reason, stage) in [
+            ("자동 배포 중지 시간 초과", "자동 배포 타이머"),
+            ("도메인 프록시 확인 실패", "전용 프록시"),
+            ("전용 프록시 종료 시간 초과", "프록시 삭제 결과"),
+            ("전용 프록시 설정 복원 실패", "다른 사이트"),
+            ("도메인 및 인증서 설정 반영 실패", "다른 사이트"),
+            (
+                "전용 프록시 설정이 다릅니다. 다른 도메인과 Caddy 설정을 확인하세요.",
+                "다른 사이트",
+            ),
             ("프로젝트 데이터 볼륨 삭제 시간 초과", "데이터 볼륨"),
             ("배포 전용 태그 재확인 실패", "배포 전용 태그"),
             ("로컬 원본 이미지 삭제 실패", "원본 이미지 태그"),

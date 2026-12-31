@@ -228,6 +228,15 @@ impl ResourceNames {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyImpact {
+    Remove,
+    Detach,
+    Reapply,
+    Absent,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeletePreview {
@@ -237,6 +246,7 @@ pub struct DeletePreview {
     pub containers: usize,
     pub networks: usize,
     pub tags: usize,
+    pub proxy: Option<ProxyImpact>,
     // null은 조회할 수 없는 옵션이다. 해당 자원이 0개라는 의미로 표시하지 않는다.
     pub volumes: Option<ResourceNames>,
     pub images: Option<ResourceNames>,

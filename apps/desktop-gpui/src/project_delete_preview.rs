@@ -1,7 +1,7 @@
 //! 삭제 확인 화면에서만 조회한 자원을 보여 준다. 실제 삭제 요청에는 조회 결과를 넣지 않는다.
 use super::*;
 use crate::dashboard::console::ToolLabel;
-use crate::deploy_client::{DeletePreview, ResourceNames};
+use crate::deploy_client::{DeletePreview, ProxyImpact, ResourceNames};
 
 const PER_PAGE: usize = 12;
 
@@ -266,6 +266,36 @@ fn candidates(
     list
 }
 
+fn proxy_summary(impact: ProxyImpact) -> Div {
+    let (title, detail, color) = match impact {
+        ProxyImpact::Remove => (
+            "전용 프록시 삭제",
+            "마지막 사이트입니다. 프로젝트와 함께 Caddy 컨테이너도 삭제합니다.",
+            ORANGE,
+        ),
+        ProxyImpact::Detach => (
+            "공유 프록시 유지",
+            "이 프로젝트의 경로만 제거하고 다른 사이트의 설정은 유지합니다.",
+            INK,
+        ),
+        ProxyImpact::Reapply => (
+            "공유 프록시 다시 적용",
+            "이미 이 경로가 빠져 있습니다. 남은 사이트 설정을 다시 적용합니다.",
+            INK,
+        ),
+        ProxyImpact::Absent => (
+            "전용 프록시 없음",
+            "정리할 Caddy 컨테이너가 없습니다. 새로 시작하지 않습니다.",
+            MUTED,
+        ),
+    };
+    row()
+        .flex_wrap()
+        .gap(px(8.))
+        .child(bold(title, 13.).text_color(rgb(color)))
+        .child(label(detail, 12., MUTED))
+}
+
 fn summary(view: &Inventory, cx: &Context<Dashboard>) -> Div {
     let preview = &view.preview;
     col()
@@ -275,6 +305,7 @@ fn summary(view: &Inventory, cx: &Context<Dashboard>) -> Div {
                     preview.containers, preview.networks, preview.tags),
             13., INK,
         ))
+        .when_some(preview.proxy, |v, impact| v.child(proxy_summary(impact)))
         .when(view.searchable(), |v| v.child(row().flex_wrap().gap(px(8.))
             .child(div().flex_1().min_w(px(175.)).child(view.search.clone()))
             .child(label("이름 찾기는 삭제 범위를 바꾸지 않습니다.", 12., MUTED))))
@@ -410,7 +441,7 @@ impl Dashboard {
             }
             Inspection::Ready(view) => box_view.child(summary(view, cx)),
             Inspection::NotRequested => box_view.child(label(
-                "서비스를 중지하지 않고 전용 볼륨과 원본 이미지 후보를 확인할 수 있습니다.",
+                "서비스를 중지하지 않고 프록시 영향과 전용 볼륨, 원본 이미지 후보를 확인할 수 있습니다.",
                 12.,
                 MUTED,
             )),
@@ -533,6 +564,7 @@ mod tests {
             containers: 1,
             networks: 0,
             tags: 0,
+            proxy: None,
             volumes: None,
             images: Some(ResourceNames {
                 total: 0,
@@ -573,6 +605,7 @@ mod tests {
             containers: 0,
             networks: 0,
             tags: 0,
+            proxy: None,
             volumes: None,
             images: Some(ResourceNames {
                 total: 4096,
@@ -595,6 +628,7 @@ mod tests {
             containers: 0,
             networks: 0,
             tags: 0,
+            proxy: None,
             volumes: Some(ResourceNames {
                 total: 25,
                 names: (0..25).map(|i| format!("hsp-web_{i:02}")).collect(),

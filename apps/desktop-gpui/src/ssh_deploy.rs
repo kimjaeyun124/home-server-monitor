@@ -364,6 +364,24 @@ print(r'{}')
         }});
         let preview = run(reply.clone()).unwrap().delete_preview.unwrap();
         assert!(preview.volumes.is_none());
+        assert!(preview.proxy.is_none());
+        use crate::deploy_client::ProxyImpact;
+        for (wire, impact) in [
+            ("remove", ProxyImpact::Remove),
+            ("detach", ProxyImpact::Detach),
+            ("reapply", ProxyImpact::Reapply),
+            ("absent", ProxyImpact::Absent),
+        ] {
+            let mut with_proxy = reply.clone();
+            with_proxy["delete_preview"]["proxy"] = wire.into();
+            assert_eq!(
+                run(with_proxy).unwrap().delete_preview.unwrap().proxy,
+                Some(impact)
+            );
+        }
+        let mut unknown = reply.clone();
+        unknown["delete_preview"]["proxy"] = "unrecognized".into();
+        assert_eq!(run(unknown).err(), Some(INVALID));
         assert_eq!(
             preview.images.unwrap().names,
             ["registry.example:5050/app:rc"]

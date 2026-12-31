@@ -654,6 +654,41 @@ class GuestDeploy(unittest.TestCase):
         self.assertEqual(self.actions, [])
         self.assertEqual(files(), before)
 
+    def test_guest_delete_preview_reveals_only_proxy_effect_and_never_writes(self):
+        project, caddyfile, proxy = self.publish_with_proxy()
+        self.configure_delete_resources()
+        req = dict(op="deletepreview", name="web", generation=self.current()["generation"],
+                   last_event=project["history"][0]["id"])
+        proxy["calls"].clear()
+
+        def check(effect):
+            before = caddyfile.read_bytes()
+            with patch.dict(self.g, write=MagicMock(side_effect=AssertionError("preview wrote a file"))):
+                preview = self.call(req)["delete_preview"]
+            self.assertEqual(preview["proxy"], effect)
+            for secret in (proxy["id"], "example.invalid", "Caddyfile", "127.0.0.1"):
+                self.assertNotIn(secret, json.dumps(preview))
+            self.assertEqual(caddyfile.read_bytes(), before)
+            self.assertEqual(proxy["calls"], [])
+            self.assertEqual(self.destructive_docker_calls(), [])
+
+        check("remove")
+        proxy["state"] = None
+        check("absent")
+        self.add_proxy_site("worker", 8779)
+        proxy["state"] = "running"
+        caddyfile.write_bytes(self.g["routes"]("web", self.current()))
+        check("detach")
+        caddyfile.write_bytes(self.g["routes"]("web", None))
+        check("reapply")
+        manual = caddyfile.read_bytes().replace(b":8779", b":8780")
+        caddyfile.write_bytes(manual)
+        with self.assertRaisesRegex(self.failure, self.g["PROXY_CONFLICT"]):
+            self.call(req)
+        self.assertEqual(caddyfile.read_bytes(), manual)
+        self.assertEqual(proxy["calls"], [])
+        self.assertEqual(self.destructive_docker_calls(), [])
+
     def test_guest_delete_preview_without_release_or_lock_reports_empty_resources(self):
         self.fail_up = True
         req = self.publish_for_preview()
