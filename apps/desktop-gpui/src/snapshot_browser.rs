@@ -275,9 +275,12 @@ impl Browser {
                                     && let Some(s) = &mut this.pve.selected
                                 {
                                     let search = &s.recovery.browser.search;
-                                    if !search.read(cx).composing()
-                                        && !search.read(cx).text.is_empty()
-                                    {
+                                    // 검색어를 지운 같은 키 입력이 상위 생성 양식까지 닫지 않게 한다.
+                                    if e.is_held || search.read(cx).composing() {
+                                        cx.stop_propagation();
+                                        return;
+                                    }
+                                    if !search.read(cx).text.is_empty() {
                                         search.update(cx, |i, c| i.set(String::new(), c));
                                         cx.stop_propagation();
                                     }
