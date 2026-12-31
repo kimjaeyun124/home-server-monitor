@@ -90,6 +90,18 @@ fn retry_log_target(original: &Container, items: &[Container]) -> Container {
         .clone()
 }
 
+fn current_log_container<'a>(
+    original: &Container,
+    items: &'a [Container],
+) -> Option<&'a Container> {
+    // 셸을 열 때는 이전 로그의 상태를 신뢰할 수 없다. 현재 목록의 한 항목만 허용한다.
+    let mut matches = items
+        .iter()
+        .filter(|c| c.identifier() == original.identifier());
+    let current = matches.next()?;
+    matches.next().is_none().then_some(current)
+}
+
 struct DockerList {
     search: Entity<Input>,
     filter: log_tree::Filter,
@@ -917,6 +929,23 @@ impl Workspace {
         })
     }
 
+    fn log_shell_target(
+        &self,
+        slot: usize,
+        expected: gpui::EntityId,
+        cx: &Context<Self>,
+    ) -> Option<&Container> {
+        let pane = self.logs[slot].as_ref()?;
+        if pane.entity_id() != expected || self.busy {
+            return None;
+        }
+        let Target::Logs(original) = &pane.read(cx).target else {
+            return None;
+        };
+        current_log_container(original, &self.items)
+            .filter(|c| c.running() && !self.no_shell(c, cx))
+    }
+
     fn log_action(&self) -> LogAction {
         LogAction::for_state(
             self.tree.picking.is_some(),
@@ -1307,10 +1336,10 @@ impl Workspace {
             let Target::Logs(c) = target else {
                 unreachable!()
             };
-            let c = c.clone();
+            let c = current_log_container(c, &self.items).unwrap_or(c);
             let title = format!("{}  ·  {}", c.name, &c.identifier()[..12]);
             let detail: SharedString = title.clone().into();
-            let selected = c.clone();
+            let expected = p.entity_id();
             let panel = panel
                 .child(
                     row()
@@ -1400,18 +1429,22 @@ impl Workspace {
                                 )),
                             )
                         })
-                        .when(c.running() && !self.no_shell(&c, cx), |r| {
+                        .when(self.log_shell_target(slot, expected, cx).is_some(), |r| {
                             r.child(
                                 action(
                                     colors,
-                                    ("shell-from-log", slot),
+                                    ("shell-from-log", expected),
                                     if self.tree.open { "셸 열기" } else { "셸" },
                                     true,
                                 )
                                 .on_mouse_down(gpui::MouseButton::Left, keep_shell_focus)
                                 .on_click(cx.listener(
                                     move |this, _, w, cx| {
-                                        this.shell(Target::Shell(selected.clone()), w, cx)
+                                        if let Some(current) =
+                                            this.log_shell_target(slot, expected, cx)
+                                        {
+                                            this.shell(Target::Shell(current.clone()), w, cx);
+                                        }
                                     },
                                 )),
                             )
@@ -1758,8 +1791,8 @@ impl Render for Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        Container, GuestRoute, LogAction, Page, Target, adjacent_shell_tab, exit_summary,
-        exit_targets, guest_return_page, retry_log_target, same_guest_session,
+        Container, GuestRoute, LogAction, Page, Target, adjacent_shell_tab, current_log_container,
+        exit_summary, exit_targets, guest_return_page, retry_log_target, same_guest_session,
     };
     use crate::ssh::guest::Vm;
     use std::sync::{Arc, Weak};
@@ -1837,6 +1870,21 @@ mod tests {
     }
 
     #[test]
+    fn log_shell_requires_one_exact_container_even_after_a_rename() {
+        let original = named_container('a');
+        let mut renamed = original.clone();
+        renamed.name = "worker-v2".into();
+        let mut stopped = original.clone();
+        stopped.state = "exited".into();
+        let list = [named_container('b'), renamed.clone()];
+        let current = current_log_container(&original, &list).unwrap();
+        assert_eq!(current.name, renamed.name);
+        assert!(current_log_container(&original, &list[..1]).is_none());
+        assert!(current_log_container(&original, &[]).is_none());
+        assert!(current_log_container(&original, &[renamed, stopped]).is_none());
+    }
+
+    #[test]
     fn retry_log_uses_the_latest_name_and_follow_mode_for_the_same_id() {
         let mut stopped = named_container('a');
         stopped.state = "exited".into();
@@ -1863,6 +1911,7 @@ mod tests {
         )
         .unwrap();
         for items in [&[][..], std::slice::from_ref(&replacement)] {
+            assert!(current_log_container(&original, items).is_none());
             let target = retry_log_target(&original, items);
             assert_eq!(target.identifier(), original.identifier());
             assert_eq!(target.name, original.name);
