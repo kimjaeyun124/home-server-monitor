@@ -9,6 +9,11 @@ use std::{cell::Cell, collections::VecDeque, rc::Rc};
 mod node_intervals;
 use node_intervals::{Analysis, Bands};
 
+// macOS 일반 버튼에는 선택 여부가 별도로 전달되지 않는다.
+fn selection_suffix(selected: bool) -> &'static str {
+    if selected { " · 선택됨" } else { "" }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Signal {
     Cpu,
@@ -519,34 +524,38 @@ impl Trend {
             .child(div().ml_auto())
             .when(chart != Chart::Traffic, |row| {
                 row.child(
-                    button("node-shared-trends", "함께 보기", self.together).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    button("node-shared-trends", "함께 보기", self.together)
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("함께 보기{}", selection_suffix(self.together)))
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.node_trend.together = !this.node_trend.together;
                             this.node_trend.hover = None;
                             cx.notify();
-                        },
-                    )),
+                        })),
                 )
             })
             .children([(12, "12회"), (30, "30회"), (60, "60회")].into_iter().map(
                 |(limit, title)| {
-                    button(title, title, self.limit == limit).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    let selected = self.limit == limit;
+                    button(title, title, selected)
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("최근 {title}{}", selection_suffix(selected)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.node_trend.limit = limit;
                             this.node_trend.hover = None;
                             cx.notify();
-                        },
-                    ))
+                        }))
                 },
             ))
             .child(
-                button("close-node-trend", "접기", false).on_click(cx.listener(
-                    |this, _, _, cx| {
+                button("close-node-trend", "접기", false)
+                    .role(gpui::Role::Button)
+                    .aria_label("본체 추이 접기")
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.node_trend.chart = None;
                         this.node_trend.hover = None;
                         cx.notify();
-                    },
-                )),
+                    })),
             );
         let panel = card().p(px(16.)).gap(px(12.)).child(bar);
         let Chart::Metric(signal) = chart else {
