@@ -768,8 +768,9 @@ fn node_resources(m: &Monitor, disks: &[Space], colors: Palette) -> Div {
     let root = root_disk(disks);
     let percent = root.map(|s| (s.used as f64 * 100. / s.total as f64) as f32);
     let high = percent.is_some_and(|p| p >= m.disk_alert as f32);
-    let receive = crate::tray::transfer(m.pve.node.traffic.map(|r| r[0]), "↓ ");
-    let transmit = crate::tray::transfer(m.pve.node.traffic.map(|r| r[1]), "↑ ");
+    let traffic = m.pve.node.traffic();
+    let receive = crate::tray::transfer(traffic.map(|r| r[0]), "↓ ");
+    let transmit = crate::tray::transfer(traffic.map(|r| r[1]), "↑ ");
     div()
         .flex()
         .flex_col()

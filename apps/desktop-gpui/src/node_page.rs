@@ -14,8 +14,8 @@ mod node_allocation;
 mod node_capacity;
 #[path = "node_trend.rs"]
 mod node_trend;
-use node_trend::Signal;
 pub(super) use node_trend::Trend;
+use node_trend::{Chart, Signal};
 
 fn speed(n: f64) -> String {
     if n >= 1_000_000. {
@@ -84,44 +84,50 @@ fn metrics(s: &Snapshot, summary: &Overview, trend: &Trend, cx: &Context<Dashboa
         ),
     ];
     let [rx, tx] = summary
-        .traffic
-        .map(|pair| pair.map(speed))
+        .traffic()
+        .map(|pair| pair.map(guest_speed))
         .unwrap_or_else(|| ["—".into(), "—".into()]);
+    let control = |chart: Chart, path: &str| {
+        let active = trend.chart == Some(chart);
+        let (id, name) = match chart {
+            Chart::Metric(signal) => (signal as usize, signal.name()),
+            Chart::Traffic => (summary.series.len(), "네트워크"),
+        };
+        card()
+            .id(("node-trend", id))
+            .role(gpui::Role::Button)
+            .aria_label(format!(
+                "{name} 추이 {}",
+                if active { "접기" } else { "보기" }
+            ))
+            .cursor_pointer()
+            .hover(|v| v.bg(rgb(0xf5f8ff)))
+            .when(active, |v| v.border_color(rgb(CPU)).bg(rgb(0xf5f8ff)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.node_trend.choose(chart);
+                cx.notify();
+            }))
+            .p(px(14.))
+            .gap(px(6.))
+            .flex_1()
+            .min_w_0()
+            .child(title(path, name).child(div().ml_auto().child(icon(
+                if active {
+                    "M6 15l6-6 6 6"
+                } else {
+                    "M6 9l6 6 6-6"
+                },
+                MUTED,
+                14.,
+            ))))
+    };
     row()
         .items_stretch()
         .gap(px(10.))
         .flex_shrink_0()
         .children(specs.into_iter().zip(&summary.series).map(
             |((path, signal, detail, span), samples)| {
-                let active = trend.signal == Some(signal);
-                card()
-                    .id(("node-trend", signal as usize))
-                    .role(gpui::Role::Button)
-                    .aria_label(format!(
-                        "{} 추이 {}",
-                        signal.name(),
-                        if active { "접기" } else { "보기" }
-                    ))
-                    .cursor_pointer()
-                    .hover(|v| v.bg(rgb(0xf5f8ff)))
-                    .when(active, |v| v.border_color(rgb(CPU)).bg(rgb(0xf5f8ff)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.node_trend.choose(signal);
-                        cx.notify();
-                    }))
-                    .p(px(14.))
-                    .gap(px(6.))
-                    .flex_1()
-                    .min_w_0()
-                    .child(title(path, signal.name()).child(div().ml_auto().child(icon(
-                        if active {
-                            "M6 15l6-6 6 6"
-                        } else {
-                            "M6 9l6 6 6-6"
-                        },
-                        MUTED,
-                        14.,
-                    ))))
+                control(Chart::Metric(signal), path)
                     .child(bold(value(samples.back().copied(), signal.unit()), 22.))
                     .child(label(detail, 12., MUTED).truncate())
                     .child(crate::tray_panel::sparkline(
@@ -132,12 +138,8 @@ fn metrics(s: &Snapshot, summary: &Overview, trend: &Trend, cx: &Context<Dashboa
             },
         ))
         .child(
-            card()
-                .p(px(14.))
-                .flex_1()
-                .min_w_0()
+            control(Chart::Traffic, TRAFFIC)
                 .justify_between()
-                .child(title(TRAFFIC, "네트워크"))
                 .child(bold(format!("↓  {rx}"), 17.))
                 .child(bold(format!("↑  {tx}"), 17.)),
         )
@@ -371,8 +373,8 @@ impl Dashboard {
             return body.child(card().p(px(16.)).child(label(message, 13., MUTED)));
         };
         body.child(metrics(s, summary, &self.node_trend, cx))
-            .when_some(self.node_trend.signal, |body, signal| {
-                body.child(self.node_trend.view(signal, summary, cx))
+            .when_some(self.node_trend.chart, |body, chart| {
+                body.child(self.node_trend.view(chart, summary, cx))
             })
             .child(system(s))
             .child(self.node_guest_card(&m.pve.items, m.pve.updated.as_deref(), s, cx))

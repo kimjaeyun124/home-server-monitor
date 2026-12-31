@@ -57,7 +57,7 @@ pub(crate) fn node_title(m: &Monitor) -> String {
         p.name(),
         p.node_status(m.paused),
         readings,
-        p.node.traffic,
+        p.node.traffic(),
         (running, total),
     )
 }
