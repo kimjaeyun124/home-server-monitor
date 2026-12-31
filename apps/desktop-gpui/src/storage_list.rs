@@ -346,6 +346,13 @@ impl Dashboard {
                 if field.is_some_and(|i| i.read(cx).composing()) {
                     return;
                 }
+                if field.is_some()
+                    && e.keystroke.modifiers != Default::default()
+                    && matches!(e.keystroke.key.as_str(), "enter" | "escape")
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 match e.keystroke.key.as_str() {
                     "enter" if field.is_some_and(|i| i.read(cx).focus.is_focused(w)) => {
                         this.submit_files(w, cx);
