@@ -1748,7 +1748,7 @@ impl Render for Workspace {
 mod tests {
     use super::{
         Container, GuestRoute, LogAction, Page, Target, exit_summary, exit_targets,
-        guest_return_page, same_guest_session,
+        guest_return_page, retry_log_target, same_guest_session,
     };
     use crate::ssh::guest::Vm;
     use std::sync::{Arc, Weak};
@@ -1805,6 +1805,40 @@ mod tests {
             .unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn retry_log_uses_the_latest_name_and_follow_mode_for_the_same_id() {
+        let mut stopped = named_container('a');
+        stopped.state = "exited".into();
+        let mut running = named_container('a');
+        running.name = "renamed".into();
+        for (original, latest) in [(&stopped, &running), (&running, &stopped)] {
+            let target = retry_log_target(original, std::slice::from_ref(latest));
+            assert_eq!(target.identifier(), original.identifier());
+            assert_eq!(target.name, latest.name);
+            assert_eq!(target.running(), latest.running());
+        }
+    }
+
+    #[test]
+    fn retry_log_keeps_original_when_missing_or_only_name_and_short_id_match() {
+        let mut original = named_container('a');
+        original.state = "exited".into();
+        let replacement = Container::from_snapshot(
+            &serde_json::from_value(serde_json::json!({
+                "id": format!("{}b", "a".repeat(63)), "name": original.name,
+                "state": "running", "image": "worker:current"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        for items in [&[][..], std::slice::from_ref(&replacement)] {
+            let target = retry_log_target(&original, items);
+            assert_eq!(target.identifier(), original.identifier());
+            assert_eq!(target.name, original.name);
+            assert_eq!(target.state, original.state);
+        }
     }
 
     #[test]
