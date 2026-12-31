@@ -626,9 +626,12 @@ impl Dashboard {
                     .child(self.guest_neighbors(m, g, narrow, cx)),
             )
             .child(resource_cards(item, narrow, previous, host_available(m, g)))
-            .when(!previous && inside_allowed(m, g), |c| {
-                c.child(self.guest_memory_card(m, narrow, cx))
-            })
+            .when(
+                !previous
+                    && inside_allowed(m, g)
+                    && GuestRoute::vm_name_conflict(g, &m.pve.items).is_none(),
+                |c| c.child(self.guest_memory_card(m, narrow, cx)),
+            )
             .child(self.pve_detail(m, item, cx))
             .child(self.recovery_card(m, item, cx))
     }
@@ -717,6 +720,12 @@ impl Panel {
             session: Arc::downgrade(&selected.session),
         })
     }
+
+    // 이미 연 셸과 전송 결과의 귀속은 유지하고 새 연결만 보류한다.
+    pub(in crate::dashboard) fn new_ssh_route(&self, m: &Monitor) -> Option<GuestRoute> {
+        self.route(m)
+            .filter(|route| GuestRoute::vm_name_conflict(&route.guest, &m.pve.items).is_none())
+    }
 }
 
 impl Dashboard {
@@ -750,13 +759,13 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) {
         if page == Page::Terminal
-            && let Some(route) = self.pve.route(self.monitor.read(cx))
+            && let Some(route) = self.pve.new_ssh_route(self.monitor.read(cx))
         {
             self.start_workspace(Destination::Guest(route), None, w, cx);
             return;
         }
         self.navigate(page, cx);
-        if page == Page::Deployments {
+        if page == Page::Deployments && self.pve.new_ssh_route(self.monitor.read(cx)).is_some() {
             self.open_guest_deployments(cx);
         }
         self.refresh_guest_tools(true, cx);
@@ -796,6 +805,22 @@ impl Dashboard {
                 13.,
                 MUTED,
             ));
+        }
+        if let Some(other) = GuestRoute::vm_name_conflict(g, &m.pve.items) {
+            let title = "SSH 대상 확인 필요";
+            let detail = format!(
+                "{}에서도 같은 짧은 호스트 이름을 사용합니다. 이름을 구분할 수 있을 때까지 새 SSH 연결을 보류합니다.",
+                guest_badge(other)
+            );
+            return card.child(
+                col()
+                    .gap(px(6.))
+                    .id("vm-name-conflict")
+                    .role(gpui::Role::Status)
+                    .aria_label(format!("{title} · {detail}"))
+                    .child(bold(title, 14.).text_color(rgb(ORANGE)))
+                    .child(label(detail, 13., MUTED)),
+            );
         }
         if g.kind == "qemu" {
             if self.page == Page::Deployments {
@@ -957,6 +982,7 @@ impl Dashboard {
                     if e.click_count() != 1
                         || input.composing()
                         || !inside_allowed(monitor, &target)
+                        || GuestRoute::vm_name_conflict(&target, &monitor.pve.items).is_some()
                         || !this.pve.recalled_vm_current(monitor)
                     {
                         return;
