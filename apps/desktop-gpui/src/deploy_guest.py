@@ -66,7 +66,8 @@ def guest_docker_command(args, model, cleanup=None):
     if cleanup and cleanup[0] == "proxy":
         target = cleanup[1]
         require(re.fullmatch("[0-9a-f]{64}", target)
-                and args in (["docker", "rm", "-f", target], caddy_reload(target), caddy_ready(target)),
+                and args in (["docker", "rm", "-f", target], ["docker", "start", target],
+                             caddy_reload(target), caddy_ready(target)),
                 PROXY_CONFLICT)
         return SUDO_DOCKER + args[1:], None
     # 추가 삭제는 서버에서 다시 확인한 이름 하나만 허용한다. 강제 삭제나 일괄 정리는 하지 않는다.
@@ -74,7 +75,7 @@ def guest_docker_command(args, model, cleanup=None):
         require(len(args) == 4 and cleanup == ("volume", args[3])
                 and re.fullmatch(f"hsp-{NAME}_[a-zA-Z0-9._-]+", args[3]), CONFLICT)
         return SUDO_DOCKER + args[1:], None
-    if (args[1] in ("stop", "rm") and args[2:] != ["-f", ROUTER]) or args[1:3] == ["network", "rm"]:
+    if args[1] in ("stop", "rm") or args[1:3] == ["network", "rm"]:
         ids = args[3:] if args[1] == "network" else args[2:]
         require(ids and all(re.fullmatch("[0-9a-f]{64}", item) for item in ids), CONFLICT)
         return SUDO_DOCKER + args[1:], None
@@ -86,9 +87,7 @@ def guest_docker_command(args, model, cleanup=None):
             or args[1:4] == ["image", "ls", "--no-trunc"]
             or args[1:3] in (["image", "inspect"], ["compose", "version"], ["compose", "ls"])
             or (args[1] in ("network", "volume") and args[2] in ("ls", "inspect"))
-            or (args[1] == "run" and args[2:4] == ["--name", ROUTER])
-            or (args[1] == "rm" and args[2:] == ["-f", ROUTER])
-            or (args[1] in ("start", "exec") and args[2] == ROUTER),
+            or (args[1] == "run" and args[2:4] == ["--name", ROUTER]),
             "지원하지 않는 Docker 배포 작업입니다.")
     return SUDO_DOCKER + args[1:], None
 
@@ -581,11 +580,15 @@ def guest_apply_routes(change, data, log):
         os.link(path, backup, follow_symlinks=False)
         log.append("미사용 프록시 설정 보관 · " + backup.name)
         require(guest_proxy_snapshot() == change["before"], PROXY_CONFLICT)
-    write(path, data)
+    if data != previous:
+        write(path, data)
     change["after"] = (target, state, data)
-    if not target:
-        target = start_proxy(log)
-        require(re.fullmatch("[0-9a-f]{64}", target), PROXY_CONFLICT)
+    if state != "running":
+        if target:
+            run(["docker", "start", target], "Caddy 시작", log, cleanup=("proxy", target))
+        else:
+            target = start_proxy(log)
+            require(re.fullmatch("[0-9a-f]{64}", target), PROXY_CONFLICT)
         change["after"] = (target, "running", data)
         run(caddy_ready(target), "Caddy 기동 확인", timeout=10, cleanup=("proxy", target))
     require(guest_proxy_snapshot() == change["after"], PROXY_CONFLICT)
@@ -675,7 +678,10 @@ def guest_detach_proxy(name, current, plan, log):
 
 
 def guest_redeploy_proxy(name, current):
-    (_, state), previous, wanted, others = guest_proxy_config(name, current)
+    (target, state), previous, wanted, others = guest_proxy_config(name, current)
+    if target is not None:
+        require(re.fullmatch("[0-9a-f]{64}", target)
+                and state in ("running", "exited", "created"), PROXY_CONFLICT)
     if state != "running":
         # 다른 프로젝트가 정지시킨 프록시까지 함께 시작하지 않는다.
         require(not others, PROXY_CONFLICT)
@@ -685,7 +691,7 @@ def guest_redeploy_proxy(name, current):
                     probe.bind(("0.0.0.0", port))
             except OSError:
                 raise Failure("서버의 80·443 포트를 사용할 수 없습니다. 기존 프록시를 유지합니다.") from None
-    return state, previous, wanted
+    return (target, state, previous), wanted
 
 
 def guest_control(name, current, action):
@@ -705,6 +711,7 @@ def guest_control(name, current, action):
                  action=CONTROLS[action], status="진행 중", version=release)
     log = [event["time"] + "  " + name + "  " + event["action"]]
     write(base / rev / "event.json", event)
+    restore = None
     try:
         # 일부만 처리된 경우에도 같은 확인이 다시 사용되지 않도록 실행 전에 세대를 변경한다.
         write(base / "current.json", dict(release=release, generation=rev, auto=current["auto"]))
@@ -720,12 +727,21 @@ def guest_control(name, current, action):
             # 컨테이너를 다시 만드는 사이에 프록시가 변경되면 기존 경로를 덮어쓰지 않는다.
             require(guest_redeploy_proxy(name, current) == proxy,
                     "재배포 중 프록시가 변경됐습니다. Caddy 설정을 확인하세요.")
-            _, _, rules = proxy
-            apply_routes(rules, log)
+            before, rules = proxy
+            change = {"before": before}
+            # 새 프록시 또는 실제로 바꾼 공유 경로만 복구한다. 기존 정지 프록시는 삭제하지 않는다.
+            if not before[0] or (before[1] == "running" and rules != before[2]):
+                restore = change
+            guest_apply_routes(change, rules, log)
         event["status"] = "성공"
     except Exception as error:
         event["status"] = "실패"
         log.append(str(error) if isinstance(error, Failure) else "서버 실행 환경을 확인하세요.")
+        if restore:
+            try:
+                guest_restore_routes(restore, log)
+            except Exception:
+                log.append("프록시 복구 실패 · Caddy를 확인하세요.")
     finally:
         write(base / rev / "log.json", redact(log, current["env"].values()))
         write(base / rev / "event.json", event)
