@@ -154,7 +154,7 @@ impl Comparison {
                 .child(
                     button("compare-close", "비교 종료", true).on_click(cx.listener(
                         |this, _, w, cx| {
-                            this.pve.compare = None;
+                            this.finish_comparison(cx);
                             this.pve.list_scroll.set_offset(Default::default());
                             w.focus(&this.focus, cx);
                             cx.notify();
@@ -519,6 +519,25 @@ impl Metric {
 }
 
 impl Dashboard {
+    fn finish_comparison(&mut self, cx: &Context<Self>) {
+        let Some(comparison) = self.pve.compare.take() else {
+            return;
+        };
+        let m = self.monitor.read(cx);
+        let search = self.pve.search.read(cx);
+        // 종료 시점에만 강조를 복원한다. 조회 복구로 새로 등장한 대상을 선택하지 않는다.
+        self.pve.list.cursor = None;
+        if comparison.same_server(m)
+            && m.pve.current_inventory(m.paused)
+            && !search.composing()
+            && !search.text.trim().is_empty()
+            && let [only] = self.pve.list.select(&m.pve.items, &search.text).as_slice()
+        {
+            self.pve.list.page = 0;
+            self.pve.list.cursor = Some(only.guest.clone());
+        }
+    }
+
     pub(super) fn compare_button(&self, picking: bool, cx: &Context<Self>) -> Stateful<Div> {
         button(
             "compare-mode",
@@ -531,7 +550,7 @@ impl Dashboard {
         )
         .on_click(cx.listener(move |this, _, w, cx| {
             if picking {
-                this.pve.compare = None;
+                this.finish_comparison(cx);
             } else if let Some(client) = &this.monitor.read(cx).pve.client {
                 this.pve.compare = Some(Comparison {
                     client: Arc::downgrade(client),
@@ -564,7 +583,7 @@ impl Dashboard {
         {
             c.viewing = false;
         } else {
-            self.pve.compare = None;
+            self.finish_comparison(cx);
         }
         self.pve.list_scroll.set_offset(Default::default());
         w.focus(&self.focus, cx);
