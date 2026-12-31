@@ -1,6 +1,10 @@
 //! Swarm이 보낸 실행 순서와 현재 복제본 현황을 구분한다.
 use super::*;
-use std::{cell::Cell, collections::BTreeMap};
+use std::{
+    cell::Cell,
+    collections::BTreeMap,
+    sync::{Arc, Weak},
+};
 
 const ROWS: usize = 5;
 
@@ -136,10 +140,75 @@ pub(super) struct History {
     page: usize,
     expanded: Option<usize>,
     reveal: Cell<bool>,
+    // 같은 서비스·같은 쪽을 다시 열어도 앞서 만든 접근성 버튼은 사용하지 않는다.
+    controls: Arc<()>,
+}
+
+pub(super) struct Controls<'a, 'app> {
+    pub service: &'a str,
+    pub session: Option<&'a Weak<()>>,
+    pub cx: &'a Context<'app, Dashboard>,
+}
+
+fn filter_name(title: impl AsRef<str>, selected: bool, enabled: bool) -> String {
+    let selection = if selected { " · 선택됨" } else { "" };
+    let disabled = if enabled { "" } else { " · 사용 불가" };
+    format!("실행 기록 {}{selection}{disabled}", title.as_ref())
 }
 
 impl History {
+    pub(super) fn bind(
+        &self,
+        button: Stateful<Div>,
+        controls: &Controls,
+        action: impl Fn(&mut Dashboard, &str, &mut Context<Dashboard>) + 'static,
+    ) -> Stateful<Div> {
+        let Some(session) = controls.session.cloned() else {
+            return button.cursor_default();
+        };
+        let service = controls.service.to_owned();
+        let revision = Arc::downgrade(&self.controls);
+        let activate = std::rc::Rc::new(controls.cx.listener(move |this, _: &(), _, cx| {
+            let panel = &this.delivery;
+            if this.page != Page::Deployments
+                || this.dashboard_covered()
+                || !panel.runtime()
+                || panel.busy
+                || revision.upgrade().is_none()
+                || !this
+                    .pve
+                    .route(this.monitor.read(cx))
+                    .is_some_and(|r| session.ptr_eq(&r.session))
+            {
+                return;
+            }
+            let Some(catalog) = &panel.catalog else {
+                return;
+            };
+            let input = panel.search.read(cx);
+            if input.composing()
+                || !panel
+                    .filter
+                    .select(catalog, &input.text)
+                    .services
+                    .iter()
+                    .any(|(_, s)| s.id == service)
+            {
+                return;
+            }
+            action(this, &service, cx);
+            cx.notify();
+        }));
+        let press = activate.clone();
+        button
+            .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+                press(&(), w, cx)
+            })
+            .on_click(move |_, w, cx| activate(&(), w, cx))
+    }
+
     fn select(&mut self, kind: Kind, page: usize) {
+        self.controls = Arc::default();
         self.kind = kind;
         self.page = page;
         self.expanded = None;
@@ -201,12 +270,13 @@ impl History {
             Some(i) => (first + i + 1).min(indices.len() - 1),
         };
         self.page = next / ROWS;
+        self.controls = Arc::default();
         self.expanded = Some(indices[next]);
         self.reveal.set(true);
         true
     }
 
-    fn nodes(&self, tasks: &[Task], cx: &Context<Dashboard>) -> Div {
+    fn nodes(&self, tasks: &[Task], controls: &Controls) -> Div {
         let nodes = node_counts(tasks);
         let multiple = nodes.len() > 1;
         let mut choices = row().flex_wrap().gap(px(5.));
@@ -226,14 +296,19 @@ impl History {
                     .rounded(px(7.))
                     .when(selected, |r| r.bg(rgb(BLUE_BG)))
                     .when(multiple, |r| {
-                        r.role(gpui::Role::Button)
-                            .aria_label(format!("{title} {total}, {failed}"))
+                        let choice = r
+                            .role(gpui::Role::Button)
+                            .aria_label(filter_name(
+                                format!("노드 {title} {total}, {failed}"),
+                                selected,
+                                true,
+                            ))
+                            .aria_selected(selected)
                             .cursor_pointer()
-                            .hover(|r| r.bg(rgb(0xe2ebff)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.delivery.history.select_node(Some(key.clone()));
-                                cx.notify();
-                            }))
+                            .hover(|r| r.bg(rgb(0xe2ebff)));
+                        self.bind(choice, controls, move |this, _, _| {
+                            this.delivery.history.select_node(Some(key.clone()));
+                        })
                     })
                     .child(
                         label(title.clone(), 12., if selected { CPU } else { INK })
@@ -255,14 +330,19 @@ impl History {
             .items_start()
             .gap(px(5.))
             .when(multiple, |r| {
-                r.child(
-                    button("swarm-all-nodes", "전체 노드", self.node.is_none())
-                        .flex_shrink_0()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.delivery.history.select_node(None);
-                            cx.notify();
-                        })),
-                )
+                let all = self.node.is_none();
+                let reset = button("swarm-all-nodes", "전체 노드", all)
+                    .role(gpui::Role::Button)
+                    .aria_selected(all)
+                    .aria_label(filter_name(
+                        format!("전체 노드 {}건", tasks.len()),
+                        all,
+                        true,
+                    ))
+                    .flex_shrink_0();
+                r.child(self.bind(reset, controls, |this, _, _| {
+                    this.delivery.history.select_node(None)
+                }))
             })
             .child(
                 div()
@@ -275,7 +355,7 @@ impl History {
             )
     }
 
-    fn filters(&self, tasks: &[Task], cx: &Context<Dashboard>) -> Div {
+    fn filters(&self, tasks: &[Task], controls: &Controls) -> Div {
         let mut bar = row().gap(px(5.)).flex_wrap();
         for (kind, title) in [
             (Kind::All, "전체"),
@@ -286,8 +366,16 @@ impl History {
             (Kind::Other, "기타·미확인"),
         ] {
             let count = self.matching(tasks, kind).count();
+            let selected = self.kind == kind;
             bar = bar.child(
-                button(("swarm-state", kind as usize), title, self.kind == kind)
+                button(("swarm-state", kind as usize), title, selected)
+                    .role(gpui::Role::Button)
+                    .aria_selected(selected)
+                    .aria_label(filter_name(
+                        format!("상태 {title} {count}건"),
+                        selected,
+                        count > 0,
+                    ))
                     .flex_shrink_0()
                     .px(px(8.))
                     .child(label(
@@ -297,10 +385,9 @@ impl History {
                     ))
                     .when(count == 0, |b| b.opacity(0.55).cursor_default())
                     .when(count > 0, |b| {
-                        b.on_click(cx.listener(move |this, _, _, cx| {
-                            this.delivery.history.select(kind, 0);
-                            cx.notify();
-                        }))
+                        self.bind(b, controls, move |this, _, _| {
+                            this.delivery.history.select(kind, 0)
+                        })
                     }),
             );
         }
@@ -308,15 +395,20 @@ impl History {
         if pages > 1 {
             let page = self.page;
             let turn = |id, title, target: Option<usize>| {
+                let name = target.map_or_else(
+                    || format!("실행 기록 {title} · 사용 불가"),
+                    |n| format!("실행 기록 {title} {} / {pages}쪽", n + 1),
+                );
                 button(id, title, false)
+                    .role(gpui::Role::Button)
+                    .aria_label(name)
                     .px(px(7.))
                     .when(target.is_none(), |b| b.opacity(0.4).cursor_default())
                     .when_some(target, |b, n| {
-                        b.on_click(cx.listener(move |this, _, _, cx| {
+                        self.bind(b, controls, move |this, _, _| {
                             let history = &mut this.delivery.history;
                             history.select(history.kind, n);
-                            cx.notify();
-                        }))
+                        })
                     })
             };
             bar = bar.child(
@@ -336,7 +428,7 @@ impl History {
         bar
     }
 
-    fn task(&self, index: usize, item: &Task, cx: &Context<Dashboard>) -> Stateful<Div> {
+    fn task(&self, index: usize, item: &Task, controls: &Controls) -> Stateful<Div> {
         let expanded = self.expanded == Some(index);
         let color = Kind::of(item).color();
         let (name, hash) = image_parts(&item.image);
@@ -346,10 +438,11 @@ impl History {
             node,
             aria,
         } = task_labels(index, item, expanded);
-        col()
+        let entry = col()
             .id(("swarm-task", index))
             .role(gpui::Role::Button)
             .aria_label(aria)
+            .aria_expanded(expanded)
             .gap(px(5.))
             .px(px(9.))
             .py(px(8.))
@@ -432,19 +525,20 @@ impl History {
                             }),
                         ),
                 )
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.delivery.history.expanded = (!expanded).then_some(index);
-                this.delivery.history.reveal.set(false);
-                cx.notify();
-            }))
+            });
+        self.bind(entry, controls, move |this, _, _| {
+            let history = &mut this.delivery.history;
+            history.controls = Arc::default();
+            history.expanded = (!expanded).then_some(index);
+            history.reveal.set(false);
+        })
     }
 
     pub(super) fn view(
         &self,
         tasks: &[Task],
         scroll: &gpui::ScrollHandle,
-        cx: &Context<Dashboard>,
+        controls: &Controls,
     ) -> Div {
         if tasks.is_empty() {
             return label("저장된 실행 기록이 없습니다.", 12., MUTED);
@@ -462,7 +556,7 @@ impl History {
                 12.,
                 MUTED,
             ))
-            .child(self.nodes(tasks, cx))
+            .child(self.nodes(tasks, controls))
             .when_some(self.digest.as_ref(), |body, digest| {
                 let full = format!("sha256:{digest}");
                 body.child(
@@ -470,20 +564,17 @@ impl History {
                         .gap(px(8.))
                         .flex_wrap()
                         .child(
-                            button("swarm-all-images", "이미지 조건 해제", true)
+                            self.bind(button("swarm-all-images", "이미지 조건 해제", true)
                                 .role(gpui::Role::Button)
-                                .aria_label(format!("이미지 조건 해제  {full}"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.delivery.history.select_image(None);
-                                    cx.notify();
-                                })),
+                                .aria_label(format!("이미지 조건 해제  {full}")),
+                                controls, |this, _, _| this.delivery.history.select_image(None)),
                         )
                         .child(label(format!("sha256  {}", &digest[..12]), 12., CPU)
                             .id("swarm-image-digest")
                             .tooltip(move |_, cx| cx.new(|_| console::ToolLabel(full.clone().into())).into())),
                 )
             })
-            .child(self.filters(tasks, cx));
+            .child(self.filters(tasks, controls));
         let mut rows = self.rows(tasks).peekable();
         if rows.peek().is_none() {
             return body.child(label(
@@ -498,7 +589,7 @@ impl History {
         }
         for (i, item) in rows {
             body = body.child(
-                self.task(i, item, cx)
+                self.task(i, item, controls)
                     .when(self.expanded == Some(i) && self.reveal.take(), |r| {
                         r.relative().child(proxmox_page::reveal_row(scroll.clone()))
                     }),
@@ -510,13 +601,15 @@ impl History {
                 let digest = digest.to_owned();
                 body = body.child(
                     row().justify_end().child(
-                        button("swarm-only-image", "이 이미지 버전만", true)
-                            .role(gpui::Role::Button)
-                            .aria_label(format!("이 이미지 버전만 보기  sha256:{digest}"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.delivery.history.select_image(Some(digest.clone()));
-                                cx.notify();
-                            })),
+                        self.bind(
+                            button("swarm-only-image", "이 이미지 버전만", true)
+                                .role(gpui::Role::Button)
+                                .aria_label(format!("이 이미지 버전만 보기  sha256:{digest}")),
+                            controls,
+                            move |this, _, _| {
+                                this.delivery.history.select_image(Some(digest.clone()))
+                            },
+                        ),
                     ),
                 );
             }
@@ -536,6 +629,49 @@ mod tests {
             image: "test".into(),
             status: status.into(),
         }
+    }
+
+    #[test]
+    fn names_distinguish_selected_filters_with_no_matching_rows() {
+        assert_eq!(
+            filter_name("상태 전체 7건", true, true),
+            "실행 기록 상태 전체 7건 · 선택됨"
+        );
+        assert_eq!(
+            filter_name("상태 준비 중 0건", false, false),
+            "실행 기록 상태 준비 중 0건 · 사용 불가"
+        );
+        // 노드를 바꾸면서 적용한 상태 조건이 0건이 되어도 현재 선택 자체는 유지된다.
+        assert_eq!(
+            filter_name("상태 준비 중 0건", true, false),
+            "실행 기록 상태 준비 중 0건 · 선택됨 · 사용 불가"
+        );
+        assert_eq!(
+            filter_name("전체 노드 7건", false, true),
+            "실행 기록 전체 노드 7건"
+        );
+    }
+
+    #[test]
+    fn previous_buttons_expire_even_after_returning_to_the_same_filter() {
+        let mut history = History::default();
+        let initial = Arc::downgrade(&history.controls);
+        history.select_node(Some("worker".into()));
+        history.select_node(None);
+        assert!(initial.upgrade().is_none());
+        let all = Arc::downgrade(&history.controls);
+        history.select_image(Some("0".repeat(64)));
+        assert!(all.upgrade().is_none());
+        history.select_image(None);
+        let page = Arc::downgrade(&history.controls);
+        history.select(Kind::Running, 0);
+        assert!(page.upgrade().is_none());
+        let row = Arc::downgrade(&history.controls);
+        assert!(history.step(&[task("Running 2 minutes ago")], false));
+        assert!(row.upgrade().is_none());
+        let reopened = Arc::downgrade(&history.controls);
+        drop(history);
+        assert!(reopened.upgrade().is_none());
     }
 
     #[test]
