@@ -66,7 +66,8 @@ def guest_docker_command(args, model, cleanup=None):
     if cleanup and cleanup[0] == "proxy":
         target = cleanup[1]
         require(re.fullmatch("[0-9a-f]{64}", target)
-                and args in (["docker", "rm", "-f", target], caddy_reload(target)), PROXY_CONFLICT)
+                and args in (["docker", "rm", "-f", target], caddy_reload(target), caddy_ready(target)),
+                PROXY_CONFLICT)
         return SUDO_DOCKER + args[1:], None
     # 추가 삭제는 서버에서 다시 확인한 이름 하나만 허용한다. 강제 삭제나 일괄 정리는 하지 않는다.
     if args[1:3] == ["volume", "rm"]:
@@ -532,13 +533,89 @@ def guest_delete(req, base):
     return dict(message=" · ".join(result), projects=projects())
 
 
-def guest_proxy_config(name, current):
+def guest_proxy_blocks(data):
     # 마지막으로 수정한 프로젝트의 블록이 맨 앞에 온다. 순서만 무시하고
     # 사이트·포트의 짝과 전역 설정, 중복 및 추가 지시문은 그대로 비교한다.
-    def blocks(data):
-        parts = data.split(b"\n}\n")
-        return parts[:1], sorted(parts[1:-1]), parts[-1:]
+    parts = data.split(b"\n}\n")
+    return parts[:1], sorted(parts[1:-1]), parts[-1:]
 
+
+def guest_proxy_snapshot():
+    path = EDGE / "Caddyfile"
+    require(not EDGE.is_symlink() and not path.is_symlink(), PROXY_CONFLICT)
+    target, state = edge_container()
+    require(target is None or (state and re.fullmatch("[0-9a-f]{64}", target)), PROXY_CONFLICT)
+    data = None
+    if path.exists():
+        require(path.is_file() and path.stat().st_size <= 4194304, PROXY_CONFLICT)
+        data = path.read_bytes()
+    return target, state, data
+
+
+def guest_publish_proxy(name, old_rules):
+    before = guest_proxy_snapshot()
+    target, state, data = before
+    if old_rules:
+        require(data and len(data) == len(old_rules)
+                and guest_proxy_blocks(data) == guest_proxy_blocks(old_rules), PROXY_CONFLICT)
+        # 다른 사이트까지 같이 시작하거나 중단할 수 있는 상태는 자동으로 복구하지 않는다.
+        require(state == "running" or (not target and not routes(name, None)), PROXY_CONFLICT)
+    else:
+        require(not target, PROXY_CONFLICT)
+    return before
+
+
+def guest_apply_routes(change, data, log):
+    target, state, previous = change["before"]
+    require(guest_proxy_snapshot() == change["before"], PROXY_CONFLICT)
+    if not data:
+        if target:
+            run(["docker", "rm", "-f", target], "전용 프록시 종료", log, cleanup=("proxy", target))
+            change["after"] = (None, False, previous)
+            require(guest_proxy_snapshot() == change["after"], PROXY_CONFLICT)
+        return
+    path = EDGE / "Caddyfile"
+    if not target and previous is not None and data != previous:
+        # 마지막 사이트를 제거하면 파일만 남는다. 소유자를 확인할 수 없는 원본은 따로 보존한다.
+        backup = ROOT / ("Caddyfile.previous-" + secrets.token_hex(8))
+        os.link(path, backup, follow_symlinks=False)
+        log.append("미사용 프록시 설정 보관 · " + backup.name)
+        require(guest_proxy_snapshot() == change["before"], PROXY_CONFLICT)
+    write(path, data)
+    change["after"] = (target, state, data)
+    if not target:
+        target = start_proxy(log)
+        require(re.fullmatch("[0-9a-f]{64}", target), PROXY_CONFLICT)
+        change["after"] = (target, "running", data)
+        run(caddy_ready(target), "Caddy 기동 확인", timeout=10, cleanup=("proxy", target))
+    require(guest_proxy_snapshot() == change["after"], PROXY_CONFLICT)
+    run(caddy_reload(target), "도메인 및 인증서 설정 반영", log, sensitive=True, cleanup=("proxy", target))
+    require(guest_proxy_snapshot() == change["after"], PROXY_CONFLICT)
+
+
+def guest_restore_routes(change, log):
+    if "after" not in change:
+        return
+    target, _, previous = change["before"]
+    applied = change["after"]
+    actual = guest_proxy_snapshot()
+    if target:
+        require(actual == applied, PROXY_CONFLICT)
+        guest_apply_routes({"before": applied}, previous, log)
+        return
+    # 방금 만든 컨테이너는 기동에 실패했을 수 있다. 최초 ID와 파일이 그대로인 경우에만 정리한다.
+    if applied[0]:
+        require(actual[0] == applied[0] and actual[2] == applied[2]
+                and actual[1] in ("created", "running", "exited", "restarting", "dead"), PROXY_CONFLICT)
+        guest_apply_routes({"before": actual}, b"", log)
+    require(guest_proxy_snapshot() == (None, False, applied[2]), PROXY_CONFLICT)
+    if previous is None:
+        (EDGE / "Caddyfile").unlink()
+    else:
+        write(EDGE / "Caddyfile", previous)
+
+
+def guest_proxy_config(name, current):
     require(isinstance(current["domain"], str) and len(current["domain"]) <= 253
             and re.fullmatch(DOMAIN, current["domain"]) and type(current["https"]) is bool
             and type(current["port"]) is int and 1024 <= current["port"] <= 65535,
@@ -552,14 +629,14 @@ def guest_proxy_config(name, current):
     if path.exists():
         require(path.is_file() and path.stat().st_size in (len(wanted), len(others)), PROXY_CONFLICT)
         previous = path.read_bytes()
-        if blocks(previous) == blocks(wanted):
+        if guest_proxy_blocks(previous) == guest_proxy_blocks(wanted):
             # 대상 블록만 제외해 나머지 사이트의 순서와 원본 바이트를 보존한다.
             if others:
                 site = wanted.split(b"\n}\n", 2)[1] + b"\n}\n"
                 others = previous.replace(site, b"", 1)
             wanted = previous
         else:
-            require(others and blocks(previous) == blocks(others), PROXY_CONFLICT)
+            require(others and guest_proxy_blocks(previous) == guest_proxy_blocks(others), PROXY_CONFLICT)
             others = previous
     return proxy, previous, wanted, others
 
