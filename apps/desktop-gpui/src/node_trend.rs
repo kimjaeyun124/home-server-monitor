@@ -700,6 +700,44 @@ mod tests {
     }
 
     #[test]
+    fn traffic_shares_scale_and_only_compares_the_visible_pairs() {
+        let pairs = VecDeque::from([[10_000., 70.], [0.5, 30.], [4., 0.]]);
+        let [rx, tx] = Data::traffic(&pairs, 2).unwrap();
+        assert_eq!((rx.floor, tx.floor), (0., 0.));
+        assert_eq!((rx.ceiling, tx.ceiling), (30., 30.));
+        assert_eq!((rx.mean, tx.mean), (2.25, 15.));
+        assert_eq!((rx.peak, tx.peak), (1, 0));
+        assert_eq!(Data::shared_cursor(None, 2, None), 1);
+        assert_eq!(Data::shared_cursor(None, 2, Some(0.)), 0);
+    }
+
+    #[test]
+    fn zero_traffic_has_a_visible_scale_and_missing_traffic_has_no_chart() {
+        assert!(Data::traffic(&VecDeque::new(), 12).is_none());
+        let idle = VecDeque::from([[0., 0.]; 2]);
+        for data in Data::traffic(&idle, 12).unwrap() {
+            assert_eq!((data.floor, data.ceiling, data.mean), (0., 1., 0.));
+        }
+    }
+
+    #[test]
+    fn selecting_traffic_changes_the_active_panel_but_keeps_metric_preferences() {
+        let mut trend = Trend {
+            together: true,
+            limit: 12,
+            ..Default::default()
+        };
+        trend.choose(Chart::Metric(Signal::Cpu));
+        trend.hover = Some(0.5);
+        trend.choose(Chart::Traffic);
+        assert!(trend.chart == Some(Chart::Traffic) && trend.hover.is_none());
+        trend.choose(Chart::Traffic);
+        assert!(trend.chart.is_none());
+        trend.choose(Chart::Metric(Signal::Cpu));
+        assert!(trend.together && trend.limit == 12);
+    }
+
+    #[test]
     fn top_cards_address_the_matching_series_and_clear_old_hover() {
         let mut trend = Trend::default();
         for (index, signal) in [Signal::Cpu, Signal::Temperature, Signal::Memory]

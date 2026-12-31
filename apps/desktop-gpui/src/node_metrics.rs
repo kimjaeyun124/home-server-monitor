@@ -237,6 +237,71 @@ mod tests {
         }
     }
 
+    fn network_sample(at: u64, bytes: [u64; 2]) -> Snapshot {
+        serde_json::from_value(json!({
+            "node":"pve", "uptime": at, "cores": 2, "load":[0,0,0],
+            "ram":1024, "available":512, "swap":0, "swap_free":0,
+            "disks":[], "filesystems":[], "stores":[],
+            "counters":{"at":at, "ticks":at*10, "idle":at, "network":{"eth0":bytes}}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn overview_keeps_whole_rate_pairs_and_discards_the_oldest_only() {
+        let mut overview = Overview::default();
+        for t in 0..=62 {
+            let bytes = t * (t + 1) / 2;
+            overview.accept(network_sample(t, [bytes, bytes * 2]));
+        }
+        assert_eq!(overview.traffic_history.len(), 60);
+        assert_eq!(overview.traffic_history.front(), Some(&[3., 6.]));
+        assert_eq!(overview.traffic(), Some([62., 124.]));
+        overview.accept(network_sample(63, [1953, 3906]));
+        assert_eq!(overview.traffic(), Some([0., 0.]));
+    }
+
+    #[test]
+    fn a_network_counter_gap_resets_both_lines_without_erasing_memory_readings() {
+        let mut overview = Overview::default();
+        overview.accept(network_sample(1, [12, 0]));
+        overview.accept(network_sample(2, [15, 3]));
+        overview.accept(network_sample(3, [1, 8]));
+        assert_eq!(overview.traffic(), None);
+        assert_eq!(overview.series[2].len(), 3);
+        overview.accept(network_sample(5, [2, 12]));
+        assert_eq!(overview.traffic_history, [[0.5, 2.]]);
+        let mut replaced = network_sample(6, [3, 13]);
+        replaced.counters.network = BTreeMap::from([("eth1".into(), [10, 22])]);
+        overview.accept(replaced);
+        assert!(overview.traffic_history.is_empty());
+    }
+
+    #[test]
+    fn gaps_never_reuse_previous_bytes_but_fresh_paired_counters_can_restart() {
+        for cause in ["error", "expired", "reboot", "node"] {
+            let mut overview = Overview::default();
+            overview.accept(network_sample(1, [20, 10]));
+            overview.accept(network_sample(2, [25, 20]));
+            let mut next = network_sample(3, [30, 30]);
+            match cause {
+                "error" => overview.error = Some("측정 실패"),
+                "expired" => {
+                    overview.last = Some(Instant::now() - std::time::Duration::from_secs(16))
+                }
+                "reboot" => next.uptime = 1,
+                "node" => next.node = "other".into(),
+                _ => unreachable!(),
+            }
+            overview.accept(next);
+            assert!(overview.traffic_history.is_empty(), "{cause}");
+            let mut fresh = network_sample(5, [102, 105]);
+            fresh.initial = Some(counters(4., 40, 4, [100, 100]));
+            overview.accept(fresh);
+            assert_eq!(overview.traffic_history, [[2., 5.]]);
+        }
+    }
+
     #[test]
     fn cpu_and_network_use_actual_elapsed_time_across_devices() {
         let mut a = counters(10., 500, 100, [500, 400]);
