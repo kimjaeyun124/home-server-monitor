@@ -45,7 +45,19 @@ pub struct Snapshot {
 #[derive(Default)]
 pub struct Rates {
     pub cpu: Option<f32>,
-    pub traffic: Option<[f64; 2]>,
+    pub traffic: Option<Transfer>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Transfer {
+    pub elapsed: f64,
+    pub bytes: [u64; 2],
+}
+
+impl Transfer {
+    pub fn speed(&self) -> [f64; 2] {
+        self.bytes.map(|bytes| bytes as f64 / self.elapsed)
+    }
 }
 
 // 메뉴 막대와 전체 개요가 동일한 시점과 카운터 차이를 사용한다.
@@ -55,7 +67,7 @@ pub struct Overview {
     last: Option<Instant>,
     pub updated: Option<String>,
     pub error: Option<&'static str>,
-    pub traffic_history: VecDeque<[f64; 2]>,
+    pub traffic_history: VecDeque<Transfer>,
     pub series: [VecDeque<f32>; 3],
 }
 
@@ -70,7 +82,20 @@ impl Overview {
     }
 
     pub fn traffic(&self) -> Option<[f64; 2]> {
-        self.traffic_history.back().copied()
+        self.traffic_history.back().map(Transfer::speed)
+    }
+
+    pub fn traffic_total(&self, limit: usize) -> Option<Transfer> {
+        // 최초 SSH 표본은 구간이 짧다. 속도를 반올림하거나 고정 주기를 곱하지 않는다.
+        let mut recent = self.traffic_history.iter().rev().take(limit);
+        let mut total = *recent.next()?;
+        for sample in recent {
+            total.elapsed += sample.elapsed;
+            for (bytes, delta) in total.bytes.iter_mut().zip(sample.bytes) {
+                *bytes = bytes.checked_add(delta)?;
+            }
+        }
+        Some(total)
     }
 
     pub fn accept(&mut self, sample: Snapshot) {
@@ -142,13 +167,14 @@ impl Counters {
         } else {
             self.network
                 .iter()
-                .try_fold([0.; 2], |mut total, (name, pair)| {
+                .try_fold([0_u64; 2], |mut total, (name, pair)| {
                     let prev = old.network.get(name)?;
                     for i in 0..2 {
-                        total[i] += pair[i].checked_sub(prev[i])? as f64 / elapsed;
+                        total[i] = total[i].checked_add(pair[i].checked_sub(prev[i])?)?;
                     }
                     Some(total)
                 })
+                .map(|bytes| Transfer { elapsed, bytes })
         };
         Rates { cpu, traffic }
     }
@@ -255,7 +281,10 @@ mod tests {
             overview.accept(network_sample(t, [bytes, bytes * 2]));
         }
         assert_eq!(overview.traffic_history.len(), 60);
-        assert_eq!(overview.traffic_history.front(), Some(&[3., 6.]));
+        assert_eq!(
+            overview.traffic_history.front().map(Transfer::speed),
+            Some([3., 6.])
+        );
         assert_eq!(overview.traffic(), Some([62., 124.]));
         overview.accept(network_sample(63, [1953, 3906]));
         assert_eq!(overview.traffic(), Some([0., 0.]));
@@ -270,7 +299,8 @@ mod tests {
         assert_eq!(overview.traffic(), None);
         assert_eq!(overview.series[2].len(), 3);
         overview.accept(network_sample(5, [2, 12]));
-        assert_eq!(overview.traffic_history, [[0.5, 2.]]);
+        assert_eq!(overview.traffic_history.len(), 1);
+        assert_eq!(overview.traffic(), Some([0.5, 2.]));
         let mut replaced = network_sample(6, [3, 13]);
         replaced.counters.network = BTreeMap::from([("eth1".into(), [10, 22])]);
         overview.accept(replaced);
@@ -298,7 +328,8 @@ mod tests {
             let mut fresh = network_sample(5, [102, 105]);
             fresh.initial = Some(counters(4., 40, 4, [100, 100]));
             overview.accept(fresh);
-            assert_eq!(overview.traffic_history, [[2., 5.]]);
+            assert_eq!(overview.traffic_history.len(), 1);
+            assert_eq!(overview.traffic(), Some([2., 5.]));
         }
     }
 
@@ -310,7 +341,7 @@ mod tests {
         b.network.insert("eth1".into(), [100, 300]);
         let r = b.since(&a);
         assert_eq!(r.cpu, Some(25.));
-        assert_eq!(r.traffic, Some([125., 350.]));
+        assert_eq!(r.traffic.unwrap().speed(), [125., 350.]);
     }
 
     #[test]
