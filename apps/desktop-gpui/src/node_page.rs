@@ -772,6 +772,37 @@ mod tests {
     }
 
     #[test]
+    fn guest_ram_keeps_partial_values_without_inventing_a_ratio() {
+        let mut item = fixtures().remove(0);
+        let gib = 1_u64 << 30;
+        for (used, limit, caption, percent) in [
+            (None, Some(gib), "할당 1 GiB", None),
+            (None, Some(0), "측정값 없음", None),
+            (Some(0), Some(gib), "0 MiB / 1 GiB", Some("0.0%")),
+            (Some(1), Some(gib), "<1 MiB / 1 GiB", Some("<0.1%")),
+            (Some(1), None, "<1 MiB 사용", None),
+            (Some(gib), Some(0), "1 GiB 사용", None),
+            (
+                Some(gib + 1),
+                Some(gib),
+                "1 GiB · <1 MiB 초과",
+                Some("100.0%"),
+            ),
+        ] {
+            item.mem = used;
+            item.maxmem = limit;
+            assert_eq!(ram_caption(&item), caption);
+            assert_eq!(
+                Metric::Ratio
+                    .read(&item)
+                    .map(guest_usage_percent)
+                    .as_deref(),
+                percent
+            );
+        }
+    }
+
+    #[test]
     fn traffic_ranks_local_running_guests_by_direction_before_rounding() {
         let mut items = fixtures();
         let mut ranking = Ranking {
