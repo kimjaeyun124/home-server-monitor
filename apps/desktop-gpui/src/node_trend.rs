@@ -748,6 +748,43 @@ mod tests {
     }
 
     #[test]
+    fn traffic_means_use_elapsed_seconds_and_exclude_older_samples() {
+        let mut summary = Overview::default();
+        summary.traffic_history.extend([
+            Transfer {
+                elapsed: 0.5,
+                bytes: [9000, 0],
+            },
+            Transfer {
+                elapsed: 4.5,
+                bytes: [1000, 5000],
+            },
+        ]);
+        assert_eq!(
+            traffic_means(summary.traffic_total(2)),
+            ["2.0 KB/s", "1.0 KB/s"]
+        );
+        assert_eq!(
+            traffic_means(summary.traffic_total(1)),
+            ["222 B/s", "1.1 KB/s"]
+        );
+    }
+
+    #[test]
+    fn traffic_means_distinguish_zero_fractional_and_unavailable_rates() {
+        let sample = |elapsed| {
+            Some(Transfer {
+                elapsed,
+                bytes: [0, 1],
+            })
+        };
+        assert_eq!(traffic_means(sample(2.)), ["0 B/s", "1 B/s 미만"]);
+        for total in [None, sample(0.), sample(f64::NAN), sample(f64::INFINITY)] {
+            assert_eq!(traffic_means(total), ["—", "—"]);
+        }
+    }
+
+    #[test]
     fn traffic_shares_scale_and_only_compares_the_visible_pairs() {
         let pairs = VecDeque::from(
             [[20_000, 140], [1, 60], [8, 0]].map(|bytes| Transfer { elapsed: 2., bytes }),
