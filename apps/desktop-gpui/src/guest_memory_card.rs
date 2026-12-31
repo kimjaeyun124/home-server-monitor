@@ -121,3 +121,16 @@ impl Dashboard {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_unknown_disabled_and_unused_swap() {
+        assert_eq!(swap_text(None), "미확인");
+        assert_eq!(swap_text(Some((0, 0))), "미설정");
+        assert_eq!(swap_text(Some((0, 1 << 30))), "0 B / 1 GiB");
+        assert_eq!(swap_text(Some((1 << 20, 1 << 30))), "1 MiB / 1 GiB");
+    }
+}

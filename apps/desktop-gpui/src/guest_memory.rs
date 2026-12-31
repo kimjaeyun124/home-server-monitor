@@ -88,3 +88,77 @@ pub fn read(route: GuestRoute) -> Result<Reading> {
         query_args(args, FAILED).map_err(|e| if e == super::INVALID { INVALID } else { e })?;
     parse(&bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_fields_by_name_and_keeps_cached_separate_from_available() {
+        let input = b"SwapFree: 3 kB\nMemAvailable:\t7 kB\nCached: 5 kB\n\
+                      MemTotal:  10 kB\nSwapTotal: 8 kB\n";
+        assert_eq!(
+            parse(input),
+            Ok(Reading {
+                total: 10 * 1024,
+                available: 7 * 1024,
+                cached: Some(5 * 1024),
+                swap: Some((5 * 1024, 8 * 1024)),
+            })
+        );
+    }
+
+    #[test]
+    fn distinguishes_zero_cache_and_disabled_swap_from_missing_measurements() {
+        let base = "MemTotal: 8 kB\nMemAvailable: 0 kB\n";
+        for partial in ["", "SwapTotal: 0 kB", "SwapFree: 0 kB"] {
+            let sample = parse(format!("{base}{partial}").as_bytes()).unwrap();
+            assert_eq!(sample.available, 0);
+            assert_eq!((sample.cached, sample.swap), (None, None));
+        }
+        let input = format!("{base}Cached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB");
+        let sample = parse(input.as_bytes()).unwrap();
+        assert_eq!((sample.cached, sample.swap), (Some(0), Some((0, 0))));
+    }
+
+    #[test]
+    fn rejects_missing_duplicate_malformed_and_inconsistent_memory_fields() {
+        for input in [
+            "MemAvailable: 1 kB",
+            "MemTotal: 2 kB",
+            "MemTotal: 0 kB\nMemAvailable: 0 kB",
+            "MemTotal: 2 kB\nMemAvailable: 3 kB",
+            "MemTotal: 2 kB\nMemAvailable: 1 kB\nCached: 3 kB",
+            "MemTotal: 2 kB\nMemAvailable: 1 kB\nSwapTotal: 1 kB\nSwapFree: 2 kB",
+            "MemTotal: 2 kB\nMemAvailable: 1 kB\nMemAvailable: 1 kB",
+            "MemTotal: 2 kB\nMemAvailable: +1 kB",
+            "MemTotal: 2 kB\nMemAvailable: 1 KiB",
+            "MemTotal: 2 kB\nMemAvailable: 1 kB extra",
+        ] {
+            assert_eq!(parse(input.as_bytes()), Err(INVALID), "{input:?}");
+        }
+        for overflow in [u64::MAX / 1024 + 1, u64::MAX] {
+            let input = format!("MemTotal: {overflow} kB\nMemAvailable: 0 kB");
+            assert_eq!(parse(input.as_bytes()), Err(INVALID));
+        }
+    }
+
+    #[test]
+    fn requires_a_matching_route_and_verifies_the_open_lxcfs_file_before_reading() {
+        for (kind, has_vm) in [("qemu", false), ("lxc", true), ("node", false)] {
+            assert!(command(kind, has_vm).is_err());
+        }
+        let vm = command("qemu", true).unwrap();
+        assert!(!vm.contains("/proc/self/mountinfo"));
+        let lxc = command("lxc", false).unwrap();
+        let (open, read) = lxc.split_once(LXC_CHECK).unwrap();
+        assert!(open.contains("3</proc/meminfo"));
+        assert!(LXC_CHECK.contains("/proc/self/fdinfo/3 /proc/self/mountinfo || exit 1"));
+        assert!(
+            LXC_CHECK.contains(r#"$1 == id && $4 == "/proc/meminfo" && $5 == "/proc/meminfo""#)
+        );
+        assert!(LXC_CHECK.contains(r#"$(NF-2) == "fuse.lxcfs" && $(NF-1) == "lxcfs""#));
+        assert!(LXC_CHECK.contains("exit !found"));
+        assert!(read.contains("<&3") && !read.contains("/proc/meminfo"));
+    }
+}
