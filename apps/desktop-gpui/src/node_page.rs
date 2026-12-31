@@ -1,5 +1,5 @@
 //! 전체 개요는 선택한 게스트의 할당량과 분리해 본체에서 측정한 값만 표시한다.
-use super::proxmox_page::{guest_root, guest_root_line, memory};
+use super::proxmox_page::{guest_root, guest_root_line, memory, ram_caption};
 use super::*;
 use crate::proxmox_targets::management::Item;
 use crate::tray_panel::guest_usage_percent;
@@ -375,11 +375,17 @@ impl Dashboard {
                 body.child(self.node_trend.view(signal, summary, cx))
             })
             .child(system(s))
-            .child(self.node_guest_card(&m.pve.items, s, cx))
+            .child(self.node_guest_card(&m.pve.items, m.pve.updated.as_deref(), s, cx))
             .child(storage(s, self, cx))
     }
 
-    fn node_guest_card(&self, items: &[Item], node: &Snapshot, cx: &Context<Self>) -> Div {
+    fn node_guest_card(
+        &self,
+        items: &[Item],
+        updated: Option<&str>,
+        node: &Snapshot,
+        cx: &Context<Self>,
+    ) -> Div {
         let ranking = &self.node_guests;
         let display = ranking.display(items, &node.node);
         let root = ranking.metric == Metric::Root;
@@ -395,6 +401,9 @@ impl Dashboard {
                 .child(icon(BOX, CPU, 17.))
                 .child(bold("실행 중인 게스트", 15.))
                 .child(label(display.caption, 12., MUTED))
+                .when_some(updated, |row, at| {
+                    row.child(label(format!("목록 {at} 갱신"), 12., MUTED))
+                })
                 .child(
                     button(
                         "node-allocation",
@@ -489,7 +498,7 @@ impl Dashboard {
             };
             let cpu = Metric::Cpu.read(item);
             let ratio = Metric::Ratio.read(item);
-            let cpu_text = cpu.map_or_else(|| "—".into(), guest_usage_percent);
+            let cpu_text = cpu.map_or_else(|| "미측정".into(), guest_usage_percent);
             let detail = if traffic {
                 Some(guest_traffic_line(item, ranking.metric))
             } else if root {
@@ -511,17 +520,10 @@ impl Dashboard {
             } else {
                 None
             };
-            let mem_text = item.mem.map(memory).unwrap_or_else(|| "—".into());
-            let ram = match (item.maxmem, ratio) {
-                (Some(max), Some(r)) => {
-                    format!(
-                        "{mem_text} / {}  ·  {}",
-                        memory(max),
-                        guest_usage_percent(r)
-                    )
-                }
-                _ => format!("{mem_text}  ·  —"),
-            };
+            let mut ram = ram_caption(item);
+            if let Some(r) = ratio {
+                ram.push_str(&format!("  ·  {}", guest_usage_percent(r)));
+            }
             let gauges = row()
                 .gap(px(14.))
                 .child(gauge("CPU", cpu_text, cpu, CPU).w(px(112.)))
@@ -595,25 +597,21 @@ fn gauge(title: &'static str, text: String, ratio: Option<f64>, color: u32) -> D
         .child(
             row()
                 .justify_between()
-                .child(label(title, 11., MUTED))
-                .child(label(text, 12., INK).truncate()),
+                .gap(px(5.))
+                .child(label(title, 11., MUTED).flex_shrink_0())
+                .child(label(text, 12., INK).min_w_0().text_right()),
         )
-        .child(
-            div()
-                .h(px(4.))
-                .w_full()
-                .rounded_full()
-                .bg(rgb(LINE))
-                .when_some(ratio, |bar, r| {
-                    bar.child(
-                        div()
-                            .w(relative(r.clamp(0., 1.) as f32))
-                            .h_full()
-                            .rounded_full()
-                            .bg(rgb(color)),
-                    )
-                }),
-        )
+        .when_some(ratio, |gauge, r| {
+            gauge.child(
+                div().h(px(4.)).w_full().rounded_full().bg(rgb(LINE)).child(
+                    div()
+                        .w(relative(r.clamp(0., 1.) as f32))
+                        .h_full()
+                        .rounded_full()
+                        .bg(rgb(color)),
+                ),
+            )
+        })
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]

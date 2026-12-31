@@ -437,7 +437,7 @@ fn guest_size(bytes: u64) -> String {
     format!("{} GiB", gib.trim_end_matches('0').trim_end_matches('.'))
 }
 
-fn ram_caption(item: &Item) -> String {
+pub(super) fn ram_caption(item: &Item) -> String {
     let usage = guest_list::ram(item);
     let limit = item.maxmem.filter(|v| *v > 0);
     match (usage, limit) {
