@@ -23,6 +23,18 @@ fn traffic_means(total: Option<Transfer>) -> [String; 2] {
         .unwrap_or_else(|| ["—".into(), "—".into()])
 }
 
+fn traffic_peaks(history: &VecDeque<Transfer>, count: usize) -> [f64; 2] {
+    // 그래프 좌표가 f32에서 같아져도 단위 경계 양쪽의 속도는 구별해야 한다.
+    history
+        .iter()
+        .rev()
+        .take(count)
+        .fold([0_f64; 2], |[rx, tx], sample| {
+            let [received, sent] = sample.speed();
+            [rx.max(received), tx.max(sent)]
+        })
+}
+
 fn traffic_sample(when: &str, sample: &Transfer) -> Stateful<Div> {
     let [rx, tx] = sample.bytes.map(node_capacity::size_text);
     let interval = format!("간격 {:.2}초", sample.elapsed);
@@ -490,13 +502,20 @@ impl Trend {
         // 그래프는 이력의 마지막 n개만 사용하므로 같은 시작점을 적용한다.
         let sample = &summary.traffic_history[summary.traffic_history.len() - n + selected];
         let detail = traffic_sample(&when, sample);
-        let speed = |value: f32| guest_speed(f64::from(value));
-        let scale = format!("공통 눈금  0 B/s – {}", speed(lines[0].ceiling));
+        let [rx, tx] = sample.speed();
+        let [rx_peak, tx_peak] = traffic_peaks(&summary.traffic_history, n);
+        let scale = format!(
+            "공통 눈금  0 B/s – {}",
+            guest_speed(rx_peak.max(tx_peak).max(1.))
+        );
         let mut plots = self.plot(n, cx).flex().flex_col().gap(px(14.));
         let [rx_mean, tx_mean] = traffic_means(total);
-        for ((name, color, mean), data) in [("수신", CPU, rx_mean), ("송신", MEMORY, tx_mean)]
-            .into_iter()
-            .zip(lines)
+        for ((name, color, value, mean, peak), data) in [
+            ("수신", CPU, rx, rx_mean, rx_peak),
+            ("송신", MEMORY, tx, tx_mean, tx_peak),
+        ]
+        .into_iter()
+        .zip(lines)
         {
             let bounds = self.bounds.clone();
             let stats = col()
@@ -509,13 +528,9 @@ impl Trend {
                         .child(dot(color))
                         .child(label(name, 12., MUTED)),
                 )
-                .child(bold(speed(data.values[selected]), 16.).text_color(rgb(color)))
+                .child(bold(guest_speed(value), 16.).text_color(rgb(color)))
                 .child(label(format!("평균 {mean}"), 11., MUTED))
-                .child(label(
-                    format!("최고 {}", speed(data.values[data.peak])),
-                    11.,
-                    MUTED,
-                ));
+                .child(label(format!("최고 {}", guest_speed(peak)), 11., MUTED));
             plots = plots.child(
                 row().gap(px(12.)).child(stats).child(
                     div().flex_1().min_w_0().h(px(68.)).child(
