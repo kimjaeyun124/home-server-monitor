@@ -15,6 +15,14 @@ fn selection_suffix(selected: bool) -> &'static str {
     if selected { " · 선택됨" } else { "" }
 }
 
+fn traffic_means(total: Option<Transfer>) -> [String; 2] {
+    // 첫 표본과 갱신 주기가 달라 표본별 속도를 그대로 평균하면 짧은 구간이 과대 반영된다.
+    total
+        .filter(|t| t.elapsed.is_finite() && t.elapsed > 0.)
+        .map(|t| t.speed().map(guest_speed))
+        .unwrap_or_else(|| ["—".into(), "—".into()])
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Signal {
     Cpu,
@@ -428,7 +436,8 @@ impl Trend {
             ));
         };
         let n = lines[0].values.len();
-        let panel = if let Some(total) = summary.traffic_total(n) {
+        let total = summary.traffic_total(n);
+        let panel = if let Some(total) = total {
             let [rx, tx] = total.bytes.map(node_capacity::size_text);
             let duration = format!("측정 {:.1}초", total.elapsed);
             panel.child(
@@ -464,7 +473,11 @@ impl Trend {
         let speed = |value: f32| guest_speed(f64::from(value));
         let scale = format!("공통 눈금  0 B/s – {}", speed(lines[0].ceiling));
         let mut plots = self.plot(n, cx).flex().flex_col().gap(px(14.));
-        for ((name, color), data) in [("수신", CPU), ("송신", MEMORY)].into_iter().zip(lines) {
+        let [rx_mean, tx_mean] = traffic_means(total);
+        for ((name, color, mean), data) in [("수신", CPU, rx_mean), ("송신", MEMORY, tx_mean)]
+            .into_iter()
+            .zip(lines)
+        {
             let bounds = self.bounds.clone();
             let stats = col()
                 .w(px(120.))
@@ -477,7 +490,7 @@ impl Trend {
                         .child(label(name, 12., MUTED)),
                 )
                 .child(bold(speed(data.values[selected]), 16.).text_color(rgb(color)))
-                .child(label(format!("평균 {}", speed(data.mean)), 11., MUTED))
+                .child(label(format!("평균 {mean}"), 11., MUTED))
                 .child(label(
                     format!("최고 {}", speed(data.values[data.peak])),
                     11.,
