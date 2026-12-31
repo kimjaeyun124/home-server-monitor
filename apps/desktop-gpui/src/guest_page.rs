@@ -1,6 +1,9 @@
 //! 선택한 VM·LXC의 상태와 할당량은 SSH 접속 여부와 무관하게 표시한다.
 use super::*;
 
+#[path = "guest_memory_card.rs"]
+mod guest_memory_card;
+
 pub(super) fn power_status(status: &str, previous: bool) -> (String, u32) {
     match status {
         "running" if previous => ("조회 시 실행".into(), MUTED),
@@ -623,6 +626,9 @@ impl Dashboard {
                     .child(self.guest_neighbors(m, g, narrow, cx)),
             )
             .child(resource_cards(item, narrow, previous, host_available(m, g)))
+            .when(!previous && inside_allowed(m, g), |c| {
+                c.child(self.guest_memory_card(m, narrow, cx))
+            })
             .child(self.pve_detail(m, item, cx))
             .child(self.recovery_card(m, item, cx))
     }
