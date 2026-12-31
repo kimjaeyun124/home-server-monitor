@@ -1791,8 +1791,8 @@ impl Render for Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        Container, GuestRoute, LogAction, Page, Target, adjacent_shell_tab, exit_summary,
-        exit_targets, guest_return_page, retry_log_target, same_guest_session,
+        Container, GuestRoute, LogAction, Page, Target, adjacent_shell_tab, current_log_container,
+        exit_summary, exit_targets, guest_return_page, retry_log_target, same_guest_session,
     };
     use crate::ssh::guest::Vm;
     use std::sync::{Arc, Weak};
@@ -1870,6 +1870,21 @@ mod tests {
     }
 
     #[test]
+    fn log_shell_requires_one_exact_container_even_after_a_rename() {
+        let original = named_container('a');
+        let mut renamed = original.clone();
+        renamed.name = "worker-v2".into();
+        let mut stopped = original.clone();
+        stopped.state = "exited".into();
+        let list = [named_container('b'), renamed.clone()];
+        let current = current_log_container(&original, &list).unwrap();
+        assert_eq!(current.name, renamed.name);
+        assert!(current_log_container(&original, &list[..1]).is_none());
+        assert!(current_log_container(&original, &[]).is_none());
+        assert!(current_log_container(&original, &[renamed, stopped]).is_none());
+    }
+
+    #[test]
     fn retry_log_uses_the_latest_name_and_follow_mode_for_the_same_id() {
         let mut stopped = named_container('a');
         stopped.state = "exited".into();
@@ -1896,6 +1911,7 @@ mod tests {
         )
         .unwrap();
         for items in [&[][..], std::slice::from_ref(&replacement)] {
+            assert!(current_log_container(&original, items).is_none());
             let target = retry_log_target(&original, items);
             assert_eq!(target.identifier(), original.identifier());
             assert_eq!(target.name, original.name);
