@@ -99,6 +99,34 @@ fn node_label(node: &str) -> &str {
     }
 }
 
+struct TaskLabels<'a> {
+    number: usize,
+    state: &'a str,
+    node: &'a str,
+    aria: String,
+}
+
+fn task_labels(index: usize, item: &Task, expanded: bool) -> TaskLabels<'_> {
+    // 같은 복제본의 기록은 필터와 페이지를 적용하기 전의 조회 순서로 구분한다.
+    let number = index + 1;
+    let state = if item.status.trim().is_empty() {
+        "상태 미확인"
+    } else {
+        item.status.as_str()
+    };
+    let node = node_label(item.node.trim());
+    let action = if expanded { "접기" } else { "펼치기" };
+    TaskLabels {
+        number,
+        state,
+        node,
+        aria: format!(
+            "{} 실행 기록 {number}번, {state}, {node}, {action}",
+            item.name
+        ),
+    }
+}
+
 #[derive(Default)]
 pub(super) struct History {
     kind: Kind,
@@ -312,20 +340,16 @@ impl History {
         let expanded = self.expanded == Some(index);
         let color = Kind::of(item).color();
         let (name, hash) = image_parts(&item.image);
-        let state = if item.status.trim().is_empty() {
-            "상태 미확인"
-        } else {
-            item.status.as_str()
-        };
-        let node = node_label(item.node.trim());
+        let TaskLabels {
+            number,
+            state,
+            node,
+            aria,
+        } = task_labels(index, item, expanded);
         col()
             .id(("swarm-task", index))
             .role(gpui::Role::Button)
-            .aria_label(format!(
-                "{} 실행 기록 {}",
-                item.name,
-                if expanded { "접기" } else { "펼치기" }
-            ))
+            .aria_label(aria)
             .gap(px(5.))
             .px(px(9.))
             .py(px(8.))
@@ -337,9 +361,18 @@ impl History {
                 row()
                     .gap(px(8.))
                     .child(dot(color).flex_shrink_0())
+                    .child(
+                        bold(format!("#{number}"), 12.)
+                            .w(px(28.))
+                            .flex_shrink_0()
+                            .text_center()
+                            .rounded(px(4.))
+                            .bg(rgb(BLUE_BG)),
+                    )
                     .child(bold(item.name.clone(), 13.).min_w_0().flex_1().truncate())
                     .child(
                         label(state.to_owned(), 12., color)
+                            .min_w_0()
                             .max_w(px(200.))
                             .truncate(),
                     )
@@ -503,6 +536,44 @@ mod tests {
             image: "test".into(),
             status: status.into(),
         }
+    }
+
+    #[test]
+    fn distinguishes_identical_attempts_by_original_number_across_filtered_pages() {
+        let failed = "Failed 2 minutes ago";
+        let tasks = [failed, "Running", failed, failed, failed, failed, failed].map(task);
+        let first = task_labels(0, &tasks[0], false);
+        assert_eq!(first.number, 1);
+        assert_eq!(
+            first.aria,
+            "demo.1 실행 기록 1번, Failed 2 minutes ago, lab, 펼치기"
+        );
+
+        let mut history = History::default();
+        history.select(Kind::Failed, 1);
+        let (index, item) = history.rows(&tasks).next().unwrap();
+        let last = task_labels(index, item, false);
+        assert_eq!(last.number, 7);
+        assert_eq!(
+            last.aria,
+            "demo.1 실행 기록 7번, Failed 2 minutes ago, lab, 펼치기"
+        );
+        assert_eq!(
+            task_labels(index, item, true).aria,
+            "demo.1 실행 기록 7번, Failed 2 minutes ago, lab, 접기"
+        );
+    }
+
+    #[test]
+    fn announces_the_same_missing_state_and_node_as_the_visible_row() {
+        let mut item = task(" \t ");
+        item.node.clear();
+        let labels = task_labels(0, &item, false);
+        assert_eq!((labels.state, labels.node), ("상태 미확인", "노드 미지정"));
+        assert_eq!(
+            labels.aria,
+            "demo.1 실행 기록 1번, 상태 미확인, 노드 미지정, 펼치기"
+        );
     }
 
     #[test]
