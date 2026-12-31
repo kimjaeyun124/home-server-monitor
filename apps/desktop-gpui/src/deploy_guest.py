@@ -516,6 +516,43 @@ def guest_delete(req, base):
     return dict(message=" · ".join(result), projects=projects())
 
 
+def guest_redeploy_proxy(name, current):
+    # 마지막으로 수정한 프로젝트의 블록이 맨 앞에 온다. 순서만 무시하고
+    # 사이트·포트의 짝과 전역 설정, 중복 및 추가 지시문은 그대로 비교한다.
+    def blocks(data):
+        parts = data.split(b"\n}\n")
+        return parts[:1], sorted(parts[1:-1]), parts[-1:]
+
+    conflict = "전용 프록시 설정이 다릅니다. 다른 도메인과 Caddy 설정을 확인하세요."
+    require(isinstance(current["domain"], str) and len(current["domain"]) <= 253
+            and re.fullmatch(DOMAIN, current["domain"]) and type(current["https"]) is bool
+            and type(current["port"]) is int and 1024 <= current["port"] <= 65535,
+            "저장된 도메인과 포트를 확인하세요.")
+    path = EDGE / "Caddyfile"
+    require(not EDGE.is_symlink() and not path.is_symlink(), conflict)
+    wanted = routes(name, current)
+    others = routes(name, None)
+    state = edge_running()
+    previous = None
+    if path.exists():
+        require(path.is_file() and path.stat().st_size in (len(wanted), len(others)), conflict)
+        previous = path.read_bytes()
+        if blocks(previous) == blocks(wanted):
+            wanted = previous
+        else:
+            require(others and blocks(previous) == blocks(others), conflict)
+    if state != "running":
+        # 다른 프로젝트가 정지시킨 프록시까지 함께 시작하지 않는다.
+        require(not others, conflict)
+        for port in (80, 443):
+            try:
+                with socket.socket() as probe:
+                    probe.bind(("0.0.0.0", port))
+            except OSError:
+                raise Failure("서버의 80·443 포트를 사용할 수 없습니다. 기존 프록시를 유지합니다.") from None
+    return state, previous, wanted
+
+
 def guest_control(name, current, action):
     require(current, "배포한 프로젝트가 없습니다.")
     base = project_path(name)
@@ -536,6 +573,7 @@ def guest_control(name, current, action):
     try:
         # 일부만 처리된 경우에도 같은 확인이 다시 사용되지 않도록 실행 전에 세대를 변경한다.
         write(base / "current.json", dict(release=release, generation=rev, auto=current["auto"]))
+        proxy = guest_redeploy_proxy(name, current) if action == "redeploy" and current["domain"] else None
         if action == "redeploy":
             activate(name, folder, log, force=True)
         else:
@@ -543,6 +581,12 @@ def guest_control(name, current, action):
         after = guest_status(guest_containers().get(name, []), current)
         require(after == ("stopped" if action == "stop" else "running"),
                 "실행 상태를 확인하지 못했습니다. Docker 화면에서 확인하세요.")
+        if proxy:
+            # 컨테이너를 다시 만드는 사이에 프록시가 변경되면 기존 경로를 덮어쓰지 않는다.
+            require(guest_redeploy_proxy(name, current) == proxy,
+                    "재배포 중 프록시가 변경됐습니다. Caddy 설정을 확인하세요.")
+            _, _, rules = proxy
+            apply_routes(rules, log)
         event["status"] = "성공"
     except Exception as error:
         event["status"] = "실패"
