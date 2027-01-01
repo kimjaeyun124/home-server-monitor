@@ -111,7 +111,9 @@ impl Overview {
             }
         }
         let reset = self.should_reset_series(&sample);
-        let Rates { cpu, traffic } = sample.rates(self.latest.as_deref());
+        // 새 구간에서는 이번 조회가 직접 읽은 두 카운터로만 차이를 계산한다.
+        let previous = self.latest.as_deref().filter(|_| !reset);
+        let Rates { cpu, traffic } = sample.rates(previous);
         let ram = (sample.ram - sample.available) as f32 / sample.ram as f32 * 100.;
         for (history, reading) in self
             .series
@@ -120,12 +122,6 @@ impl Overview {
         {
             record(history, reading, reset);
         }
-        // 새 구간의 첫 속도는 그 구간 안에서 직접 읽은 두 카운터로만 계산한다.
-        let traffic = if reset && sample.initial.is_none() {
-            None
-        } else {
-            traffic
-        };
         record(
             &mut self.traffic_history,
             traffic,
@@ -344,6 +340,32 @@ mod tests {
         replaced.counters.network = BTreeMap::from([("eth1".into(), [10, 22])]);
         overview.accept(replaced);
         assert!(overview.traffic_history.is_empty());
+    }
+
+    #[test]
+    fn expired_cpu_requires_a_new_interval_but_not_an_extra_poll_for_paired_counters() {
+        for paired in [false, true] {
+            let mut view = Overview::default();
+            view.accept(network_sample(1, [10, 21]));
+            view.last = Some(Instant::now() - std::time::Duration::from_secs(16));
+            assert!(view.expired());
+
+            let mut next = network_sample(17, [170, 300]);
+            next.temperature = Some(51.);
+            if paired {
+                next.initial = Some(counters(16., 160, 12, [167, 295]));
+            }
+            view.accept(next);
+            assert_eq!(
+                view.metrics(),
+                Some([paired.then_some(50.), Some(51.), Some(50.)])
+            );
+            assert_eq!(view.traffic(), paired.then_some([3., 5.]));
+
+            view.accept(network_sample(22, [180, 320]));
+            assert_eq!(view.metrics().unwrap()[0], Some(90.));
+            assert_eq!(view.traffic(), Some([2., 4.]));
+        }
     }
 
     #[test]
